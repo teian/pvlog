@@ -442,13 +442,14 @@ impl AccountConfigurationRepository for SqliteAccountConfigurationRepository {
     }
     async fn append_audit(&self, r: &AccountAuditRecord) -> Result<(), AccountRepositoryError> {
         validate_audit(r)?;
-        let mut writer = self.account.acquire_writer().await?;
-        sqlx::query("INSERT INTO account_audit_events (id,occurred_at,request_id,actor_type,actor_id,action,target_type,target_id,outcome,previous_event_hash,event_hash,safe_metadata_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)").bind(blob(r.id.as_uuid())).bind(r.occurred_at).bind(r.request_id.map(blob)).bind(&r.actor_type).bind(r.actor_id.map(blob)).bind(&r.action).bind(&r.target_type).bind(r.target_id.map(blob)).bind(&r.outcome).bind(r.previous_event_hash.map(|h|h.to_vec())).bind(r.event_hash.as_slice()).bind(serde_json::to_string(&r.safe_metadata)?).execute(writer.connection()).await?;
+        // The audit trail is account-wide and lives in management.
+        let mut management = self.account.management().await?;
+        sqlx::query("INSERT INTO account_audit_events (id,account_id,occurred_at,request_id,actor_type,actor_id,action,target_type,target_id,outcome,previous_event_hash,event_hash,safe_metadata_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(blob(r.id.as_uuid())).bind(blob(self.account.account_id().as_uuid())).bind(r.occurred_at).bind(r.request_id.map(blob)).bind(&r.actor_type).bind(r.actor_id.map(blob)).bind(&r.action).bind(&r.target_type).bind(r.target_id.map(blob)).bind(&r.outcome).bind(r.previous_event_hash.map(|h|h.to_vec())).bind(r.event_hash.as_slice()).bind(serde_json::to_string(&r.safe_metadata)?).execute(&mut *management).await?;
         Ok(())
     }
     async fn audit(&self, limit: u32) -> Result<Vec<AccountAuditRecord>, AccountRepositoryError> {
-        let mut connection = self.account.acquire().await?;
-        let rows=sqlx::query("SELECT id,occurred_at,request_id,actor_type,actor_id,action,target_type,target_id,outcome,previous_event_hash,event_hash,safe_metadata_json FROM account_audit_events ORDER BY occurred_at DESC,id DESC LIMIT ?").bind(limit).fetch_all(&mut *connection).await?;
+        let mut management = self.account.management().await?;
+        let rows=sqlx::query("SELECT id,occurred_at,request_id,actor_type,actor_id,action,target_type,target_id,outcome,previous_event_hash,event_hash,safe_metadata_json FROM account_audit_events WHERE account_id=? ORDER BY occurred_at DESC,id DESC LIMIT ?").bind(blob(self.account.account_id().as_uuid())).bind(limit).fetch_all(&mut *management).await?;
         rows.iter().map(sqlite_audit).collect()
     }
 }

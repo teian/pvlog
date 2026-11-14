@@ -17,7 +17,7 @@ use tempfile::TempDir;
 async fn authoritative_write_and_outbox_sequence_commit_or_roll_back_together()
 -> Result<(), Box<dyn Error>> {
     let setup = ProjectionSetup::new().await?;
-    let system_id = SystemId::new();
+    let system_id = setup.system_id;
     let projection = public_projection(system_id);
     {
         let mut writer = setup.account.acquire_writer().await?;
@@ -59,7 +59,7 @@ async fn authoritative_write_and_outbox_sequence_commit_or_roll_back_together()
     }
     let report = setup
         .coordinator
-        .reconcile_account(&setup.account, 100)
+        .reconcile_system(&setup.account, 100)
         .await?;
     assert_eq!(report.applied, 1);
     assert_eq!(report.last_sequence, Some(1));
@@ -85,7 +85,7 @@ async fn authoritative_write_and_outbox_sequence_commit_or_roll_back_together()
 async fn repeated_delivery_repairs_local_checkpoint_without_reapplying_projection()
 -> Result<(), Box<dyn Error>> {
     let setup = ProjectionSetup::new().await?;
-    let system_id = SystemId::new();
+    let system_id = setup.system_id;
     setup
         .commit_system_event(
             system_id,
@@ -94,7 +94,7 @@ async fn repeated_delivery_repairs_local_checkpoint_without_reapplying_projectio
         .await?;
     setup
         .coordinator
-        .reconcile_account(&setup.account, 100)
+        .reconcile_system(&setup.account, 100)
         .await?;
 
     let mut writer = setup.account.acquire_writer().await?;
@@ -106,21 +106,21 @@ async fn repeated_delivery_repairs_local_checkpoint_without_reapplying_projectio
     drop(writer);
     let replay = setup
         .coordinator
-        .reconcile_account(&setup.account, 100)
+        .reconcile_system(&setup.account, 100)
         .await?;
     assert_eq!(replay.applied, 0);
     assert_eq!(replay.duplicates, 1);
 
     let mut management = setup.management_connection().await?;
     let inbox_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM account_projection_inbox WHERE account_id = ?")
-            .bind(setup.account_id.as_uuid().as_bytes().as_slice())
+        sqlx::query_scalar("SELECT COUNT(*) FROM system_projection_inbox WHERE system_id = ?")
+            .bind(setup.system_id.as_uuid().as_bytes().as_slice())
             .fetch_one(&mut management)
             .await?;
     let projected_sequence: i64 = sqlx::query_scalar(
-        "SELECT applied_sequence FROM account_projection_checkpoints WHERE account_id = ?",
+        "SELECT projected_sequence FROM system_database_registry WHERE system_id = ?",
     )
-    .bind(setup.account_id.as_uuid().as_bytes().as_slice())
+    .bind(setup.system_id.as_uuid().as_bytes().as_slice())
     .fetch_one(&mut management)
     .await?;
     assert_eq!((inbox_count, projected_sequence), (1, 1));
@@ -132,8 +132,9 @@ async fn repeated_delivery_repairs_local_checkpoint_without_reapplying_projectio
 async fn bounded_reconciliation_exposes_source_and_applied_freshness() -> Result<(), Box<dyn Error>>
 {
     let setup = ProjectionSetup::new().await?;
+    // The system's database numbers the events of its own system.
     for _ in 0..2 {
-        let system_id = SystemId::new();
+        let system_id = setup.system_id;
         setup
             .commit_system_event(
                 system_id,
@@ -143,30 +144,30 @@ async fn bounded_reconciliation_exposes_source_and_applied_freshness() -> Result
     }
     let first = setup
         .coordinator
-        .reconcile_account(&setup.account, 1)
+        .reconcile_system(&setup.account, 1)
         .await?;
     assert_eq!(first.applied, 1);
     let mut management = setup.management_connection().await?;
     let row = sqlx::query(
-        "SELECT source_sequence, applied_sequence FROM account_projection_checkpoints \
-         WHERE account_id = ?",
+        "SELECT source_sequence, projected_sequence FROM system_database_registry \
+         WHERE system_id = ?",
     )
-    .bind(setup.account_id.as_uuid().as_bytes().as_slice())
+    .bind(setup.system_id.as_uuid().as_bytes().as_slice())
     .fetch_one(&mut management)
     .await?;
     assert_eq!(row.get::<i64, _>("source_sequence"), 2);
-    assert_eq!(row.get::<i64, _>("applied_sequence"), 1);
+    assert_eq!(row.get::<i64, _>("projected_sequence"), 1);
     management.close().await?;
 
     setup
         .coordinator
-        .reconcile_account(&setup.account, 1)
+        .reconcile_system(&setup.account, 1)
         .await?;
     let mut management = setup.management_connection().await?;
     let applied: i64 = sqlx::query_scalar(
-        "SELECT applied_sequence FROM account_projection_checkpoints WHERE account_id = ?",
+        "SELECT projected_sequence FROM system_database_registry WHERE system_id = ?",
     )
-    .bind(setup.account_id.as_uuid().as_bytes().as_slice())
+    .bind(setup.system_id.as_uuid().as_bytes().as_slice())
     .fetch_one(&mut management)
     .await?;
     assert_eq!(applied, 2);
@@ -178,7 +179,7 @@ async fn bounded_reconciliation_exposes_source_and_applied_freshness() -> Result
 async fn privacy_reservation_hides_projection_before_authoritative_change()
 -> Result<(), Box<dyn Error>> {
     let setup = ProjectionSetup::new().await?;
-    let system_id = SystemId::new();
+    let system_id = setup.system_id;
     setup
         .commit_system_event(
             system_id,
@@ -187,13 +188,13 @@ async fn privacy_reservation_hides_projection_before_authoritative_change()
         .await?;
     setup
         .coordinator
-        .reconcile_account(&setup.account, 100)
+        .reconcile_system(&setup.account, 100)
         .await?;
 
     let invalidation_id = setup
         .coordinator
         .reserve_privacy_invalidation(
-            setup.account_id,
+            setup.account.account_id(),
             system_id,
             ProjectionInvalidationReason::VisibilityReduction,
         )
@@ -216,7 +217,7 @@ async fn privacy_reservation_hides_projection_before_authoritative_change()
     assert_eq!(setup.projection_count(system_id).await?, 0);
     setup
         .coordinator
-        .reconcile_account(&setup.account, 100)
+        .reconcile_system(&setup.account, 100)
         .await?;
     assert_eq!(setup.projection_count(system_id).await?, 0);
 
@@ -239,7 +240,7 @@ async fn privacy_reservation_hides_projection_before_authoritative_change()
 #[tokio::test]
 async fn reconciliation_fails_closed_on_a_source_sequence_gap() -> Result<(), Box<dyn Error>> {
     let setup = ProjectionSetup::new().await?;
-    let system_id = SystemId::new();
+    let system_id = setup.system_id;
     {
         let mut writer = setup.account.acquire_writer().await?;
         let mut transaction = writer.connection().begin().await?;
@@ -258,7 +259,7 @@ async fn reconciliation_fails_closed_on_a_source_sequence_gap() -> Result<(), Bo
     assert!(matches!(
         setup
             .coordinator
-            .reconcile_account(&setup.account, 100)
+            .reconcile_system(&setup.account, 100)
             .await,
         Err(ProjectionError::SequenceGap {
             expected: 1,
@@ -272,7 +273,7 @@ async fn reconciliation_fails_closed_on_a_source_sequence_gap() -> Result<(), Bo
 struct ProjectionSetup {
     _directory: TempDir,
     management_path: std::path::PathBuf,
-    account_id: AccountId,
+    system_id: SystemId,
     account: RoutedSqliteSystem,
     coordinator: SqliteProjectionCoordinator,
 }
@@ -321,7 +322,7 @@ impl ProjectionSetup {
         Ok(Self {
             _directory: directory,
             management_path,
-            account_id,
+            system_id,
             account,
             coordinator,
         })
@@ -379,7 +380,8 @@ async fn insert_system(
         "INSERT INTO systems \
          (id, name, timezone, visibility, status_interval_seconds, power_calculation_mode, \
           net_calculation_mode, created_at, updated_at) \
-         VALUES (?, ?, 'Europe/Berlin', 'public', 300, 'reported', 'separate_flows', 1, 1)",
+         VALUES (?, ?, 'Europe/Berlin', 'public', 300, 'reported', 'separate_flows', 1, 1) \
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name",
     )
     .bind(system_id.as_uuid().as_bytes().as_slice())
     .bind(name)

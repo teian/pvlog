@@ -60,7 +60,7 @@ static SHARED_ROUTERS: std::sync::OnceLock<
 /// Process-local bounded pool registry for system databases.
 #[derive(Clone, Debug)]
 pub struct SqliteSystemPoolRouter {
-    management_path: PathBuf,
+    management_path: Arc<PathBuf>,
     systems_dir: PathBuf,
     config: SqliteSystemPoolConfig,
     state: Arc<Mutex<RouterState>>,
@@ -84,7 +84,7 @@ impl SqliteSystemPoolRouter {
             return Err(SqliteRoutingError::InvalidPoolLimits);
         }
         Ok(Self {
-            management_path,
+            management_path: Arc::new(management_path),
             systems_dir,
             config,
             state: Arc::new(Mutex::new(RouterState::default())),
@@ -155,6 +155,7 @@ impl SqliteSystemPoolRouter {
             return Ok(RoutedSqliteSystem {
                 system_id,
                 account_id: route.account_id,
+                management_path: Arc::clone(&self.management_path),
                 entry: Arc::clone(&cached.entry),
             });
         }
@@ -184,6 +185,7 @@ impl SqliteSystemPoolRouter {
         Ok(RoutedSqliteSystem {
             system_id,
             account_id: route.account_id,
+            management_path: Arc::clone(&self.management_path),
             entry,
         })
     }
@@ -191,7 +193,10 @@ impl SqliteSystemPoolRouter {
     /// Provisioner for the system databases this router serves.
     #[must_use]
     pub fn provisioner(&self) -> crate::SqliteSystemProvisioner {
-        crate::SqliteSystemProvisioner::new(self.management_path.clone(), self.systems_dir.clone())
+        crate::SqliteSystemProvisioner::new(
+            self.management_path.to_path_buf(),
+            self.systems_dir.clone(),
+        )
     }
 
     /// Drops the cached pool of a system, so its database file is closed
@@ -225,7 +230,7 @@ impl SqliteSystemPoolRouter {
                 .idle_timeout(Some(self.config.idle_pool_timeout))
                 .connect_lazy_with(
                     SqliteConnectOptions::new()
-                        .filename(&self.management_path)
+                        .filename(self.management_path.as_path())
                         .create_if_missing(false)
                         .foreign_keys(true)
                         .busy_timeout(self.config.busy_timeout),
@@ -286,6 +291,8 @@ impl SqliteSystemPoolRouter {
 pub struct RoutedSqliteSystem {
     system_id: SystemId,
     account_id: AccountId,
+    /// Management database that holds the account-wide state of the owner.
+    management_path: Arc<PathBuf>,
     entry: Arc<PoolEntry>,
 }
 
@@ -300,6 +307,14 @@ impl RoutedSqliteSystem {
     #[must_use]
     pub const fn account_id(&self) -> AccountId {
         self.account_id
+    }
+
+    /// Borrows a connection to the management database, where the account-wide
+    /// state of the owning account lives.
+    pub(crate) async fn management(
+        &self,
+    ) -> Result<crate::management_pool::ManagementConnection, sqlx::Error> {
+        crate::management_pool::management_connection(&self.management_path).await
     }
 
     /// Number of physical connections currently opened by this lazy pool.

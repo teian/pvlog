@@ -48,6 +48,13 @@ The projection outbox stays.
 
 Projection events must commit atomically with the system write that causes them. That is the reason the outbox exists. Its events already carry `system_id`, and reconciliation visits each system database instead of each account database.
 
+Each system file numbers its events on its own, so the checkpoint moves to the system as well:
+
+- `source_sequence` and `projected_sequence` of `system_database_registry` replace `account_projection_checkpoints`;
+- `system_projection_inbox`, keyed by `(system_id, source_sequence)`, replaces `account_projection_inbox`.
+
+Both account tables are dropped. Projections are idempotent, so the systems replay their outboxes into the new inbox. A system copied out of a legacy account file keeps only its own outbox events. The split renumbers them without gaps, so the sequence check of the reconciliation holds.
+
 ### 3. Account-wide state lives in management, keyed by `account_id`
 
 New management migrations create these tables with an `account_id` column referencing `accounts(id)`:

@@ -104,6 +104,12 @@ async fn verify_contract(
     overlapping.configuration_digest = [9; 32];
     assert!(inputs.insert_forecast_settings(&overlapping).await.is_err());
 
+    // A run must name a configured provider; on SQLite the configuration lives
+    // in management, out of reach of a foreign key.
+    let unconfigured = weather_run(system_id, ProviderId::new(), "revision-1", 1_000, 3_000)?;
+    assert!(inputs.insert_weather_run(&unconfigured).await.is_err());
+    assert_eq!(inputs.weather_run(unconfigured.run.id).await?, None);
+
     let weather = weather_run(system_id, provider_id, "revision-1", 1_000, 3_000)?;
     assert_eq!(
         inputs.insert_weather_run(&weather).await?,

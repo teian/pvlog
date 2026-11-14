@@ -320,32 +320,32 @@ impl SqliteProjectionCoordinator {
         Ok(invalidation_id)
     }
 
-    /// Replays the next ordered account events and marks successful deliveries locally.
+    /// Replays the next ordered events of a system and marks successful deliveries locally.
     ///
     /// # Errors
     ///
     /// Returns an error for sequence gaps, conflicting duplicate events, unsafe payloads, or a
     /// database failure. Already-applied events are accepted idempotently.
-    pub async fn reconcile_account(
+    pub async fn reconcile_system(
         &self,
-        account: &RoutedSqliteSystem,
+        system: &RoutedSqliteSystem,
         max_events: u32,
     ) -> Result<ProjectionReconciliationReport, ProjectionError> {
         if max_events == 0 {
             return Ok(ProjectionReconciliationReport::default());
         }
-        let account_id = account.account_id();
-        let mut source = account.acquire().await?;
+        let system_id = system.system_id();
+        let mut source = system.acquire().await?;
         let source_sequence: i64 = sqlx::query_scalar(
             "SELECT current_sequence FROM projection_outbox_state WHERE singleton = 1",
         )
         .fetch_one(&mut *source)
         .await?;
-        self.record_source_sequence(account_id, source_sequence)
+        self.record_source_sequence(system_id, source_sequence)
             .await?;
-        let applied_sequence = self.applied_sequence(account_id).await?;
+        let applied_sequence = self.applied_sequence(system_id).await?;
         let repaired = self
-            .mark_delivered_through(account, applied_sequence)
+            .mark_delivered_through(system, applied_sequence)
             .await?;
         let rows = sqlx::query(
             "SELECT source_sequence, event_id, event_kind, system_id, payload_json, \
@@ -365,11 +365,14 @@ impl SqliteProjectionCoordinator {
         };
         for row in rows {
             let event = StoredProjectionEvent::from_row(&row)?;
-            match self.apply_event(account_id, &event).await? {
+            if event.system_id != system_id {
+                return Err(ProjectionError::InvalidProjectionPayload);
+            }
+            match self.apply_event(system, &event).await? {
                 ApplyOutcome::Applied => report.applied += 1,
                 ApplyOutcome::Duplicate => report.duplicates += 1,
             }
-            self.mark_delivered(account, event.source_sequence).await?;
+            self.mark_delivered(system, event.source_sequence).await?;
             report.last_sequence = Some(event.source_sequence);
         }
         Ok(report)
@@ -377,44 +380,30 @@ impl SqliteProjectionCoordinator {
 
     async fn record_source_sequence(
         &self,
-        account_id: AccountId,
+        system_id: SystemId,
         source_sequence: i64,
     ) -> Result<(), ProjectionError> {
         let _guard = self.writer.lock().await;
         let mut connection = self.management_connection().await?;
-        let mut transaction = connection.begin().await?;
-        let now = epoch_millis()?;
         sqlx::query(
-            "INSERT INTO account_projection_checkpoints \
-             (account_id, source_sequence, applied_sequence, projected_at) \
-             VALUES (?, ?, 0, ?) ON CONFLICT(account_id) DO UPDATE SET \
-             source_sequence = MAX(source_sequence, excluded.source_sequence)",
-        )
-        .bind(account_id.as_uuid().as_bytes().as_slice())
-        .bind(source_sequence)
-        .bind(now)
-        .execute(&mut *transaction)
-        .await?;
-        sqlx::query(
-            "UPDATE account_database_registry \
-             SET source_sequence = MAX(source_sequence, ?), updated_at = ? WHERE account_id = ?",
+            "UPDATE system_database_registry \
+             SET source_sequence = MAX(source_sequence, ?), updated_at = ? WHERE system_id = ?",
         )
         .bind(source_sequence)
-        .bind(now)
-        .bind(account_id.as_uuid().as_bytes().as_slice())
-        .execute(&mut *transaction)
+        .bind(epoch_millis()?)
+        .bind(system_id.as_uuid().as_bytes().as_slice())
+        .execute(&mut connection)
         .await?;
-        transaction.commit().await?;
         connection.close().await?;
         Ok(())
     }
 
-    async fn applied_sequence(&self, account_id: AccountId) -> Result<i64, ProjectionError> {
+    async fn applied_sequence(&self, system_id: SystemId) -> Result<i64, ProjectionError> {
         let mut connection = self.management_connection().await?;
         let sequence = sqlx::query_scalar(
-            "SELECT applied_sequence FROM account_projection_checkpoints WHERE account_id = ?",
+            "SELECT projected_sequence FROM system_database_registry WHERE system_id = ?",
         )
-        .bind(account_id.as_uuid().as_bytes().as_slice())
+        .bind(system_id.as_uuid().as_bytes().as_slice())
         .fetch_optional(&mut connection)
         .await?
         .unwrap_or(0);
@@ -424,18 +413,20 @@ impl SqliteProjectionCoordinator {
 
     async fn apply_event(
         &self,
-        account_id: AccountId,
+        system: &RoutedSqliteSystem,
         event: &StoredProjectionEvent,
     ) -> Result<ApplyOutcome, ProjectionError> {
+        let account_id = system.account_id();
+        let system_id = system.system_id();
         let _guard = self.writer.lock().await;
         let mut connection = self.management_connection().await?;
         let mut transaction = connection.begin().await?;
         let now = epoch_millis()?;
-        let applied = prepare_checkpoint(&mut transaction, account_id, now).await?;
+        let applied = prepare_checkpoint(&mut transaction, system_id).await?;
         let payload_hash = blake3::hash(event.payload_json.as_bytes());
 
         if event.source_sequence <= applied {
-            if !is_duplicate(&mut transaction, account_id, event, payload_hash.as_bytes()).await? {
+            if !is_duplicate(&mut transaction, event, payload_hash.as_bytes()).await? {
                 return Err(ProjectionError::SequenceConflict(event.source_sequence));
             }
             transaction.commit().await?;
@@ -588,39 +579,29 @@ impl StoredProjectionEvent {
     }
 }
 
+/// Reads how far the system's events are applied, from its registry entry.
 async fn prepare_checkpoint(
     transaction: &mut Transaction<'_, Sqlite>,
-    account_id: AccountId,
-    now: i64,
+    system_id: SystemId,
 ) -> Result<i64, sqlx::Error> {
-    sqlx::query(
-        "INSERT INTO account_projection_checkpoints \
-         (account_id, source_sequence, applied_sequence, projected_at) \
-         VALUES (?, 0, 0, ?) ON CONFLICT(account_id) DO NOTHING",
-    )
-    .bind(account_id.as_uuid().as_bytes().as_slice())
-    .bind(now)
-    .execute(&mut **transaction)
-    .await?;
     sqlx::query_scalar(
-        "SELECT applied_sequence FROM account_projection_checkpoints WHERE account_id = ?",
+        "SELECT projected_sequence FROM system_database_registry WHERE system_id = ?",
     )
-    .bind(account_id.as_uuid().as_bytes().as_slice())
+    .bind(system_id.as_uuid().as_bytes().as_slice())
     .fetch_one(&mut **transaction)
     .await
 }
 
 async fn is_duplicate(
     transaction: &mut Transaction<'_, Sqlite>,
-    account_id: AccountId,
     event: &StoredProjectionEvent,
     payload_hash: &[u8; 32],
 ) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM account_projection_inbox \
-         WHERE account_id = ? AND source_sequence = ? AND event_id = ? AND payload_hash = ?)",
+        "SELECT EXISTS(SELECT 1 FROM system_projection_inbox \
+         WHERE system_id = ? AND source_sequence = ? AND event_id = ? AND payload_hash = ?)",
     )
-    .bind(account_id.as_uuid().as_bytes().as_slice())
+    .bind(event.system_id.as_uuid().as_bytes().as_slice())
     .bind(event.source_sequence)
     .bind(event.event_id.as_bytes().as_slice())
     .bind(payload_hash.as_slice())
@@ -692,39 +673,29 @@ async fn record_applied_event(
     now: i64,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO account_projection_inbox \
-         (account_id, source_sequence, event_id, event_kind, system_id, payload_hash, \
+        "INSERT INTO system_projection_inbox \
+         (system_id, account_id, source_sequence, event_id, event_kind, payload_hash, \
           received_at, applied_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
+    .bind(event.system_id.as_uuid().as_bytes().as_slice())
     .bind(account_id.as_uuid().as_bytes().as_slice())
     .bind(event.source_sequence)
     .bind(event.event_id.as_bytes().as_slice())
     .bind(event.kind.as_str())
-    .bind(event.system_id.as_uuid().as_bytes().as_slice())
     .bind(payload_hash.as_slice())
     .bind(now)
     .bind(now)
     .execute(&mut **transaction)
     .await?;
     sqlx::query(
-        "UPDATE account_projection_checkpoints SET source_sequence = MAX(source_sequence, ?), \
-         applied_sequence = ?, projected_at = ?, invalidated_at = NULL WHERE account_id = ?",
-    )
-    .bind(event.source_sequence)
-    .bind(event.source_sequence)
-    .bind(now)
-    .bind(account_id.as_uuid().as_bytes().as_slice())
-    .execute(&mut **transaction)
-    .await?;
-    sqlx::query(
-        "UPDATE account_database_registry \
+        "UPDATE system_database_registry \
          SET source_sequence = MAX(source_sequence, ?), projected_sequence = ?, updated_at = ? \
-         WHERE account_id = ?",
+         WHERE system_id = ?",
     )
     .bind(event.source_sequence)
     .bind(event.source_sequence)
     .bind(now)
-    .bind(account_id.as_uuid().as_bytes().as_slice())
+    .bind(event.system_id.as_uuid().as_bytes().as_slice())
     .execute(&mut **transaction)
     .await?;
     Ok(())

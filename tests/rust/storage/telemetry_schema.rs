@@ -24,7 +24,6 @@ async fn sqlite_telemetry_schema_contains_every_storage_tier() -> Result<(), Box
         "telemetry_hot_extended_values",
         "archived_segments",
         "correction_overlays",
-        "idempotency_records",
         "telemetry_rollups",
         "system_daily_summaries",
         "system_lifetime_summaries",
@@ -61,17 +60,6 @@ async fn sqlite_hot_observations_enforce_source_and_idempotency_uniqueness()
             .await
             .is_err()
     );
-    sqlx::query(
-        "INSERT INTO idempotency_records \
-         (id, principal_type, principal_id, operation, idempotency_key, request_hash, \
-          response_status, response_json, created_at, expires_at) \
-         VALUES (?, 'api_credential', ?, 'telemetry.create', 'key-1', ?, 201, '{}', 1, 2)",
-    )
-    .bind(id())
-    .bind(id())
-    .bind(vec![3_u8; 32])
-    .execute(&mut account)
-    .await?;
     account.close().await?;
     Ok(())
 }

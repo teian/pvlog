@@ -24,8 +24,8 @@ async fn sqlite_management_and_accounts_plan_apply_and_verify_independently()
     assert_eq!(initial.len(), 3);
     assert_eq!(initial[0].kind, MigrationKind::SqliteManagement);
     assert!(initial.iter().all(|status| !status.compatible));
-    // Eleven management migrations and 29 for each of the two system files.
-    assert_eq!(migration_plan(&target).await?.len(), 69);
+    // Twelve management migrations and 30 for each of the two system files.
+    assert_eq!(migration_plan(&target).await?.len(), 72);
     assert!(ensure_schema_compatible(&target).await.is_err());
 
     let applied = apply_migrations(&target).await?;
@@ -84,7 +84,12 @@ async fn sqlite_management_schema_enforces_identity_security_routing_and_project
         "system_registry",
         "account_provisioning_log",
         "global_audit_events",
-        "account_projection_checkpoints",
+        "system_database_registry",
+        "system_projection_inbox",
+        "account_audit_events",
+        "account_jobs",
+        "account_idempotency_records",
+        "account_webhook_subscriptions",
         "system_discovery_projections",
     ] {
         assert!(

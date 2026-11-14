@@ -13,7 +13,7 @@
 ## 2. System schema
 
 - [x] 2.1 Rename `migrations/sqlite-account` to `migrations/sqlite-system`, the migrator, and `MigrationKind::SqliteAccount` to `SqliteSystem`. Verify that `cargo check` is clean and the migration tests pass with unchanged checksums.
-- [ ] 2.2 Add two system migrations. `0029_system_identity` creates `pvlog_system_identity` and lands with the routing in group 3. `0030_system_scope` lands with group 4, because the code must stop reading the account-level tables from system files first. It does two things:
+- [x] 2.2 Add two system migrations. `0029_system_identity` creates `pvlog_system_identity` and lands with the routing in group 3. `0030_system_scope` lands with group 4, because the code must stop reading the account-level tables from system files first. It does two things:
   - drops the account-level tables and `pvlog_account_identity`;
   - rebuilds `weather_data_runs` without the foreign key to `provider_configurations`.
 
@@ -34,13 +34,13 @@
 
 ## 4. Account-wide state in management
 
-- [ ] 4.1 Move these SQLite parts to the management pool, keyed by account:
+- [x] 4.1 Move these SQLite parts to the management pool, keyed by account:
   - webhooks, provider configurations and jobs of `OperationalRepository`;
   - the account audit of `AccountConfigurationRepository`;
   - the idempotency methods of `TelemetryRepository`.
 
   Verify that the operational, account configuration and telemetry repository tests pass on SQLite and PostgreSQL.
-- [ ] 4.2 Check the provider configuration in management before a weather run is stored. Verify with a test that a run for an unknown configuration is rejected.
+- [x] 4.2 Check the provider configuration in management before a weather run is stored. Verify with a test that a run for an unknown configuration is rejected.
 
 ## 5. Account-wide flows over several systems
 

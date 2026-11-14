@@ -262,6 +262,23 @@ impl YieldForecastInputRepository for SqliteYieldForecastInputRepository {
         record: &WeatherRunRecord,
     ) -> Result<WeatherRunInsertOutcome, YieldForecastRepositoryError> {
         validate_weather_record(record)?;
+        // The provider configuration lives in management, out of reach of a
+        // foreign key in the system database, so it is checked here.
+        let configured: Option<i64> = {
+            let mut management = self.account.management().await?;
+            sqlx::query_scalar(
+                "SELECT 1 FROM account_provider_configurations WHERE id=? AND account_id=?",
+            )
+            .bind(blob(record.run.provenance.provider_id.as_uuid()))
+            .bind(blob(self.account.account_id().as_uuid()))
+            .fetch_optional(&mut *management)
+            .await?
+        };
+        if configured.is_none() {
+            return Err(YieldForecastRepositoryError::Validation(
+                "weather run names an unknown provider configuration",
+            ));
+        }
         let mut writer = self.account.acquire_writer().await?;
         let mut transaction = writer.connection().begin().await?;
         let existing = sqlx::query_scalar::<_, Vec<u8>>(

@@ -288,8 +288,12 @@ impl TelemetryRepository for SqliteTelemetryRepository {
             };
         }
         sqlx::query("INSERT INTO aggregation_invalidations (id,system_id,range_start,range_end,reason,required_generation,state,created_at) VALUES (?,?,?,?,'ingestion',1,'pending',?)").bind(blob(commit.invalidation_id)).bind(blob(o.system_id.as_uuid())).bind(o.measured_at).bind(range_end).bind(o.received_at).execute(&mut *transaction).await?;
-        sqlx::query("INSERT INTO account_audit_events (id,occurred_at,request_id,actor_type,actor_id,action,target_type,target_id,outcome,event_hash,safe_metadata_json) VALUES (?,?,?,'user',?,'telemetry.ingested','observation',?,'succeeded',?,'{}')").bind(blob(commit.audit_id.as_uuid())).bind(o.received_at).bind(blob(commit.request_id.as_uuid())).bind(blob(commit.actor_id.as_uuid())).bind(blob(o.id.as_uuid())).bind(commit.event_hash.as_slice()).execute(&mut *transaction).await?;
         transaction.commit().await?;
+        drop(writer);
+        // The audit trail lives in management, so it is written once the
+        // reading is committed. A retry finds the reading as a duplicate.
+        let mut management = self.account.management().await?;
+        sqlx::query("INSERT INTO account_audit_events (id,account_id,occurred_at,request_id,actor_type,actor_id,action,target_type,target_id,outcome,event_hash,safe_metadata_json) VALUES (?,?,?,?,'user',?,'telemetry.ingested','observation',?,'succeeded',?,'{}')").bind(blob(commit.audit_id.as_uuid())).bind(blob(self.account.account_id().as_uuid())).bind(o.received_at).bind(blob(commit.request_id.as_uuid())).bind(blob(commit.actor_id.as_uuid())).bind(blob(o.id.as_uuid())).bind(commit.event_hash.as_slice()).execute(&mut *management).await?;
         Ok(ObservationInsertOutcome::Inserted)
     }
     async fn latest_counters(
@@ -325,16 +329,22 @@ impl TelemetryRepository for SqliteTelemetryRepository {
         r: &IdempotencyRecord,
     ) -> Result<IdempotencyOutcome, TelemetryRepositoryError> {
         validate_idempotency(r)?;
-        let mut writer = self.account.acquire_writer().await?;
-        sqlx::query("DELETE FROM idempotency_records WHERE expires_at<=?")
+        // Idempotency records are account-wide and live in management.
+        let account = blob(self.account.account_id().as_uuid());
+        let mut management = self.account.management().await?;
+        sqlx::query("DELETE FROM account_idempotency_records WHERE account_id=? AND expires_at<=?")
+            .bind(account.clone())
             .bind(r.created_at)
-            .execute(writer.connection())
+            .execute(&mut *management)
             .await?;
-        let existing = sqlite_idempotency(writer.connection(), r).await?;
-        if let Some(existing) = existing {
+        let inserted = sqlx::query("INSERT INTO account_idempotency_records (id,account_id,principal_type,principal_id,operation,idempotency_key,request_hash,response_status,response_json,created_at,expires_at) VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(account_id,principal_type,principal_id,operation,idempotency_key) DO NOTHING").bind(blob(r.id)).bind(account.clone()).bind(&r.principal_type).bind(blob(r.principal_id)).bind(&r.operation).bind(&r.key).bind(r.request_hash.as_slice()).bind(r.response_status).bind(serde_json::to_string(&r.response)?).bind(r.created_at).bind(r.expires_at).execute(&mut *management).await?;
+        if inserted.rows_affected() == 0 {
+            // A concurrent or earlier request with the same key stored first.
+            let existing = sqlite_idempotency(&mut management, &account, r)
+                .await?
+                .ok_or(TelemetryRepositoryError::InvalidStoredValue)?;
             return idempotency_outcome(existing, r);
         }
-        sqlx::query("INSERT INTO idempotency_records (id,principal_type,principal_id,operation,idempotency_key,request_hash,response_status,response_json,created_at,expires_at) VALUES (?,?,?,?,?,?,?,?,?,?)").bind(blob(r.id)).bind(&r.principal_type).bind(blob(r.principal_id)).bind(&r.operation).bind(&r.key).bind(r.request_hash.as_slice()).bind(r.response_status).bind(serde_json::to_string(&r.response)?).bind(r.created_at).bind(r.expires_at).execute(writer.connection()).await?;
         Ok(IdempotencyOutcome::Stored)
     }
     async fn append_correction(
@@ -614,9 +624,10 @@ async fn sqlite_existing_observation(
 #[cfg(feature = "sqlite")]
 async fn sqlite_idempotency(
     c: &mut sqlx::SqliteConnection,
+    account: &[u8],
     r: &IdempotencyRecord,
 ) -> Result<Option<IdempotencyRecord>, TelemetryRepositoryError> {
-    let row=sqlx::query("SELECT id,principal_type,principal_id,operation,idempotency_key,request_hash,response_status,response_json,created_at,expires_at FROM idempotency_records WHERE principal_type=? AND principal_id=? AND operation=? AND idempotency_key=?").bind(&r.principal_type).bind(blob(r.principal_id)).bind(&r.operation).bind(&r.key).fetch_optional(c).await?;
+    let row=sqlx::query("SELECT id,principal_type,principal_id,operation,idempotency_key,request_hash,response_status,response_json,created_at,expires_at FROM account_idempotency_records WHERE account_id=? AND principal_type=? AND principal_id=? AND operation=? AND idempotency_key=?").bind(account).bind(&r.principal_type).bind(blob(r.principal_id)).bind(&r.operation).bind(&r.key).fetch_optional(c).await?;
     row.map(|row| sqlite_idempotency_row(&row)).transpose()
 }
 #[cfg(feature = "sqlite")]

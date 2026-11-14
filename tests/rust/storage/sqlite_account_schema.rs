@@ -27,18 +27,31 @@ async fn system_schema_is_bound_and_holds_no_management_tables() -> Result<(), B
         "equipment",
         "tariffs",
         "channel_definitions",
-        "account_audit_events",
-        "import_jobs",
         "export_jobs",
         "alert_rules",
         "alert_events",
+        "weather_data_runs",
+        "projection_outbox_events",
+        "projection_outbox_state",
+    ] {
+        assert!(tables.contains(required), "missing system table {required}");
+    }
+    // Account-wide state lives in management.
+    for account_wide in [
+        "pvlog_account_identity",
+        "account_audit_events",
+        "import_jobs",
         "webhook_subscriptions",
         "webhook_deliveries",
         "webhook_delivery_attempts",
         "provider_configurations",
+        "idempotency_records",
         "account_jobs",
     ] {
-        assert!(tables.contains(required), "missing system table {required}");
+        assert!(
+            !tables.contains(account_wide),
+            "account-wide table left in system database: {account_wide}"
+        );
     }
     for management_only in [
         "users",
@@ -137,54 +150,61 @@ async fn system_equipment_tariff_and_channel_constraints_preserve_effective_hist
 async fn audit_integrations_and_jobs_store_only_safe_or_encrypted_sensitive_state()
 -> Result<(), Box<dyn Error>> {
     let setup = Setup::new().await?;
-    let mut account = setup.account_connection().await?;
-    let system_id = insert_system(&mut account).await?;
+    let mut management = sqlite_connection(&setup.management_path).await?;
+    let account = setup.account_id.as_uuid().as_bytes().to_vec();
     let audit_id = id();
     sqlx::query(
         "INSERT INTO account_audit_events \
-         (id, occurred_at, actor_type, action, target_type, target_id, outcome, event_hash) \
-         VALUES (?, 1, 'worker', 'system.created', 'system', ?, 'succeeded', ?)",
+         (id, account_id, occurred_at, actor_type, action, target_type, target_id, outcome, \
+          event_hash) \
+         VALUES (?, ?, 1, 'worker', 'system.created', 'system', ?, 'succeeded', ?)",
     )
     .bind(&audit_id)
-    .bind(&system_id)
+    .bind(&account)
+    .bind(id())
     .bind(vec![9_u8; 32])
-    .execute(&mut account)
+    .execute(&mut management)
     .await?;
     assert!(
         sqlx::query("DELETE FROM account_audit_events WHERE id = ?")
             .bind(&audit_id)
-            .execute(&mut account)
+            .execute(&mut management)
             .await
             .is_err()
     );
 
     sqlx::query(
-        "INSERT INTO webhook_subscriptions \
-         (id, name, endpoint_url, state, event_types_json, encryption_key_id, \
+        "INSERT INTO account_webhook_subscriptions \
+         (id, account_id, name, endpoint_url, state, event_types_json, encryption_key_id, \
           encrypted_signing_secret, created_at, updated_at) \
-         VALUES (?, 'operations', 'https://hooks.example.test/pv', 'active', \
+         VALUES (?, ?, 'operations', 'https://hooks.example.test/pv', 'active', \
                  '[\"alert.triggered\"]', 'key-1', ?, 1, 1)",
     )
     .bind(id())
+    .bind(&account)
     .bind(vec![4_u8; 48])
-    .execute(&mut account)
+    .execute(&mut management)
     .await?;
     sqlx::query(
-        "INSERT INTO provider_configurations \
-         (id, provider_kind, name, enabled, credential_secret_ref, created_at, updated_at) \
-         VALUES (?, 'insolation', 'regional-source', 1, 'secrets/providers/insolation', 1, 1)",
+        "INSERT INTO account_provider_configurations \
+         (id, account_id, provider_kind, name, enabled, credential_secret_ref, created_at, \
+          updated_at) \
+         VALUES (?, ?, 'insolation', 'regional-source', 1, 'secrets/providers/insolation', 1, 1)",
     )
     .bind(id())
-    .execute(&mut account)
+    .bind(&account)
+    .execute(&mut management)
     .await?;
     assert!(
         sqlx::query(
             "INSERT INTO account_jobs \
-             (id, job_kind, state, payload_json, max_attempts, available_at, created_at, updated_at) \
-             VALUES (?, 'reconcile', 'pending', '{}', 0, 1, 1, 1)",
+             (id, account_id, job_kind, state, payload_json, max_attempts, available_at, \
+              created_at, updated_at) \
+             VALUES (?, ?, 'reconcile', 'pending', '{}', 0, 1, 1, 1)",
         )
         .bind(id())
-        .execute(&mut account)
+        .bind(&account)
+        .execute(&mut management)
         .await
         .is_err()
     );
@@ -192,9 +212,10 @@ async fn audit_integrations_and_jobs_store_only_safe_or_encrypted_sensitive_stat
     let sensitive_columns = sqlx::query_scalar::<_, String>(
         "SELECT columns.name FROM sqlite_master AS tables \
          JOIN pragma_table_info(tables.name) AS columns \
-         WHERE tables.name IN ('webhook_subscriptions', 'provider_configurations')",
+         WHERE tables.name IN ('account_webhook_subscriptions', \
+                               'account_provider_configurations')",
     )
-    .fetch_all(&mut account)
+    .fetch_all(&mut management)
     .await?;
     assert!(
         sensitive_columns
@@ -212,12 +233,14 @@ async fn audit_integrations_and_jobs_store_only_safe_or_encrypted_sensitive_stat
             "signing_secret" | "credential" | "api_key" | "access_token" | "refresh_token"
         )
     }));
-    account.close().await?;
+    management.close().await?;
     Ok(())
 }
 
 struct Setup {
     _directory: TempDir,
+    management_path: std::path::PathBuf,
+    account_id: AccountId,
     account_path: std::path::PathBuf,
 }
 
@@ -242,12 +265,15 @@ impl Setup {
         .execute(&mut management)
         .await?;
         management.close().await?;
-        let provisioner = SqliteSystemProvisioner::new(management_path, systems_dir.clone());
+        let provisioner =
+            SqliteSystemProvisioner::new(management_path.clone(), systems_dir.clone());
         let result = provisioner
             .provision(pvlog_domain::SystemId::new(), account_id)
             .await?;
         Ok(Self {
             _directory: directory,
+            management_path,
+            account_id,
             account_path: systems_dir.join(result.opaque_locator),
         })
     }
