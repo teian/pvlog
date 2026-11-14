@@ -24,7 +24,7 @@ async fn sqlite_management_and_accounts_plan_apply_and_verify_independently()
     assert_eq!(initial.len(), 3);
     assert_eq!(initial[0].kind, MigrationKind::SqliteManagement);
     assert!(initial.iter().all(|status| !status.compatible));
-    assert_eq!(migration_plan(&target).await?.len(), 65);
+    assert_eq!(migration_plan(&target).await?.len(), 67);
     assert!(ensure_schema_compatible(&target).await.is_err());
 
     let applied = apply_migrations(&target).await?;
@@ -96,6 +96,90 @@ async fn sqlite_management_schema_enforces_identity_security_routing_and_project
     }));
 
     connection.close().await?;
+    Ok(())
+}
+
+/// Each system's data file is routed through management, and the state that
+/// belongs to no single system lives there, keyed by its account.
+#[tokio::test]
+async fn sqlite_management_routes_systems_and_holds_account_wide_state()
+-> Result<(), Box<dyn Error>> {
+    let (_directory, mut connection) = migrated_management_database().await?;
+    let registry: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('system_database_registry')")
+            .fetch_all(&mut connection)
+            .await?;
+    for column in [
+        "system_id",
+        "account_id",
+        "opaque_locator",
+        "lifecycle_state",
+        "schema_version",
+    ] {
+        assert!(registry.iter().any(|name| name == column), "{column}");
+    }
+    for table in [
+        "account_audit_events",
+        "account_jobs",
+        "account_idempotency_records",
+        "account_import_jobs",
+        "account_provider_configurations",
+        "account_webhook_subscriptions",
+    ] {
+        let keyed: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_foreign_key_list(?) \
+             WHERE \"table\" = 'accounts' AND \"from\" = 'account_id'",
+        )
+        .bind(table)
+        .fetch_one(&mut connection)
+        .await?;
+        assert_eq!(keyed, 1, "{table} is keyed by its account");
+    }
+
+    // A route names one file and one lifecycle state.
+    let account = id();
+    sqlx::query(
+        "INSERT INTO accounts (id, slug, display_name, status, created_at, updated_at) \
+         VALUES (?, 'routed', 'Routed', 'active', 1, 1)",
+    )
+    .bind(&account)
+    .execute(&mut connection)
+    .await?;
+    let route = |system: Vec<u8>, locator: &'static str, state: &'static str| {
+        sqlx::query(
+            "INSERT INTO system_database_registry \
+             (system_id, account_id, opaque_locator, lifecycle_state, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, 1, 1)",
+        )
+        .bind(system)
+        .bind(account.clone())
+        .bind(locator)
+        .bind(state)
+    };
+    route(id(), "a.sqlite3", "active")
+        .execute(&mut connection)
+        .await?;
+    assert!(
+        route(id(), "a.sqlite3", "active")
+            .execute(&mut connection)
+            .await
+            .is_err(),
+        "two systems cannot share a file"
+    );
+    assert!(
+        route(id(), "../b.sqlite3", "active")
+            .execute(&mut connection)
+            .await
+            .is_err(),
+        "a locator names a file in the managed directory"
+    );
+    assert!(
+        route(id(), "c.sqlite3", "ready")
+            .execute(&mut connection)
+            .await
+            .is_err(),
+        "unknown lifecycle state"
+    );
     Ok(())
 }
 

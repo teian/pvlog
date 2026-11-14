@@ -2,8 +2,8 @@
 
 ## 1. Management schema for systems and account-wide state
 
-- [ ] 1.1 Add a management migration with `system_database_registry`, which mirrors `account_database_registry` keyed by `system_id` and carries `account_id`. Verify with a migrations test that asserts the table, the keys and the lifecycle check constraint.
-- [ ] 1.2 Add a management migration with the account-wide tables, each carrying `account_id` and referencing `accounts(id)`:
+- [x] 1.1 Add a management migration with `system_database_registry`, which mirrors `account_database_registry` keyed by `system_id` and carries `account_id`. Verify with a migrations test that asserts the table, the keys and the lifecycle check constraint.
+- [x] 1.2 Add a management migration with the account-wide tables, each carrying `account_id` and referencing `accounts(id)`:
   - `account_webhook_subscriptions`, `account_webhook_deliveries`, `account_webhook_delivery_attempts`;
   - `account_audit_events`, `account_jobs`, `account_import_jobs`;
   - `account_idempotency_records`, `account_provider_configurations`.
