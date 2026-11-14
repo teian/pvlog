@@ -28,6 +28,10 @@ url.workspace = true
 uuid.workspace = true
 zstd.workspace = true
 
+# Free space of the managed path, checked before a legacy database is split.
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
 [dev-dependencies]
 pvlog-application-fakes = { version = "0.1.0", path = "../../../tests/support/rust/application-fakes" }
 secrecy.workspace = true
@@ -36,6 +40,10 @@ tempfile.workspace = true
 [[test]]
 name = "migrations"
 path = "../../../tests/rust/storage/migrations.rs"
+
+[[test]]
+name = "legacy-split"
+path = "../../../tests/rust/storage/legacy_split.rs"
 
 [[test]]
 name = "sqlite-system-provisioning"

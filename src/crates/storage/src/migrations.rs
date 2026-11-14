@@ -32,7 +32,7 @@ static POSTGRES_MIGRATOR: Migrator = sqlx::migrate!("./migrations/postgres");
 #[cfg(feature = "sqlite")]
 static SQLITE_MANAGEMENT_MIGRATOR: Migrator = sqlx::migrate!("./migrations/sqlite-management");
 #[cfg(feature = "sqlite")]
-static SQLITE_SYSTEM_MIGRATOR: Migrator = sqlx::migrate!("./migrations/sqlite-system");
+pub(crate) static SQLITE_SYSTEM_MIGRATOR: Migrator = sqlx::migrate!("./migrations/sqlite-system");
 
 /// Schema family targeted by a migration catalog.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -181,6 +181,56 @@ pub async fn apply_migrations(
     migration_status(target).await
 }
 
+/// Splits the legacy `SQLite` account databases below `legacy_dir` into one
+/// database per system. Run it after [`apply_migrations`]; `PostgreSQL` has
+/// nothing to split.
+///
+/// # Errors
+///
+/// Returns an error when management cannot be read. An account whose split
+/// fails is listed in the report and keeps its legacy database.
+pub async fn split_legacy_databases(
+    target: &DatabaseTarget,
+    legacy_dir: &Path,
+) -> Result<crate::LegacySplitReport, MigrationError> {
+    split_legacy_databases_assuming_free_space(target, legacy_dir, None).await
+}
+
+/// [`split_legacy_databases`] with the free space of the managed path given
+/// instead of read from the file system, so tests can simulate a full disk.
+///
+/// # Errors
+///
+/// As [`split_legacy_databases`].
+#[doc(hidden)]
+pub async fn split_legacy_databases_assuming_free_space(
+    target: &DatabaseTarget,
+    legacy_dir: &Path,
+    free_space: Option<u64>,
+) -> Result<crate::LegacySplitReport, MigrationError> {
+    match target {
+        #[cfg(feature = "sqlite")]
+        DatabaseTarget::Sqlite {
+            management_path,
+            systems_dir,
+        } => {
+            crate::legacy_split::split_legacy_accounts(
+                management_path,
+                systems_dir,
+                legacy_dir,
+                free_space,
+            )
+            .await
+        }
+        #[cfg(not(feature = "sqlite"))]
+        DatabaseTarget::Sqlite { .. } => {
+            let _ = (legacy_dir, free_space);
+            Err(MigrationError::AdapterDisabled("sqlite"))
+        }
+        DatabaseTarget::Postgres { .. } => Ok(crate::LegacySplitReport::default()),
+    }
+}
+
 /// Rejects process startup unless every configured database exactly matches this release.
 ///
 /// # Errors
@@ -189,11 +239,21 @@ pub async fn apply_migrations(
 /// or unknown to the running release.
 pub async fn ensure_schema_compatible(target: &DatabaseTarget) -> Result<(), MigrationError> {
     let statuses = migration_status(target).await?;
-    let incompatible = statuses
+    let mut incompatible = statuses
         .iter()
         .filter(|status| !status.compatible)
-        .map(|status| status.database.as_str())
+        .map(|status| status.database.clone())
         .collect::<Vec<_>>();
+    // Data still in a legacy account database would be invisible to a
+    // server that routes by system.
+    #[cfg(feature = "sqlite")]
+    if let DatabaseTarget::Sqlite {
+        management_path, ..
+    } = target
+        && crate::legacy_split::legacy_accounts_pending(management_path).await?
+    {
+        incompatible.push("legacy account databases awaiting their split".to_owned());
+    }
     if incompatible.is_empty() {
         Ok(())
     } else {
@@ -645,4 +705,19 @@ pub enum MigrationError {
     /// The host clock cannot fit in the database lease representation.
     #[error("system clock is outside the supported lease timestamp range")]
     ClockOutOfRange,
+    /// A legacy account database could not be split into system databases.
+    #[error("legacy account database split failed: {0}")]
+    LegacySplit(String),
+    /// The managed path has too little free space to split a legacy database.
+    #[error(
+        "{path} has {available} bytes free, but splitting the legacy account database needs {needed}; free space and run `pvlog migrate apply` again"
+    )]
+    InsufficientSpace {
+        /// Managed path that receives the system databases.
+        path: String,
+        /// Bytes the split needs.
+        needed: u64,
+        /// Bytes available to the process.
+        available: u64,
+    },
 }

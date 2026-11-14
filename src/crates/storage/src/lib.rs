@@ -29,6 +29,8 @@ mod ingest_repository;
 mod integrity_planner;
 mod job_dispatch;
 #[cfg(feature = "sqlite")]
+mod legacy_split;
+#[cfg(feature = "sqlite")]
 mod management_pool;
 mod management_repository;
 mod merged_reader;
@@ -132,6 +134,8 @@ pub use integrity_planner::{
     IntegrityIssue, IntegrityReport, IntegritySnapshot, RepairAction, plan_integrity_repairs,
 };
 pub use job_dispatch::ManagementJobDispatcher;
+#[cfg(feature = "sqlite")]
+pub use legacy_split::LegacySplitReport;
 pub use management_repository::{
     AccountRecord, ApiCredentialRecord, AuditRecord, AuthorizationGrant, ManagementRepository,
     ManagementRepositoryError, MembershipRecord, PostgresManagementRepository, RoutingBackend,
@@ -143,6 +147,7 @@ pub use merged_reader::{
 pub use migrations::{
     DatabaseMigrationStatus, MigrationError, MigrationKind, MigrationPlanItem, MigrationState,
     apply_migrations, ensure_schema_compatible, migration_plan, migration_status,
+    split_legacy_databases, split_legacy_databases_assuming_free_space,
 };
 #[cfg(feature = "postgres")]
 pub use operational_repository::PostgresOperationalRepository;
@@ -296,17 +301,17 @@ async fn probe_sqlite(management_path: &PathBuf, systems_dir: &PathBuf) -> Resul
 
     probe_sqlite_file(management_path).await?;
 
-    let mut account_paths = Vec::new();
+    let mut system_paths = Vec::new();
     let mut entries = tokio::fs::read_dir(systems_dir).await?;
     while let Some(entry) = entries.next_entry().await? {
         if entry.file_type().await?.is_file() && migrations::is_sqlite_database(&entry.path()) {
-            account_paths.push(entry.path());
+            system_paths.push(entry.path());
         }
     }
-    account_paths.sort();
+    system_paths.sort();
 
-    for account_path in account_paths {
-        probe_sqlite_file(&account_path).await?;
+    for system_path in system_paths {
+        probe_sqlite_file(&system_path).await?;
     }
 
     Ok(())

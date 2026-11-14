@@ -19,15 +19,15 @@ storage, TLS, and representative channel density before setting an SLO.
 ## SQLite profile
 
 SQLite is certified for self-hosted isolation, not parity with the 5,000-system
-PostgreSQL profile. Benchmark account count, concurrent account writers,
-per-account file size, open pool/file-descriptor ceiling, WAL checkpoint age,
+PostgreSQL profile. Benchmark system count, concurrent system writers,
+per-system file size, open pool/file-descriptor ceiling, WAL checkpoint age,
 projection lag, backup duration, and integrity/compaction maintenance. The
-recommended reference ceiling is 100 simultaneously active account pools, one
-serialized writer per account, 64 idle pools, and 80% disk-capacity alerting.
+recommended reference ceiling is 100 simultaneously active system pools, one
+serialized writer per system, 64 idle pools, and 80% disk-capacity alerting.
 
 Plan migration to PostgreSQL when active pools approach the file-descriptor
 budget, cross-account projections or checkpoints remain behind their objectives,
-one account requires sustained concurrent writers, maintenance exceeds its
+one system requires sustained concurrent writers, maintenance exceeds its
 window, or fleet-wide analytics becomes operationally important. Export, dry-run
 import, checksum verification, and reconciliation are mandatory migration gates.
 

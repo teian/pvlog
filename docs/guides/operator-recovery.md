@@ -2,8 +2,9 @@
 
 ## Deployment topology
 
-SQLite uses `management.sqlite3` for instance state and opaque per-account files
-for account data. PostgreSQL keeps account ownership in every key. Run migrations
+SQLite uses `management.sqlite3` for instance state and account-wide state, such
+as webhooks, jobs and the account audit, and one opaque file per system for the
+system's data. PostgreSQL keeps account ownership in every key. Run migrations
 under the built-in lock before starting upgraded servers; never copy live SQLite
 files directly. Monitor readiness, job lag, storage integrity, WAL/checkpoints,
 disk capacity, provider freshness, and dead letters.
@@ -17,8 +18,9 @@ PostgreSQL deployments integrate logical/native backups with the same manifest.
 Use encryption and retention hooks supplied by the deployment environment.
 
 For SQLite, `pvlog export OUTPUT` takes online `VACUUM INTO` snapshots and writes
-a coordinated checksum manifest; `--account-database OPAQUE_FILE` limits the set
-for account transfer. For PostgreSQL, create a transactionally consistent custom
+a coordinated checksum manifest; `--system-database OPAQUE_FILE` limits the set
+to one system. Bundles of format 1 hold one database per account; restore them
+with the release that wrote them, then upgrade as described below. For PostgreSQL, create a transactionally consistent custom
 archive with the deployment's pinned `pg_dump`, then package and checksum it with
 `pvlog export OUTPUT --postgres-archive ARCHIVE`. Run `pvlog verify BUNDLE`, an
 isolated `pvlog import BUNDLE --dry-run`, and a test restore before retention.
@@ -41,11 +43,44 @@ version, storage, queues, compaction, reconciliation, indexes/partitions, provid
 caches, and credential rotation schedules. Defer destructive cleanup until the
 rollback window closes.
 
+### Upgrading SQLite from one database per account
+
+Earlier releases kept one SQLite file per account in `database.sqlite.accounts_dir`
+(default `data/accounts`). This release keeps one file per system in
+`database.sqlite.systems_dir` (default `data/systems`) and the account-wide state,
+such as webhooks, jobs, provider configurations and the account audit, in the
+management database. `pvlog migrate apply` converts an installation by itself:
+
+1. Stop the server and the worker, and take a backup with `pvlog export`.
+2. Make sure the file system of `systems_dir` has free space of at least twice
+   the largest account file. The split refuses an account before writing
+   anything when there is less.
+3. Set `systems_dir` and keep `accounts_dir` pointing at the old files. The two
+   paths must differ.
+4. Run `pvlog migrate apply`. For each account it migrates the old file up to
+   the last per-account version, copies the account-wide rows into management,
+   gives every system a verified copy of its own data, and then moves the old
+   file to `accounts_dir/.quarantine/legacy-<account>.sqlite3`. Standard error
+   lists each split account and system and every account that was not split.
+5. Start the server and the worker. They refuse to start while an account still
+   awaits its split.
+
+A split that stops part way leaves the old file and its route in place; running
+`pvlog migrate apply` again finishes it without copying rows twice. An account
+whose split fails keeps its old file, and the other accounts continue.
+
+To roll back, restore the backup from step 1 with the previous release. The
+quarantined account files are kept as they were before the split; delete them
+once the new layout has served for the rollback window and a fresh backup with
+`pvlog export` has been verified.
+
 Maintenance ownership is explicit: `pvlog migrate plan/status/apply` owns schema,
 partition-horizon, and index changes; the continuous worker owns leased
 compaction, rollup/projection reconciliation, provider-cache refresh, and bounded
 dead-letter retries; `pvlog doctor` owns read-only schema/storage integrity; and
-the account router owns bounded WAL checkpoints and idle-pool eviction. Inspect
+the system router owns bounded WAL checkpoints and idle-pool eviction. At start
+the worker reconciles the system databases: it completes or rolls back an
+interrupted creation or deletion and moves unknown files to quarantine. Inspect
 dead letters before administrative replay. Rotate API credentials and connector
 secret references through their scoped administration resources, never by
 editing hashes. Capacity maintenance uses the health surfaces and the certified

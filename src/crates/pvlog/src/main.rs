@@ -24,7 +24,7 @@ use pvlog::insights::StorageInsightApi;
 use pvlog::inverters::ManagementInverterApi;
 use pvlog::notifications::ManagementNotificationApi;
 use pvlog::operator_bundle::{
-    export_account_bundle, export_bundle, export_postgres_bundle, import_bundle, verify_bundle,
+    export_bundle, export_postgres_bundle, export_system_bundle, import_bundle, verify_bundle,
 };
 use pvlog::sharing::StorageSharingApi;
 use pvlog::telemetry::StorageTelemetryApi;
@@ -91,9 +91,9 @@ enum Command {
     /// Export a versioned, checksummed operator bundle.
     Export {
         output: PathBuf,
-        /// Restrict the bundle to one opaque account database filename.
+        /// Restrict the bundle to one opaque system database filename.
         #[arg(long)]
-        account_database: Option<String>,
+        system_database: Option<String>,
         /// Package a consistent archive produced by the `PostgreSQL` backup hook.
         #[arg(long)]
         postgres_archive: Option<PathBuf>,
@@ -192,16 +192,18 @@ async fn main() -> Result<(), StartupError> {
             interval_seconds,
         } => run_worker(&target, interval_seconds).await,
         Command::Doctor { json } => run_doctor(&target, json).await,
-        Command::Migrate { json, action } => run_migration_command(&target, action, json).await,
+        Command::Migrate { json, action } => {
+            run_migration_command(&target, &config.database.sqlite.accounts_dir, action, json).await
+        }
         Command::Export {
             output,
-            account_database,
+            system_database,
             postgres_archive,
         } => {
             let manifest = if let Some(archive) = postgres_archive {
                 export_postgres_bundle(&target, &output, &archive)?
-            } else if let Some(account_database) = account_database {
-                export_account_bundle(&target, &output, &account_database).await?
+            } else if let Some(system_database) = system_database {
+                export_system_bundle(&target, &output, &system_database).await?
             } else {
                 export_bundle(&target, &output).await?
             };
@@ -539,6 +541,7 @@ async fn run_worker(target: &DatabaseTarget, interval_seconds: u64) -> Result<()
     let interval = Duration::from_secs(interval_seconds.max(1));
     let mut ticker = tokio::time::interval(interval);
     let management = compose_management_repository(target)?;
+    reconcile_system_databases(target).await;
     tracing::info!(interval_seconds = interval.as_secs(), "worker started");
 
     // Listening once for the whole run keeps a signal that arrives during a
@@ -561,6 +564,35 @@ async fn run_worker(target: &DatabaseTarget, interval_seconds: u64) -> Result<()
                 run_yield_cycle(target, management.as_ref()).await;
             }
         }
+    }
+}
+
+/// Completes or rolls back system databases whose provisioning or deletion
+/// stopped part way, logging rather than aborting the caller.
+async fn reconcile_system_databases(target: &DatabaseTarget) {
+    let DatabaseTarget::Sqlite {
+        management_path,
+        systems_dir,
+    } = target
+    else {
+        return;
+    };
+    let provisioner =
+        pvlog_storage::SqliteSystemProvisioner::new(management_path.clone(), systems_dir.clone());
+    match provisioner.reconcile().await {
+        Ok(report) => {
+            for failure in &report.failures {
+                tracing::warn!(%failure, "system database needs operator action");
+            }
+            tracing::info!(
+                resumed = report.resumed_systems.len(),
+                unavailable = report.unavailable_systems.len(),
+                orphans = report.quarantined_orphans.len(),
+                abandoned = report.abandoned_systems.len(),
+                "system databases reconciled"
+            );
+        }
+        Err(error) => tracing::error!(%error, "system database reconciliation failed"),
     }
 }
 
@@ -631,6 +663,7 @@ async fn run_doctor(target: &DatabaseTarget, json: bool) -> Result<(), StartupEr
 
 async fn run_migration_command(
     target: &DatabaseTarget,
+    legacy_accounts_dir: &std::path::Path,
     action: MigrationCommand,
     json: bool,
 ) -> Result<(), StartupError> {
@@ -644,11 +677,36 @@ async fn run_migration_command(
             print_plan(&plan, json)?;
         }
         MigrationCommand::Apply => {
-            let statuses = apply_migrations(target).await?;
+            apply_migrations(target).await?;
+            // A legacy installation keeps one database per account; it is
+            // split into one per system once management is migrated.
+            let split = pvlog_storage::split_legacy_databases(target, legacy_accounts_dir).await?;
+            print_split_report(&split);
+            reconcile_system_databases(target).await;
+            let statuses = migration_status(target).await?;
             print_statuses(&statuses, json)?;
+            if !split.failures.is_empty() {
+                return Err(StartupError::Migration(
+                    pvlog_storage::MigrationError::LegacySplit(split.failures.join("; ")),
+                ));
+            }
         }
     }
     Ok(())
+}
+
+/// Reports the split of legacy account databases on standard error, so the
+/// status output keeps its shape.
+fn print_split_report(report: &pvlog_storage::LegacySplitReport) {
+    for account in &report.accounts_split {
+        eprintln!("legacy account database {account} split and moved to quarantine");
+    }
+    for system in &report.systems_split {
+        eprintln!("system {system} received its own database");
+    }
+    for failure in &report.failures {
+        eprintln!("legacy account database not split: {failure}");
+    }
 }
 
 fn print_statuses(statuses: &[DatabaseMigrationStatus], json: bool) -> Result<(), StartupError> {

@@ -67,5 +67,5 @@ Applying migrations SHALL convert a SQLite installation that stores one database
 
 #### Scenario: Not enough disk space
 
-- **WHEN** the free space in the managed path is smaller than the legacy account database that is about to be split
+- **WHEN** the free space in the managed path is smaller than twice the legacy account database that is about to be split
 - **THEN** the split of that account is refused with an actionable error before any file is written

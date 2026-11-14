@@ -35,7 +35,7 @@ services:
       [
         "/bin/sh",
         "-ec",
-        "mkdir -p /var/lib/pvlog/data/accounts && chown -R 10001:10001 /var/lib/pvlog/data",
+        "mkdir -p /var/lib/pvlog/data/systems && chown -R 10001:10001 /var/lib/pvlog/data",
       ]
     command: []
     volumes:
@@ -50,6 +50,8 @@ services:
       <<: *runtime-environment
       PVLOG_DATABASE__BACKEND: sqlite
       PVLOG_DATABASE__SQLITE__MANAGEMENT_PATH: /var/lib/pvlog/data/management.sqlite3
+      PVLOG_DATABASE__SQLITE__SYSTEMS_DIR: /var/lib/pvlog/data/systems
+      # Legacy per-account databases, split by `migrate apply`.
       PVLOG_DATABASE__SQLITE__ACCOUNTS_DIR: /var/lib/pvlog/data/accounts
     depends_on:
       sqlite-init:
@@ -67,7 +69,7 @@ services:
       <<: *runtime-environment
       PVLOG_DATABASE__BACKEND: sqlite
       PVLOG_DATABASE__SQLITE__MANAGEMENT_PATH: /var/lib/pvlog/data/management.sqlite3
-      PVLOG_DATABASE__SQLITE__ACCOUNTS_DIR: /var/lib/pvlog/data/accounts
+      PVLOG_DATABASE__SQLITE__SYSTEMS_DIR: /var/lib/pvlog/data/systems
     depends_on:
       sqlite-migrate:
         condition: service_completed_successfully
@@ -89,7 +91,7 @@ services:
       <<: *runtime-environment
       PVLOG_DATABASE__BACKEND: sqlite
       PVLOG_DATABASE__SQLITE__MANAGEMENT_PATH: /var/lib/pvlog/data/management.sqlite3
-      PVLOG_DATABASE__SQLITE__ACCOUNTS_DIR: /var/lib/pvlog/data/accounts
+      PVLOG_DATABASE__SQLITE__SYSTEMS_DIR: /var/lib/pvlog/data/systems
     depends_on:
       sqlite-migrate:
         condition: service_completed_successfully

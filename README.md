@@ -2,7 +2,7 @@
 
 PVLog is a self-hosted platform for collecting, analyzing, and operating
 photovoltaic systems through a modern API and web application. It supports a
-SQLite management/per-account topology for smaller installations and PostgreSQL
+SQLite topology with one management database and one database per system for smaller installations and PostgreSQL
 for larger deployments.
 
 ## Local development
@@ -24,7 +24,7 @@ bun install --frozen-lockfile
 
 ### Start the backend with SQLite
 
-Development defaults use `data/management.sqlite3`, `data/accounts/`, local
+Development defaults use `data/management.sqlite3`, `data/systems/`, local
 authentication, `127.0.0.1:18087`, and non-secure development cookies. Copy the
 example configuration and replace both cryptographic secrets with independent
 values containing at least 32 bytes:
@@ -32,7 +32,7 @@ values containing at least 32 bytes:
 ```sh
 cp .env.example .env
 # Edit .env and generate each secret with: openssl rand -hex 32
-mkdir -p data/accounts
+mkdir -p data/systems
 
 cargo run -p pvlog -- migrate apply
 cargo run -p pvlog -- server
@@ -154,8 +154,8 @@ keep connector client secrets in the deployment secret store.
 
 ### 3. Start one database profile
 
-For SQLite, which stores the management database and opaque account databases in
-a persistent volume:
+For SQLite, which stores the management database and one opaque database per
+system in a persistent volume:
 
 ```sh
 docker compose --env-file .env --profile sqlite up -d

@@ -108,16 +108,16 @@ Call sites that compute `system_registry(system_id) → account_id → route(acc
 1. Management migrations, which include the new tables.
 2. Every legacy account file is migrated up to version 28 only. The migration runner gets an upper bound for legacy files.
 3. Each legacy account is split, resumably, with this procedure:
-   1. Check that the free space is at least the legacy file size; refuse the split otherwise.
+   1. Check that the free space is at least twice the legacy file size, room for the full copy of a system and its compacted result; refuse the split otherwise.
    2. Copy the account-level rows into management, in one management transaction that attaches the legacy file. `INSERT OR IGNORE` on the UUID keys makes a repeat a no-op.
    3. For each system in the legacy `systems` table:
       - reserve `system_database_registry`;
       - `VACUUM INTO` a temp file under `.provisioning`, which gives a consistent, compact copy without stopping readers;
-      - on the copy, delete every other system: `DELETE FROM systems WHERE id <> ?` cascades, and tables with `system_id` but no cascading key get an explicit `DELETE … WHERE system_id <> ?`;
+      - on the copy, with foreign keys and triggers off, delete every other system: `DELETE … WHERE system_id <> ?` on every table with a `system_id`, then the other `systems` rows, then rows whose parent is gone, until none is left; the projection events are numbered anew without gaps, and the management projection of the system restarts from sequence 0;
       - apply the system migrations from version 29 on;
       - bind `pvlog_system_identity` and verify it, checking the observation count and the canonical hash sum against the legacy file;
       - rename the file into place and activate it.
-   4. When every system is active, mark `account_database_registry` as `split`, move the legacy file to `.quarantine/legacy-{account_id}.sqlite3`, and record the result in `account_provisioning_log`.
+   4. When every system is active, move the legacy file to `accounts_dir/.quarantine/legacy-{account_id}.sqlite3`, mark its `account_database_registry` entry `quarantined`, and record the transition in `account_provisioning_log`.
 4. Every system database is migrated.
 
 An interrupted split leaves the legacy file and its active account route in place. Systems whose registry is not active yet are redone. Requests are routed by system only after the split; until then a legacy account still in the registry is served unchanged, because startup rejects an incompatible schema and `migrate apply` must finish first.

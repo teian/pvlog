@@ -56,19 +56,19 @@
 
 ## 7. Split of the legacy layout
 
-- [ ] 7.1 `migrate apply` migrates legacy account files up to version 28. It then splits each one:
+- [x] 7.1 `migrate apply` migrates legacy account files up to version 28. It then splits each one:
   - check the free space;
   - copy the account-level rows into management;
   - for every system: `VACUUM INTO`, delete the other systems, migrate from 29 on, bind, verify counts and hashes, activate;
   - quarantine the legacy file.
 
   Verify with a migrations test on an account file with two systems that counts, hashes, webhooks and jobs match afterwards.
-- [ ] 7.2 Make the split resumable and refuse it without enough space. Verify with tests that interrupt after the first system and that simulate low free space.
+- [x] 7.2 Make the split resumable and refuse it without enough space. Verify with tests that interrupt after the first system and that simulate low free space.
 - [ ] 7.3 Document the upgrade in the upgrade and backup documentation: space needs, the split report, rollback through quarantined files, and when the legacy files can be deleted. Verify that the documented commands run as written against the demo data.
 
 ## 8. Operator tooling
 
-- [ ] 8.1 Update the operator bundle export/import, `probe_sqlite`, checkpoint/integrity commands and storage capacity reporting to system files. Verify with the operator bundle and runtime smoke tests.
+- [x] 8.1 Update the operator bundle export/import, `probe_sqlite`, checkpoint/integrity commands and storage capacity reporting to system files. Verify with the operator bundle and runtime smoke tests.
 - [ ] 8.2 Update the README, the deploy and Compose documentation, and `.env.example` to the per-system layout. Verify that the SQLite Compose quickstart reaches readiness with an empty `systems` directory.
 
 ## 9. Integration
