@@ -689,7 +689,7 @@ async fn temperature_and_voltage(fixture: Fixture) -> Result<(), Box<dyn Error>>
         if let Some(account) = &fixture.sqlite {
             let mut writer = account.acquire_writer().await?;
             for statement in backfill_statements(include_str!(
-                "../../../src/crates/storage/migrations/sqlite-account/0013_temperature_and_voltage.sql"
+                "../../../src/crates/storage/migrations/sqlite-system/0013_temperature_and_voltage.sql"
             )) {
                 sqlx::query(sqlx::AssertSqlSafe(statement))
                     .execute(writer.connection())

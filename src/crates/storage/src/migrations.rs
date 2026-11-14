@@ -32,7 +32,7 @@ static POSTGRES_MIGRATOR: Migrator = sqlx::migrate!("./migrations/postgres");
 #[cfg(feature = "sqlite")]
 static SQLITE_MANAGEMENT_MIGRATOR: Migrator = sqlx::migrate!("./migrations/sqlite-management");
 #[cfg(feature = "sqlite")]
-static SQLITE_ACCOUNT_MIGRATOR: Migrator = sqlx::migrate!("./migrations/sqlite-account");
+static SQLITE_SYSTEM_MIGRATOR: Migrator = sqlx::migrate!("./migrations/sqlite-system");
 
 /// Schema family targeted by a migration catalog.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -42,8 +42,9 @@ pub enum MigrationKind {
     Postgres,
     /// Instance-wide `SQLite` management catalog.
     SqliteManagement,
-    /// Isolated `SQLite` account data database.
-    SqliteAccount,
+    /// Isolated `SQLite` data database of one system, or a legacy account
+    /// database that holds several systems until it is split.
+    SqliteSystem,
 }
 
 /// State of one migration relative to a database.
@@ -220,8 +221,8 @@ async fn sqlite_status(
             inspect_sqlite_database(
                 &account_path,
                 label,
-                MigrationKind::SqliteAccount,
-                &SQLITE_ACCOUNT_MIGRATOR,
+                MigrationKind::SqliteSystem,
+                &SQLITE_SYSTEM_MIGRATOR,
             )
             .await?,
         );
@@ -400,7 +401,7 @@ async fn apply_sqlite(management_path: &Path, accounts_dir: &Path) -> Result<(),
     for account_path in discover_account_databases(accounts_dir).await? {
         let label = sqlite_account_label(&account_path);
         if let Err(error) =
-            apply_sqlite_database(&account_path, &label, &SQLITE_ACCOUNT_MIGRATOR).await
+            apply_sqlite_database(&account_path, &label, &SQLITE_SYSTEM_MIGRATOR).await
         {
             failures.push(format!("{label}: {error}"));
         }
@@ -423,10 +424,28 @@ async fn apply_sqlite_database(
     label: &str,
     migrator: &Migrator,
 ) -> Result<(), MigrationError> {
+    apply_sqlite_database_to(path, label, migrator, None).await
+}
+
+/// Applies the pending migrations of a database up to `target`, or all of
+/// them without one.
+///
+/// A legacy account database is migrated only up to the last version that
+/// still holds the account-wide tables, so they can be split off.
+#[cfg(feature = "sqlite")]
+pub(crate) async fn apply_sqlite_database_to(
+    path: &Path,
+    label: &str,
+    migrator: &Migrator,
+    target: Option<i64>,
+) -> Result<(), MigrationError> {
     let mut connection = open_sqlite(path, true).await?;
     let owner = Uuid::now_v7().to_string();
     acquire_sqlite_lease(&mut connection, label, &owner).await?;
-    let migration_result = migrator.run(&mut connection).await;
+    let migration_result = match target {
+        Some(target) => migrator.run_to(target, &mut connection).await,
+        None => migrator.run(&mut connection).await,
+    };
     let release_result = release_sqlite_lease(&mut connection, &owner).await;
     match migration_result {
         Ok(()) => release_result?,
@@ -441,12 +460,12 @@ async fn apply_sqlite_database(
 
 #[cfg(feature = "sqlite")]
 pub(crate) async fn apply_sqlite_account_database(path: &Path) -> Result<(), MigrationError> {
-    apply_sqlite_database(path, &sqlite_account_label(path), &SQLITE_ACCOUNT_MIGRATOR).await
+    apply_sqlite_database(path, &sqlite_account_label(path), &SQLITE_SYSTEM_MIGRATOR).await
 }
 
 #[cfg(feature = "sqlite")]
 pub(crate) fn sqlite_account_schema_version() -> i64 {
-    SQLITE_ACCOUNT_MIGRATOR
+    SQLITE_SYSTEM_MIGRATOR
         .iter()
         .map(|migration| migration.version)
         .max()

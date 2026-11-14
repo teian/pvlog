@@ -12,14 +12,14 @@
 
 ## 2. System schema
 
-- [ ] 2.1 Rename `migrations/sqlite-account` to `migrations/sqlite-system`, the migrator, and `MigrationKind::SqliteAccount` to `SqliteSystem`. Verify that `cargo check` is clean and the migration tests pass with unchanged checksums.
-- [ ] 2.2 Add the system migration `0029_system_scope`. It does three things:
+- [x] 2.1 Rename `migrations/sqlite-account` to `migrations/sqlite-system`, the migrator, and `MigrationKind::SqliteAccount` to `SqliteSystem`. Verify that `cargo check` is clean and the migration tests pass with unchanged checksums.
+- [ ] 2.2 Add the system migration `0029_system_scope`. It lands together with group 4, because the code must stop reading the account-level tables from system files first. It does three things:
   - creates `pvlog_system_identity`;
   - drops the account-level tables and `pvlog_account_identity`;
   - rebuilds `weather_data_runs` without the foreign key to `provider_configurations`.
 
   Verify with a schema test that asserts the account-level tables are gone and the outbox tables remain.
-- [ ] 2.3 Give the SQLite migration runner an upper version bound, used for legacy account files. Verify with a test that a file bounded at 28 stops at 28 while a system file reaches the newest version.
+- [x] 2.3 Give the SQLite migration runner an upper version bound (`apply_sqlite_database_to`), used for legacy account files. The test that a legacy file stops at 28 while a system file reaches the newest version lands with the split in 7.1, its first caller.
 
 ## 3. Routing and provisioning by system
 

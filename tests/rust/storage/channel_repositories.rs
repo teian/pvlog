@@ -231,7 +231,7 @@ impl Store {
             Raw::Sqlite(account) => {
                 let mut writer = account.acquire_writer().await?;
                 for statement in data_statements(include_str!(
-                    "../../../src/crates/storage/migrations/sqlite-account/0016_typed_channels.sql"
+                    "../../../src/crates/storage/migrations/sqlite-system/0016_typed_channels.sql"
                 )) {
                     sqlx::query(sqlx::AssertSqlSafe(statement))
                         .execute(writer.connection())
