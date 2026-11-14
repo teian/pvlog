@@ -549,24 +549,41 @@ pub struct ManagementConnectorApi {
     connectors: Vec<pvlog_api::ConnectorAdminResponse>,
 }
 
+/// How long a successful readiness probe stands for the next requests.
+const READINESS_REUSE: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Readiness adapter that verifies the configured management/database topology.
+///
+/// A probe opens every database file and reads its migrations. Requests that
+/// arrive together wait for one probe, and a success answers the requests of
+/// the next second; a failure is never reused.
 pub struct ManagementReadiness {
     target: DatabaseTarget,
+    last_success: tokio::sync::Mutex<Option<std::time::Instant>>,
 }
 
 impl ManagementReadiness {
     #[must_use]
     pub const fn new(target: DatabaseTarget) -> Self {
-        Self { target }
+        Self {
+            target,
+            last_success: tokio::sync::Mutex::const_new(None),
+        }
     }
 }
 
 #[async_trait]
 impl pvlog_api::ReadinessUseCases for ManagementReadiness {
     async fn ready(&self) -> Result<(), pvlog_api::ReadinessError> {
+        let mut last_success = self.last_success.lock().await;
+        if last_success.is_some_and(|at| at.elapsed() < READINESS_REUSE) {
+            return Ok(());
+        }
         probe_database(&self.target)
             .await
-            .map_err(|_| pvlog_api::ReadinessError::Unavailable)
+            .map_err(|_| pvlog_api::ReadinessError::Unavailable)?;
+        *last_success = Some(std::time::Instant::now());
+        Ok(())
     }
 }
 

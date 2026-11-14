@@ -64,7 +64,7 @@
 
   Verify with a migrations test on an account file with two systems that counts, hashes, webhooks and jobs match afterwards.
 - [x] 7.2 Make the split resumable and refuse it without enough space. Verify with tests that interrupt after the first system and that simulate low free space.
-- [ ] 7.3 Document the upgrade in the upgrade and backup documentation: space needs, the split report, rollback through quarantined files, and when the legacy files can be deleted. Verify that the documented commands run as written against the demo data.
+- [x] 7.3 Document the upgrade in the upgrade and backup documentation: space needs, the split report, rollback through quarantined files, and when the legacy files can be deleted. Verify that the documented commands run as written against the demo data.
 
 ## 8. Operator tooling
 
@@ -73,8 +73,8 @@
 
 ## 9. Integration
 
-- [ ] 9.1 Run the whole suite with PostgreSQL: `cargo test --workspace --all-features` with `TEST_POSTGRES_URL`, `cargo clippy-all` and `cargo fmt --check`, all clean.
-- [ ] 9.2 Split the demo database with `pvlog migrate apply`. Verify integrity and observation counts per system, restart server, worker and simulator, and confirm the chart, load and burst measurements match the previous results.
+- [x] 9.1 Run the whole suite with PostgreSQL: `cargo test --workspace --all-features` with `TEST_POSTGRES_URL`, `cargo clippy-all` and `cargo fmt --check`, all clean.
+- [x] 9.2 Split the demo database with `pvlog migrate apply`. Verify integrity and observation counts per system, restart server, worker and simulator, and confirm the chart, load and burst measurements match the previous results.
 
 ## Workflow follow-up
 
