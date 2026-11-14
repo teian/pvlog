@@ -92,6 +92,8 @@ services:
       PVLOG_DATABASE__BACKEND: sqlite
       PVLOG_DATABASE__SQLITE__MANAGEMENT_PATH: /var/lib/pvlog/data/management.sqlite3
       PVLOG_DATABASE__SQLITE__SYSTEMS_DIR: /var/lib/pvlog/data/systems
+      # Hours a deleted system's database stays in quarantine; 0 keeps it.
+      PVLOG_DATABASE__SQLITE__QUARANTINE_RETENTION_HOURS: ${PVLOG_QUARANTINE_RETENTION_HOURS:-48}
     depends_on:
       sqlite-migrate:
         condition: service_completed_successfully
