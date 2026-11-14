@@ -99,7 +99,13 @@ impl StorageForecastApi {
             .map_err(|_| ForecastApiError::Unavailable)?
             .route(system_id)
             .await
-            .map_err(|_| ForecastApiError::Unavailable)
+            .map_err(|error| {
+                if error.is_missing_system() {
+                    ForecastApiError::NotFound
+                } else {
+                    ForecastApiError::Unavailable
+                }
+            })
     }
 
     /// Classifies a fetch timestamp as fresh or stale against the configured staleness window.

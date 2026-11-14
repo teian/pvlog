@@ -46,8 +46,15 @@ impl SystemLifecycleRepository for SqliteSystemLifecycleRepository {
             Err(PortError::NotFound) => return Ok(None),
             Err(error) => return Err(error),
         };
-        let system = self.router.route(id).await.map_err(route_error)?;
-        let mut connection = system.acquire().await.map_err(route_error)?;
+        let system = self
+            .router
+            .route(id)
+            .await
+            .map_err(|error| route_error(&error))?;
+        let mut connection = system
+            .acquire()
+            .await
+            .map_err(|error| route_error(&error))?;
         let row = sqlx::query(
             "SELECT id,name,description,commissioning_date,timezone,location_label,country_code,\
              latitude_e6,longitude_e6,status_interval_seconds,declared_capacity_watts,visibility,\
@@ -73,8 +80,15 @@ impl SystemLifecycleRepository for SqliteSystemLifecycleRepository {
             .provision(record.id, record.account_id)
             .await
             .map_err(|_| PortError::Unavailable)?;
-        let system = self.router.route(record.id).await.map_err(route_error)?;
-        let mut writer = system.acquire_writer().await.map_err(route_error)?;
+        let system = self
+            .router
+            .route(record.id)
+            .await
+            .map_err(|error| route_error(&error))?;
+        let mut writer = system
+            .acquire_writer()
+            .await
+            .map_err(|error| route_error(&error))?;
         sqlx::query(
             "INSERT INTO systems \
              (id,name,description,commissioning_date,timezone,location_label,country_code, \
@@ -121,8 +135,15 @@ impl SystemLifecycleRepository for SqliteSystemLifecycleRepository {
         if account_id != record.account_id {
             return Err(PortError::Conflict);
         }
-        let system = self.router.route(record.id).await.map_err(route_error)?;
-        let mut writer = system.acquire_writer().await.map_err(route_error)?;
+        let system = self
+            .router
+            .route(record.id)
+            .await
+            .map_err(|error| route_error(&error))?;
+        let mut writer = system
+            .acquire_writer()
+            .await
+            .map_err(|error| route_error(&error))?;
         let changed = sqlx::query(
             "UPDATE systems SET name=?,description=?,commissioning_date=?,timezone=?,\
              location_label=?,country_code=?,latitude_e6=?,longitude_e6=?,status_interval_seconds=?,\
@@ -168,8 +189,15 @@ impl SystemLifecycleRepository for SqliteSystemLifecycleRepository {
     /// no write slips in between.
     async fn delete(&self, id: SystemId, expected_version: u64) -> Result<bool, PortError> {
         self.account_for(id).await?;
-        let system = self.router.route(id).await.map_err(route_error)?;
-        let mut writer = system.acquire_writer().await.map_err(route_error)?;
+        let system = self
+            .router
+            .route(id)
+            .await
+            .map_err(|error| route_error(&error))?;
+        let mut writer = system
+            .acquire_writer()
+            .await
+            .map_err(|error| route_error(&error))?;
         let version: Option<i64> = sqlx::query_scalar("SELECT version FROM systems WHERE id=?")
             .bind(blob(id.as_uuid()))
             .fetch_optional(writer.connection())
@@ -514,6 +542,10 @@ fn postgres_record(
 }
 
 #[cfg(feature = "sqlite")]
-fn route_error(_: crate::SqliteRoutingError) -> PortError {
-    PortError::Unavailable
+fn route_error(error: &crate::SqliteRoutingError) -> PortError {
+    if error.is_missing_system() {
+        PortError::NotFound
+    } else {
+        PortError::Unavailable
+    }
 }

@@ -268,7 +268,13 @@ impl StorageAnalyticsApi {
         .map_err(|_| ModernAnalyticsError::Unavailable)?
         .route(system_id)
         .await
-        .map_err(|_| ModernAnalyticsError::Unavailable)
+        .map_err(|error| {
+            if error.is_missing_system() {
+                ModernAnalyticsError::NotFound
+            } else {
+                ModernAnalyticsError::Unavailable
+            }
+        })
     }
 
     /// Returns the statistics buckets of the summaries that fall within the period ending at the latest summary date.

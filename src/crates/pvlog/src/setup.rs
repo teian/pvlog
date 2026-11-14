@@ -65,12 +65,13 @@ impl StorageSetupApi {
                     .map_err(|_| SetupApiError::Unavailable)?
                     .route(system_id)
                     .await
-                    .map_err(|error| match error {
+                    .map_err(|error| {
                         // A system without a database does not exist.
-                        pvlog_storage::SqliteRoutingError::RouteNotFound(_) => {
+                        if error.is_missing_system() {
                             SetupApiError::NotFound
+                        } else {
+                            SetupApiError::Unavailable
                         }
-                        _ => SetupApiError::Unavailable,
                     })?;
                     Ok(Repositories {
                         setup: Box::new(SqliteSetupRepository::new(account.clone())),

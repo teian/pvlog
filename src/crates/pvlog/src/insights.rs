@@ -75,7 +75,13 @@ impl StorageInsightApi {
             .map_err(|_| InsightApiError::Unavailable)?
             .route(system_id)
             .await
-            .map_err(|_| InsightApiError::Unavailable)
+            .map_err(|error| {
+                if error.is_missing_system() {
+                    InsightApiError::NotFound
+                } else {
+                    InsightApiError::Unavailable
+                }
+            })
     }
 
     /// Returns the clock's current time in epoch milliseconds.

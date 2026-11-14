@@ -554,3 +554,18 @@ pub enum SqliteRoutingError {
     #[error("SQLite system integrity check failed: {0:?}")]
     IntegrityCheckFailed(Vec<String>),
 }
+
+impl SqliteRoutingError {
+    /// Whether the system has no database to route to because it never
+    /// existed or has been deleted, rather than because routing failed.
+    #[must_use]
+    pub fn is_missing_system(&self) -> bool {
+        match self {
+            Self::RouteNotFound(_) => true,
+            Self::RouteInactive { lifecycle, .. } => {
+                matches!(lifecycle.as_str(), "quarantined" | "deleting")
+            }
+            _ => false,
+        }
+    }
+}

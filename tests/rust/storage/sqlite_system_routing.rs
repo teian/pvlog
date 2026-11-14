@@ -94,6 +94,29 @@ async fn checkpoints_integrity_and_lifecycle_changes_are_enforced() -> Result<()
         router.route(setup.systems[0]).await,
         Err(SqliteRoutingError::RouteInactive { lifecycle, .. }) if lifecycle == "unavailable"
     ));
+    let unavailable = router
+        .route(setup.systems[0])
+        .await
+        .err()
+        .ok_or("an unavailable system must not route")?;
+    assert!(
+        !unavailable.is_missing_system(),
+        "an unavailable system still exists"
+    );
+
+    setup.set_lifecycle(setup.systems[0], "quarantined").await?;
+    let deleted = router
+        .route(setup.systems[0])
+        .await
+        .err()
+        .ok_or("a quarantined system must not route")?;
+    assert!(deleted.is_missing_system(), "a deleted system is missing");
+    let unknown = router
+        .route(pvlog_domain::SystemId::new())
+        .await
+        .err()
+        .ok_or("an unknown system must not route")?;
+    assert!(unknown.is_missing_system(), "an unknown system is missing");
     Ok(())
 }
 

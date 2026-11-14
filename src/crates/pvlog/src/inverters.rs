@@ -47,10 +47,13 @@ impl ManagementInverterApi {
                         systems_dir.clone(),
                     )
                     .map_err(|_| InverterApiError::Unavailable)?;
-                    let account = router
-                        .route(system_id)
-                        .await
-                        .map_err(|_| InverterApiError::Unavailable)?;
+                    let account = router.route(system_id).await.map_err(|error| {
+                        if error.is_missing_system() {
+                            InverterApiError::NotFound
+                        } else {
+                            InverterApiError::Unavailable
+                        }
+                    })?;
                     Ok(Box::new(SqliteAccountConfigurationRepository::new(account)))
                 }
                 #[cfg(not(feature = "sqlite"))]

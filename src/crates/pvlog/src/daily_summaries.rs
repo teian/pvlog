@@ -115,7 +115,13 @@ pub async fn daily_repositories(
                 .map_err(|_| DailySummaryApiError::Unavailable)?
                 .route(system_id)
                 .await
-                .map_err(|_| DailySummaryApiError::Unavailable)?;
+                .map_err(|error| {
+                    if error.is_missing_system() {
+                        DailySummaryApiError::NotFound
+                    } else {
+                        DailySummaryApiError::Unavailable
+                    }
+                })?;
                 Ok(DailyRepositories {
                     summaries: Box::new(pvlog_storage::SqliteDailySummaryRepository::new(
                         account.clone(),

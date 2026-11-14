@@ -84,7 +84,13 @@ impl StorageTelemetryApi {
                     .map_err(|_| ModernTelemetryError::Repository(PortError::Unavailable))?
                     .route(system_id)
                     .await
-                    .map_err(|_| ModernTelemetryError::Repository(PortError::Unavailable))?;
+                    .map_err(|error| {
+                        ModernTelemetryError::Repository(if error.is_missing_system() {
+                            PortError::NotFound
+                        } else {
+                            PortError::Unavailable
+                        })
+                    })?;
                     Ok(Box::new(pvlog_storage::SqliteTelemetryRepository::new(
                         account,
                     )))
@@ -519,7 +525,13 @@ impl StorageTelemetryApi {
             .map_err(|_| ModernTelemetryError::Repository(PortError::Unavailable))?
             .route(system_id)
             .await
-            .map_err(|_| ModernTelemetryError::Repository(PortError::Unavailable))
+            .map_err(|error| {
+                ModernTelemetryError::Repository(if error.is_missing_system() {
+                    PortError::NotFound
+                } else {
+                    PortError::Unavailable
+                })
+            })
     }
 
     /// Returns the current clock time as epoch milliseconds, or zero if it does not fit in an `i64`.

@@ -74,7 +74,13 @@ impl StorageSharingApi {
         .map_err(|_| SharingApiError::Unavailable)?
         .route(system_id)
         .await
-        .map_err(|_| SharingApiError::Unavailable)
+        .map_err(|error| {
+            if error.is_missing_system() {
+                SharingApiError::NotFound
+            } else {
+                SharingApiError::Unavailable
+            }
+        })
     }
 }
 

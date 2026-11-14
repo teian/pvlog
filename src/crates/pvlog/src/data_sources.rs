@@ -88,7 +88,13 @@ impl StorageDataSourceApi {
                     .map_err(|_| DataSourceApiError::Unavailable)?
                     .route(system_id)
                     .await
-                    .map_err(|_| DataSourceApiError::Unavailable)?;
+                    .map_err(|error| {
+                        if error.is_missing_system() {
+                            DataSourceApiError::NotFound
+                        } else {
+                            DataSourceApiError::Unavailable
+                        }
+                    })?;
                     Ok(Repositories {
                         sources: Box::new(SqliteDataSourceRepository::new(account.clone())),
                         configuration: Box::new(SqliteAccountConfigurationRepository::new(account)),

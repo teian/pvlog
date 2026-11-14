@@ -349,7 +349,13 @@ async fn sqlite_system(
         .map_err(|_| ReportingApiError::Unavailable)?
         .route(system_id)
         .await
-        .map_err(|_| ReportingApiError::Unavailable)
+        .map_err(|error| {
+            if error.is_missing_system() {
+                ReportingApiError::NotFound
+            } else {
+                ReportingApiError::Unavailable
+            }
+        })
 }
 
 #[cfg(feature = "sqlite")]
