@@ -5,6 +5,7 @@ use std::{
     error::Error,
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 use pvlog::{notifications::ManagementNotificationApi, telemetry::StorageTelemetryApi};
@@ -127,6 +128,17 @@ impl Fixture {
         Ok(count)
     }
 
+    async fn execute(&self, system_id: SystemId, sql: &'static str) -> Result<(), Box<dyn Error>> {
+        let path = self.systems_dir.join(format!("{system_id}.sqlite3"));
+        let mut connection = sqlite_connection(&path).await?;
+        sqlx::query(sql)
+            .bind(system_id.as_uuid().as_bytes().as_slice())
+            .execute(&mut connection)
+            .await?;
+        connection.close().await?;
+        Ok(())
+    }
+
     fn operations(&self) -> SqliteOperationalRepository {
         SqliteOperationalRepository::new(
             self.management_path.clone(),
@@ -190,8 +202,10 @@ async fn yield_cycle_models_the_forecasts_of_every_routable_system() -> Result<(
     let unavailable = fixture.systems[2];
     fixture.make_unavailable(unavailable).await?;
 
+    let retention = Duration::from_hours(30 * 24);
     let report =
-        pvlog::yield_cycle::run_cycle(&fixture.target, fixture.management.as_ref()).await?;
+        pvlog::yield_cycle::run_cycle(&fixture.target, fixture.management.as_ref(), retention)
+            .await?;
 
     assert_eq!(report.runs_calculated, 2);
     let runs = "SELECT COUNT(*) FROM yield_calculation_runs WHERE system_id=?";
@@ -199,6 +213,78 @@ async fn yield_cycle_models_the_forecasts_of_every_routable_system() -> Result<(
         assert_eq!(fixture.count(system_id, runs).await?, 1);
     }
     assert_eq!(fixture.count(unavailable, runs).await?, 0);
+    let retained = "SELECT COUNT(*) FROM yield_calculation_runs WHERE system_id=? \
+                    AND retention_class='working' AND retain_until=requested_at+2592000000";
+    assert_eq!(fixture.count(fixture.systems[0], retained).await?, 1);
+    Ok(())
+}
+
+/// Expired runs go, except while a projected result still refers to them.
+#[tokio::test]
+async fn yield_cycle_purges_expired_runs_that_no_projection_needs() -> Result<(), Box<dyn Error>> {
+    let fixture = Fixture::new().await?;
+    let provider_id = ProviderId::new();
+    fixture
+        .operations()
+        .save_provider(&provider(provider_id))
+        .await?;
+    let system_id = fixture.systems[0];
+    let route = fixture.router.route(system_id).await?;
+    let inverter = inverter(system_id);
+    let string_id = inverter.strings[0].id;
+    SqliteAccountConfigurationRepository::new(route.clone())
+        .save_inverter_aggregate(&inverter)
+        .await?;
+    let inputs = SqliteYieldForecastInputRepository::new(route);
+    inputs
+        .insert_forecast_settings(&settings(system_id, string_id))
+        .await?;
+    inputs
+        .insert_weather_run(&weather_run(system_id, provider_id)?)
+        .await?;
+    let retention = Duration::from_hours(30 * 24);
+    pvlog::yield_cycle::run_cycle(&fixture.target, fixture.management.as_ref(), retention).await?;
+    fixture
+        .execute(
+            system_id,
+            "UPDATE yield_calculation_runs SET retain_until=1 WHERE system_id=?",
+        )
+        .await?;
+    fixture
+        .execute(
+            system_id,
+            "UPDATE weather_data_runs SET retention_class='working', retain_until=1 \
+             WHERE system_id=?",
+        )
+        .await?;
+
+    let kept =
+        pvlog::yield_cycle::run_cycle(&fixture.target, fixture.management.as_ref(), retention)
+            .await?;
+    assert_eq!(
+        (kept.calculation_runs_purged, kept.weather_runs_purged),
+        (0, 0),
+        "the projected result still refers to its run"
+    );
+
+    fixture
+        .execute(
+            system_id,
+            "DELETE FROM yield_result_projections WHERE system_id=?",
+        )
+        .await?;
+    let purged =
+        pvlog::yield_cycle::run_cycle(&fixture.target, fixture.management.as_ref(), retention)
+            .await?;
+    assert_eq!(purged.runs_calculated, 0);
+    assert_eq!(
+        (purged.calculation_runs_purged, purged.weather_runs_purged),
+        (1, 1)
+    );
+    let runs = "SELECT COUNT(*) FROM yield_calculation_runs WHERE system_id=?";
+    assert_eq!(fixture.count(system_id, runs).await?, 0);
+    let weather = "SELECT COUNT(*) FROM weather_data_runs WHERE system_id=?";
+    assert_eq!(fixture.count(system_id, weather).await?, 0);
     Ok(())
 }
 

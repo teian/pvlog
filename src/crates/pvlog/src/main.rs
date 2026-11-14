@@ -185,13 +185,21 @@ async fn main() -> Result<(), StartupError> {
             purge_quarantined_systems(&target, quarantine_retention(&config)).await;
             let management = compose_management_repository(&target)?;
             run_aggregation_cycle(&target, management.as_ref()).await;
-            run_yield_cycle(&target, management.as_ref()).await;
+            run_yield_cycle(&target, management.as_ref(), working_retention(&config)).await;
             Ok(())
         }
         Command::Worker {
             once: false,
             interval_seconds,
-        } => run_worker(&target, interval_seconds, quarantine_retention(&config)).await,
+        } => {
+            run_worker(
+                &target,
+                interval_seconds,
+                quarantine_retention(&config),
+                working_retention(&config),
+            )
+            .await
+        }
         Command::Doctor { json } => run_doctor(&target, json).await,
         Command::Migrate { json, action } => {
             run_migration_command(&target, &config.database.sqlite.accounts_dir, action, json).await
@@ -542,6 +550,7 @@ async fn run_worker(
     target: &DatabaseTarget,
     interval_seconds: u64,
     quarantine_retention: Option<Duration>,
+    working_retention: Duration,
 ) -> Result<(), StartupError> {
     let interval = Duration::from_secs(interval_seconds.max(1));
     let mut ticker = tokio::time::interval(interval);
@@ -567,7 +576,7 @@ async fn run_worker(
                 }
                 purge_quarantined_systems(target, quarantine_retention).await;
                 run_aggregation_cycle(target, management.as_ref()).await;
-                run_yield_cycle(target, management.as_ref()).await;
+                run_yield_cycle(target, management.as_ref(), working_retention).await;
             }
         }
     }
@@ -600,6 +609,11 @@ async fn reconcile_system_databases(target: &DatabaseTarget) {
         }
         Err(error) => tracing::error!(%error, "system database reconciliation failed"),
     }
+}
+
+/// How long unreferenced calculation runs and their results are kept.
+fn working_retention(config: &RuntimeConfig) -> Duration {
+    Duration::from_hours(u64::from(config.forecasting.working_retention_days) * 24)
 }
 
 /// How long a deleted system's database stays in quarantine; `None` keeps it.
@@ -642,13 +656,22 @@ async fn purge_quarantined_systems(target: &DatabaseTarget, retention: Option<Du
 async fn run_yield_cycle(
     target: &DatabaseTarget,
     management: &dyn pvlog_storage::ManagementRepository,
+    working_retention: Duration,
 ) {
-    match pvlog::yield_cycle::run_cycle(target, management).await {
-        Ok(report) if report.runs_calculated > 0 => tracing::info!(
-            runs = report.runs_calculated,
-            intervals = report.intervals_written,
-            "yield calculation cycle completed"
-        ),
+    match pvlog::yield_cycle::run_cycle(target, management, working_retention).await {
+        Ok(report)
+            if report.runs_calculated > 0
+                || report.calculation_runs_purged > 0
+                || report.weather_runs_purged > 0 =>
+        {
+            tracing::info!(
+                runs = report.runs_calculated,
+                intervals = report.intervals_written,
+                calculation_runs_purged = report.calculation_runs_purged,
+                weather_runs_purged = report.weather_runs_purged,
+                "yield calculation cycle completed"
+            );
+        }
         Ok(_) => tracing::debug!("yield calculation cycle found no pending weather runs"),
         Err(error) => tracing::error!(%error, "yield calculation cycle failed"),
     }

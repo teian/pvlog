@@ -6,6 +6,10 @@
 //!
 //! Results are written once and never updated — the schema enforces that — so a
 //! configuration change produces a new run rather than rewriting history.
+//!
+//! A calculation run is kept for `forecasting.working_retention_days`. After
+//! that, the cycle deletes it unless a projected result still refers to it, and
+//! then deletes the weather runs that no calculation and no retention need.
 
 use std::collections::BTreeMap;
 
@@ -24,6 +28,10 @@ use crate::yield_model::{IntervalWeather, LossChain, model_interval};
 pub struct YieldCycleReport {
     pub runs_calculated: u64,
     pub intervals_written: u64,
+    /// Expired calculation runs deleted with their results.
+    pub calculation_runs_purged: u64,
+    /// Expired weather runs deleted with their points.
+    pub weather_runs_purged: u64,
 }
 
 impl YieldCycleReport {
@@ -31,10 +39,19 @@ impl YieldCycleReport {
     fn merge(&mut self, other: Self) {
         self.runs_calculated += other.runs_calculated;
         self.intervals_written += other.intervals_written;
+        self.calculation_runs_purged += other.calculation_runs_purged;
+        self.weather_runs_purged += other.weather_runs_purged;
     }
 }
 
-/// Models every weather run that has no result under the current settings.
+/// Rows one cycle deletes per system and table at most, so a large backlog
+/// is worked off over several cycles without holding the writer long.
+#[cfg(feature = "sqlite")]
+const PURGE_BATCH: u32 = 1_000;
+
+/// Models every weather run that has no result under the current settings,
+/// then deletes the calculation and weather runs whose retention has passed.
+/// New calculation runs are kept for `working_retention`.
 ///
 /// # Errors
 ///
@@ -42,6 +59,7 @@ impl YieldCycleReport {
 pub async fn run_cycle(
     target: &DatabaseTarget,
     management: &dyn ManagementRepository,
+    working_retention: std::time::Duration,
 ) -> Result<YieldCycleReport, YieldCycleError> {
     let report = YieldCycleReport::default();
     let DatabaseTarget::Sqlite {
@@ -54,12 +72,13 @@ pub async fn run_cycle(
     };
     #[cfg(not(feature = "sqlite"))]
     {
-        let _ = (management_path, systems_dir, management);
+        let _ = (management_path, systems_dir, management, working_retention);
         return Ok(report);
     }
     #[cfg(feature = "sqlite")]
     {
         let mut report = report;
+        let retention_millis = i64::try_from(working_retention.as_millis()).unwrap_or(i64::MAX);
         let router = pvlog_storage::SqliteSystemPoolRouter::shared(
             management_path.clone(),
             systems_dir.clone(),
@@ -74,7 +93,8 @@ pub async fn run_cycle(
             let Ok(database) = router.route(system.system_id).await else {
                 continue;
             };
-            report.merge(calculate_system(&database, system.system_id).await?);
+            report.merge(calculate_system(&database, system.system_id, retention_millis).await?);
+            report.merge(purge_expired(&database).await?);
         }
         Ok(report)
     }
@@ -97,6 +117,7 @@ struct ConfiguredString {
 async fn calculate_system(
     account: &pvlog_storage::RoutedSqliteSystem,
     system_id: SystemId,
+    retention_millis: i64,
 ) -> Result<YieldCycleReport, YieldCycleError> {
     let mut connection = account
         .acquire()
@@ -140,6 +161,7 @@ async fn calculate_system(
             system_id,
             &strings,
             &weather_run_id,
+            retention_millis,
         )
         .await?;
         transaction
@@ -152,6 +174,31 @@ async fn calculate_system(
     Ok(report)
 }
 
+/// Deletes one batch of expired calculation runs, then of the weather runs no
+/// calculation needs any longer.
+#[cfg(feature = "sqlite")]
+async fn purge_expired(
+    database: &pvlog_storage::RoutedSqliteSystem,
+) -> Result<YieldCycleReport, YieldCycleError> {
+    use pvlog_storage::{YieldForecastInputRepository as _, YieldResultRepository as _};
+
+    let now = Utc::now().timestamp_millis();
+    let calculation_runs_purged = pvlog_storage::SqliteYieldResultRepository::new(database.clone())
+        .purge_expired_calculation_runs(now, PURGE_BATCH)
+        .await
+        .map_err(|_| YieldCycleError::Unavailable)?;
+    let weather_runs_purged =
+        pvlog_storage::SqliteYieldForecastInputRepository::new(database.clone())
+            .purge_expired_weather_runs(now, PURGE_BATCH)
+            .await
+            .map_err(|_| YieldCycleError::Unavailable)?;
+    Ok(YieldCycleReport {
+        calculation_runs_purged,
+        weather_runs_purged,
+        ..YieldCycleReport::default()
+    })
+}
+
 /// Calculates and stores yield for one weather run across all configured strings, returning the number of intervals written, or zero when the run has no points.
 #[cfg(feature = "sqlite")]
 async fn calculate_run(
@@ -160,6 +207,7 @@ async fn calculate_run(
     system_id: SystemId,
     strings: &[ConfiguredString],
     weather_run_id: &[u8],
+    retention_millis: i64,
 ) -> Result<u64, YieldCycleError> {
     let points = sqlx::query(
         "SELECT interval_start,interval_end,plane_of_array_wm2,global_horizontal_wm2,\
@@ -184,8 +232,9 @@ async fn calculate_run(
         // The idempotency key ties a run to its weather input and configuration,
         // so repeating the cycle cannot produce a second run for the same work.
         "INSERT INTO yield_calculation_runs (id,system_id,weather_run_id,basis,model_identifier,\
-         model_revision,configuration_digest,state,requested_at,completed_at,idempotency_key) \
-         VALUES (?,?,?,'forecast',?,?,?,'completed',?,?,?)",
+         model_revision,configuration_digest,state,requested_at,completed_at,idempotency_key,\
+         retention_class,retain_until) \
+         VALUES (?,?,?,'forecast',?,?,?,'completed',?,?,?,'working',?)",
     )
     .bind(calculation_run_id.clone())
     .bind(system.to_vec())
@@ -196,6 +245,7 @@ async fn calculate_run(
     .bind(now)
     .bind(now)
     .bind(idempotency_key(weather_run_id, &digest))
+    .bind(now.saturating_add(retention_millis))
     .execute(&mut *connection)
     .await
     .map_err(|_| YieldCycleError::Unavailable)?;
