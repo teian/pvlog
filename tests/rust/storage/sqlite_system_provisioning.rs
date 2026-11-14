@@ -260,6 +260,56 @@ async fn purge_finishes_when_the_quarantined_file_is_already_gone() -> Result<()
     Ok(())
 }
 
+/// The on-demand check reads every page and names the damaged file.
+#[tokio::test]
+async fn integrity_check_reports_a_damaged_system_database() -> Result<(), Box<dyn Error>> {
+    let setup = Setup::new().await?;
+    let account_id = setup.create_account("damaged").await?;
+    let healthy = setup
+        .provisioner
+        .provision(SystemId::new(), account_id)
+        .await?;
+    let damaged = setup
+        .provisioner
+        .provision(SystemId::new(), account_id)
+        .await?;
+    let target = DatabaseTarget::Sqlite {
+        management_path: setup.management_path.clone(),
+        systems_dir: setup.systems_dir.clone(),
+    };
+    let report = pvlog_storage::check_sqlite_integrity(&target).await?;
+    assert_eq!(report.len(), 3);
+    assert!(report.iter().all(|file| file.ok));
+
+    // Overwrite the root page of a table the schema still names.
+    let path = setup.systems_dir.join(&damaged.opaque_locator);
+    let mut system = sqlite_connection(&path).await?;
+    let root_page: i64 =
+        sqlx::query_scalar("SELECT rootpage FROM sqlite_schema WHERE name = 'systems'")
+            .fetch_one(&mut system)
+            .await?;
+    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(&mut system)
+        .await?;
+    system.close().await?;
+    let mut bytes = tokio::fs::read(&path).await?;
+    let page_size = usize::from(u16::from_be_bytes([bytes[16], bytes[17]]));
+    let start = usize::try_from(root_page - 1)? * page_size;
+    for byte in &mut bytes[start..start + page_size] {
+        *byte = 0xa5;
+    }
+    tokio::fs::write(&path, bytes).await?;
+
+    let report = pvlog_storage::check_sqlite_integrity(&target).await?;
+    let file = |name: &str| report.iter().find(|file| file.file == name);
+    assert!(file("management.sqlite3").is_some_and(|file| file.ok));
+    assert!(file(&healthy.opaque_locator).is_some_and(|file| file.ok));
+    let broken = file(&damaged.opaque_locator).ok_or("the damaged file is listed")?;
+    assert!(!broken.ok);
+    assert_ne!(broken.findings, Vec::<String>::new());
+    Ok(())
+}
+
 #[tokio::test]
 async fn reconciliation_isolates_missing_systems_and_quarantines_orphans()
 -> Result<(), Box<dyn Error>> {

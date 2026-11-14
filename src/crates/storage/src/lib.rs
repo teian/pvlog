@@ -338,6 +338,91 @@ async fn probe_sqlite_file(path: &PathBuf) -> Result<(), ProbeError> {
     Ok(())
 }
 
+/// Result of checking every page of one `SQLite` database file.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SqliteFileIntegrity {
+    /// File name beneath its directory, without the directory.
+    pub file: String,
+    /// Whether `PRAGMA integrity_check` reported `ok`.
+    pub ok: bool,
+    /// The first findings when the check failed.
+    pub findings: Vec<String>,
+}
+
+/// Runs `PRAGMA integrity_check`, read-only, on the management database and
+/// every system database. It reads every page, so it takes seconds per
+/// gigabyte; `PostgreSQL` targets have no files to check and report none.
+///
+/// # Errors
+///
+/// Returns an error when a directory cannot be listed. A file that cannot be
+/// opened or read is reported as failed instead.
+#[cfg(feature = "sqlite")]
+pub async fn check_sqlite_integrity(
+    target: &DatabaseTarget,
+) -> Result<Vec<SqliteFileIntegrity>, ProbeError> {
+    let DatabaseTarget::Sqlite {
+        management_path,
+        systems_dir,
+    } = target
+    else {
+        return Ok(Vec::new());
+    };
+    let mut paths = vec![management_path.clone()];
+    let mut system_paths = Vec::new();
+    if systems_dir.is_dir() {
+        let mut entries = tokio::fs::read_dir(systems_dir).await?;
+        while let Some(entry) = entries.next_entry().await? {
+            if entry.file_type().await?.is_file() && migrations::is_sqlite_database(&entry.path()) {
+                system_paths.push(entry.path());
+            }
+        }
+    }
+    system_paths.sort();
+    paths.extend(system_paths);
+    let mut results = Vec::with_capacity(paths.len());
+    for path in paths {
+        let file = path
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        let findings = match integrity_findings(&path).await {
+            Ok(findings) => findings,
+            Err(error) => vec![error.to_string()],
+        };
+        let ok = findings.len() == 1 && findings[0] == "ok";
+        results.push(SqliteFileIntegrity {
+            file,
+            ok,
+            findings: if ok { Vec::new() } else { findings },
+        });
+    }
+    Ok(results)
+}
+
+/// Without the `SQLite` adapter there are no files to check.
+///
+/// # Errors
+///
+/// Never fails.
+#[cfg(not(feature = "sqlite"))]
+pub async fn check_sqlite_integrity(
+    _target: &DatabaseTarget,
+) -> Result<Vec<SqliteFileIntegrity>, ProbeError> {
+    Ok(Vec::new())
+}
+
+#[cfg(feature = "sqlite")]
+async fn integrity_findings(path: &std::path::Path) -> Result<Vec<String>, sqlx::Error> {
+    let options = SqliteConnectOptions::new().filename(path).read_only(true);
+    let mut connection = SqliteConnection::connect_with(&options).await?;
+    let findings = sqlx::query_scalar("PRAGMA integrity_check(20)")
+        .fetch_all(&mut connection)
+        .await?;
+    connection.close().await?;
+    Ok(findings)
+}
+
 #[cfg(feature = "postgres")]
 async fn probe_postgres(url: &str) -> Result<(), ProbeError> {
     let mut connection = PgConnection::connect(url).await?;

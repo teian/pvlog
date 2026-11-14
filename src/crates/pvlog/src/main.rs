@@ -79,6 +79,10 @@ enum Command {
         /// Emit stable machine-readable JSON instead of text.
         #[arg(long)]
         json: bool,
+        /// Also read every page of every `SQLite` database with
+        /// `integrity_check`; takes seconds per gigabyte.
+        #[arg(long)]
+        integrity: bool,
     },
     /// Inspect or explicitly apply database schema migrations.
     Migrate {
@@ -200,7 +204,7 @@ async fn main() -> Result<(), StartupError> {
             )
             .await
         }
-        Command::Doctor { json } => run_doctor(&target, json).await,
+        Command::Doctor { json, integrity } => run_doctor(&target, json, integrity).await,
         Command::Migrate { json, action } => {
             run_migration_command(&target, &config.database.sqlite.accounts_dir, action, json).await
         }
@@ -703,27 +707,53 @@ struct DoctorReport {
     database_ready: bool,
     schema_compatible: bool,
     migrations: Vec<DatabaseMigrationStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    integrity: Option<Vec<pvlog_storage::SqliteFileIntegrity>>,
 }
 
-async fn run_doctor(target: &DatabaseTarget, json: bool) -> Result<(), StartupError> {
+async fn run_doctor(
+    target: &DatabaseTarget,
+    json: bool,
+    integrity: bool,
+) -> Result<(), StartupError> {
     probe_database(target).await?;
     let migrations = migration_status(target).await?;
+    let integrity = if integrity {
+        Some(pvlog_storage::check_sqlite_integrity(target).await?)
+    } else {
+        None
+    };
     let report = DoctorReport {
         database_ready: true,
         schema_compatible: migrations.iter().all(|status| status.compatible),
         migrations,
+        integrity,
     };
     if json {
         print_json(&report)?;
     } else {
         println!("database_ready={}", report.database_ready);
         println!("schema_compatible={}", report.schema_compatible);
+        for file in report.integrity.iter().flatten() {
+            if file.ok {
+                println!("integrity {}=ok", file.file);
+            } else {
+                println!(
+                    "integrity {}=failed: {}",
+                    file.file,
+                    file.findings.join("; ")
+                );
+            }
+        }
         print_statuses(&report.migrations, false)?;
     }
-    report
-        .schema_compatible
-        .then_some(())
-        .ok_or(StartupError::IncompatibleSchema)
+    if !report.schema_compatible {
+        return Err(StartupError::IncompatibleSchema);
+    }
+    if report.integrity.iter().flatten().any(|file| !file.ok) {
+        return Err(StartupError::IntegrityCheckFailed);
+    }
+    Ok(())
 }
 
 async fn run_migration_command(
@@ -1510,6 +1540,8 @@ enum StartupError {
     Json(#[from] serde_json::Error),
     #[error("database schema is not compatible with this release")]
     IncompatibleSchema,
+    #[error("a database failed its integrity check")]
+    IntegrityCheckFailed,
     #[error("failed to initialize account lifecycle routing")]
     SystemLifecycleRouting,
     #[error("forecast operation failed: {0}")]

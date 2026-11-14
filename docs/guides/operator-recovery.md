@@ -77,10 +77,15 @@ once the new layout has served for the rollback window and a fresh backup with
 Maintenance ownership is explicit: `pvlog migrate plan/status/apply` owns schema,
 partition-horizon, and index changes; the continuous worker owns leased
 compaction, rollup/projection reconciliation, provider-cache refresh, and bounded
-dead-letter retries; `pvlog doctor` owns read-only schema/storage integrity; and
+dead-letter retries; `pvlog doctor` owns read-only schema checks, and
+`pvlog doctor --integrity` reads every page of every SQLite database with
+`integrity_check`, which takes seconds per gigabyte; and
 the system router owns bounded WAL checkpoints and idle-pool eviction. At start
 the worker reconciles the system databases: it completes or rolls back an
-interrupted creation or deletion and moves unknown files to quarantine. Deleting a
+interrupted creation or deletion, moves unknown files to quarantine, and checks
+that each active file exists and is bound to its system. It does not read every
+page: a new file passes the full check before it is activated, SQLite reports a
+damaged page when it is read, and `pvlog doctor --integrity` checks on demand. Deleting a
 system moves its database to `systems_dir/.quarantine`; the worker deletes it
 for good once `database.sqlite.quarantine_retention_hours` (default 48, `0`
 keeps it forever) have passed. Take a backup before that time if the data may

@@ -236,7 +236,7 @@ impl SqliteSystemProvisioner {
                             &path,
                             entry.system_id,
                             entry.account_id,
-                            IntegrityCheck::Quick,
+                            IntegrityCheck::Skip,
                         )
                         .await
                         .is_err()
@@ -383,7 +383,7 @@ impl SqliteSystemProvisioner {
                     system_id.to_string(),
                 ));
             }
-            verify_system_database(&final_path, system_id, account_id, IntegrityCheck::Quick)
+            verify_system_database(&final_path, system_id, account_id, IntegrityCheck::Skip)
                 .await?;
             return Ok(result(system_id, account_id, locator, None));
         }
@@ -685,13 +685,14 @@ async fn bind_system_database(
     Ok(())
 }
 
-/// How thoroughly a system database is checked before it is routed.
+/// Whether the pages of a system database are checked before it is routed.
 #[derive(Clone, Copy)]
 enum IntegrityCheck {
-    /// `quick_check`, for a database that already passed a full check when it
-    /// was activated. It reads every page but skips the index comparison,
-    /// which takes most of the time on large files.
-    Quick,
+    /// Only the identity and schema, for a database that passed the full check
+    /// when it was activated. `SQLite` reports a damaged page when it is read,
+    /// and `pvlog doctor` and the storage integrity endpoint check on demand,
+    /// so a start does not read every page of every system.
+    Skip,
     /// `integrity_check`, before a database is activated.
     Full,
 }
@@ -703,15 +704,13 @@ async fn verify_system_database(
     check: IntegrityCheck,
 ) -> Result<(), SqliteProvisioningError> {
     let mut connection = open_sqlite(path, false).await?;
-    let pragma = match check {
-        IntegrityCheck::Quick => "PRAGMA quick_check",
-        IntegrityCheck::Full => "PRAGMA integrity_check",
-    };
-    let integrity: String = sqlx::query_scalar(pragma)
-        .fetch_one(&mut connection)
-        .await?;
-    if integrity != "ok" {
-        return Err(SqliteProvisioningError::IntegrityCheckFailed(integrity));
+    if matches!(check, IntegrityCheck::Full) {
+        let integrity: String = sqlx::query_scalar("PRAGMA integrity_check")
+            .fetch_one(&mut connection)
+            .await?;
+        if integrity != "ok" {
+            return Err(SqliteProvisioningError::IntegrityCheckFailed(integrity));
+        }
     }
     let schema_kind: String =
         sqlx::query_scalar("SELECT schema_kind FROM pvlog_schema_identity WHERE singleton = 1")
