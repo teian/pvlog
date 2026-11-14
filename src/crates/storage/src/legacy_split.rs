@@ -106,6 +106,7 @@ pub async fn split_legacy_accounts(
             .collect::<Vec<_>>()
     };
     if accounts.is_empty() {
+        remove_empty_provisioning_dir(legacy_dir).await;
         return Ok(report);
     }
     let provisioner =
@@ -134,7 +135,16 @@ pub async fn split_legacy_accounts(
             Err(error) => report.failures.push(format!("{account_id}: {error}")),
         }
     }
+    if report.failures.is_empty() {
+        remove_empty_provisioning_dir(legacy_dir).await;
+    }
     Ok(report)
+}
+
+/// Removes the build directory earlier releases kept beside the account files
+/// once nothing is left to split. A directory that still holds a file stays.
+async fn remove_empty_provisioning_dir(legacy_dir: &Path) {
+    let _kept_when_not_empty = tokio::fs::remove_dir(legacy_dir.join(".provisioning")).await;
 }
 
 /// Tells whether management still routes an account to a legacy database.

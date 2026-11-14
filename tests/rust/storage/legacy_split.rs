@@ -24,6 +24,9 @@ async fn account_with_two_systems_is_split_into_two_verified_databases()
 -> Result<(), Box<dyn Error>> {
     let legacy = LegacyInstallation::new().await?;
     assert!(ensure_schema_compatible(&legacy.target).await.is_err());
+    // Earlier releases built account files here; an empty one is removed.
+    let provisioning = legacy.legacy_dir.join(".provisioning");
+    std::fs::create_dir_all(&provisioning)?;
 
     let report = split_legacy_databases(&legacy.target, &legacy.legacy_dir).await?;
     assert_eq!(report.accounts_split, vec![legacy.account_id.to_string()]);
@@ -35,6 +38,7 @@ async fn account_with_two_systems_is_split_into_two_verified_databases()
 
     legacy.assert_split().await?;
     ensure_schema_compatible(&legacy.target).await?;
+    assert!(!provisioning.exists());
 
     // A second run finds nothing left to split.
     let again = split_legacy_databases(&legacy.target, &legacy.legacy_dir).await?;
