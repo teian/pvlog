@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::AccountRepositoryError;
 #[cfg(feature = "sqlite")]
-use crate::RoutedSqliteAccount;
+use crate::RoutedSqliteSystem;
 
 /// What a device says about an event beyond its code and message.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -143,13 +143,13 @@ fn validate(event: &DeviceEventRecord) -> Result<(), AccountRepositoryError> {
 #[cfg(feature = "sqlite")]
 #[derive(Clone)]
 pub struct SqliteDeviceEventRepository {
-    account: RoutedSqliteAccount,
+    account: RoutedSqliteSystem,
 }
 
 #[cfg(feature = "sqlite")]
 impl SqliteDeviceEventRepository {
     #[must_use]
-    pub fn new(account: RoutedSqliteAccount) -> Self {
+    pub fn new(account: RoutedSqliteSystem) -> Self {
         Self { account }
     }
 }

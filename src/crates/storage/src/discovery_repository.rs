@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use crate::AccountRepositoryError;
 #[cfg(feature = "sqlite")]
-use crate::RoutedSqliteAccount;
+use crate::RoutedSqliteSystem;
 
 /// What a source reported about a device.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -173,13 +173,13 @@ fn validate_state(state: &str) -> Result<(), AccountRepositoryError> {
 #[cfg(feature = "sqlite")]
 #[derive(Clone)]
 pub struct SqliteDiscoveryRepository {
-    account: RoutedSqliteAccount,
+    account: RoutedSqliteSystem,
 }
 
 #[cfg(feature = "sqlite")]
 impl SqliteDiscoveryRepository {
     #[must_use]
-    pub fn new(account: RoutedSqliteAccount) -> Self {
+    pub fn new(account: RoutedSqliteSystem) -> Self {
         Self { account }
     }
 }

@@ -3,7 +3,7 @@
 use std::{collections::BTreeSet, error::Error, path::Path, str::FromStr as _};
 
 use pvlog_domain::AccountId;
-use pvlog_storage::{DatabaseTarget, SqliteAccountProvisioner, apply_migrations};
+use pvlog_storage::{DatabaseTarget, SqliteSystemProvisioner, apply_migrations};
 use sqlx::{Connection as _, PgConnection, SqliteConnection, sqlite::SqliteConnectOptions};
 use tempfile::TempDir;
 use uuid::Uuid;
@@ -238,10 +238,10 @@ impl SqliteSetup {
     async fn new() -> Result<Self, Box<dyn Error>> {
         let directory = TempDir::new()?;
         let management_path = directory.path().join("management.sqlite3");
-        let accounts_dir = directory.path().join("accounts");
+        let systems_dir = directory.path().join("accounts");
         let target = DatabaseTarget::Sqlite {
             management_path: management_path.clone(),
-            accounts_dir: accounts_dir.clone(),
+            systems_dir: systems_dir.clone(),
         };
         apply_migrations(&target).await?;
         let account_id = AccountId::new();
@@ -255,11 +255,13 @@ impl SqliteSetup {
         .execute(&mut management)
         .await?;
         management.close().await?;
-        let provisioner = SqliteAccountProvisioner::new(management_path, accounts_dir.clone());
-        let result = provisioner.provision(account_id).await?;
+        let provisioner = SqliteSystemProvisioner::new(management_path, systems_dir.clone());
+        let result = provisioner
+            .provision(pvlog_domain::SystemId::new(), account_id)
+            .await?;
         Ok(Self {
             _directory: directory,
-            account_path: accounts_dir.join(result.opaque_locator),
+            account_path: systems_dir.join(result.opaque_locator),
         })
     }
 

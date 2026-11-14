@@ -5,9 +5,9 @@ use std::{error::Error, time::Duration};
 use pvlog_domain::{AccountId, SystemId};
 use pvlog_storage::{
     DatabaseTarget, ProjectionActivityState, ProjectionError, ProjectionInvalidationReason,
-    ProjectionLocationPrecision, ProjectionVisibility, RoutedSqliteAccount,
-    SqliteAccountPoolConfig, SqliteAccountPoolRouter, SqliteAccountProvisioner,
-    SqliteProjectionCoordinator, SystemDiscoveryProjection, SystemProjectionEvent,
+    ProjectionLocationPrecision, ProjectionVisibility, RoutedSqliteSystem,
+    SqliteProjectionCoordinator, SqliteSystemPoolConfig, SqliteSystemPoolRouter,
+    SqliteSystemProvisioner, SystemDiscoveryProjection, SystemProjectionEvent,
     append_projection_event, apply_migrations,
 };
 use sqlx::{Connection as _, Row as _, SqliteConnection, sqlite::SqliteConnectOptions};
@@ -118,7 +118,7 @@ async fn repeated_delivery_repairs_local_checkpoint_without_reapplying_projectio
             .fetch_one(&mut management)
             .await?;
     let projected_sequence: i64 = sqlx::query_scalar(
-        "SELECT projected_sequence FROM account_database_registry WHERE account_id = ?",
+        "SELECT applied_sequence FROM account_projection_checkpoints WHERE account_id = ?",
     )
     .bind(setup.account_id.as_uuid().as_bytes().as_slice())
     .fetch_one(&mut management)
@@ -273,7 +273,7 @@ struct ProjectionSetup {
     _directory: TempDir,
     management_path: std::path::PathBuf,
     account_id: AccountId,
-    account: RoutedSqliteAccount,
+    account: RoutedSqliteSystem,
     coordinator: SqliteProjectionCoordinator,
 }
 
@@ -281,10 +281,10 @@ impl ProjectionSetup {
     async fn new() -> Result<Self, Box<dyn Error>> {
         let directory = TempDir::new()?;
         let management_path = directory.path().join("management.sqlite3");
-        let accounts_dir = directory.path().join("accounts");
+        let systems_dir = directory.path().join("accounts");
         apply_migrations(&DatabaseTarget::Sqlite {
             management_path: management_path.clone(),
-            accounts_dir: accounts_dir.clone(),
+            systems_dir: systems_dir.clone(),
         })
         .await?;
         let account_id = AccountId::new();
@@ -299,22 +299,23 @@ impl ProjectionSetup {
         .execute(&mut management)
         .await?;
         management.close().await?;
-        SqliteAccountProvisioner::new(management_path.clone(), accounts_dir.clone())
-            .provision(account_id)
+        let system_id = SystemId::new();
+        SqliteSystemProvisioner::new(management_path.clone(), systems_dir.clone())
+            .provision(system_id, account_id)
             .await?;
-        let router = SqliteAccountPoolRouter::new(
+        let router = SqliteSystemPoolRouter::new(
             management_path.clone(),
-            accounts_dir,
-            SqliteAccountPoolConfig {
-                max_open_account_pools: 4,
-                max_connections_per_account: 2,
+            systems_dir,
+            SqliteSystemPoolConfig {
+                max_open_system_pools: 4,
+                max_connections_per_system: 2,
                 busy_timeout: Duration::from_secs(1),
                 acquire_timeout: Duration::from_secs(1),
                 idle_pool_timeout: Duration::from_mins(1),
                 cache_size_kib: 2_048,
             },
         )?;
-        let account = router.route(account_id).await?;
+        let account = router.route(system_id).await?;
         let coordinator =
             SqliteProjectionCoordinator::new(management_path.clone(), Duration::from_secs(1));
         Ok(Self {

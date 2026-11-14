@@ -154,6 +154,12 @@ pub trait ManagementRepository: Send + Sync {
         &self,
         system_id: SystemId,
     ) -> Result<Option<SystemRegistryRecord>, ManagementRepositoryError>;
+    /// Removes a deleted system from routing, together with the management
+    /// state that only exists for it.
+    async fn delete_system_registry(
+        &self,
+        system_id: SystemId,
+    ) -> Result<(), ManagementRepositoryError>;
     async fn save_membership(
         &self,
         record: &MembershipRecord,
@@ -404,6 +410,19 @@ impl ManagementRepository for SqliteManagementRepository {
         .await?;
         connection.close().await?;
         row.map(|row| sqlite_system_registry(&row)).transpose()
+    }
+
+    async fn delete_system_registry(
+        &self,
+        system_id: SystemId,
+    ) -> Result<(), ManagementRepositoryError> {
+        let mut connection = self.connection().await?;
+        sqlx::query("DELETE FROM system_registry WHERE system_id = ?")
+            .bind(uuid_blob(system_id.as_uuid()))
+            .execute(&mut *connection)
+            .await?;
+        connection.close().await?;
+        Ok(())
     }
 
     async fn save_membership(
@@ -867,21 +886,20 @@ impl ManagementRepository for SqliteManagementRepository {
         account_id: AccountId,
     ) -> Result<Option<RoutingRecord>, ManagementRepositoryError> {
         let mut connection = self.connection().await?;
-        let row = sqlx::query(
-            "SELECT account_id, opaque_locator, lifecycle_state, schema_version \
-             FROM account_database_registry WHERE account_id = ?",
-        )
-        .bind(uuid_blob(account_id.as_uuid()))
-        .fetch_optional(&mut *connection)
-        .await?;
+        // An account has no database of its own; each of its systems has one.
+        // The account is routable as long as its management record is active.
+        let row = sqlx::query("SELECT id, status FROM accounts WHERE id = ?")
+            .bind(uuid_blob(account_id.as_uuid()))
+            .fetch_optional(&mut *connection)
+            .await?;
         connection.close().await?;
         row.map(|row| {
             Ok(RoutingRecord {
-                account_id: account_id_from_blob(row.get("account_id"))?,
+                account_id: account_id_from_blob(row.get("id"))?,
                 backend: RoutingBackend::Sqlite,
-                state: row.get("lifecycle_state"),
-                opaque_locator: Some(row.get("opaque_locator")),
-                schema_version: row.get("schema_version"),
+                state: row.get("status"),
+                opaque_locator: None,
+                schema_version: 0,
             })
         })
         .transpose()
@@ -994,6 +1012,19 @@ impl ManagementRepository for PostgresManagementRepository {
             .bind(system_id.as_uuid()).fetch_optional(&mut *connection).await?;
         connection.close().await?;
         row.map(|row| postgres_system_registry(&row)).transpose()
+    }
+
+    async fn delete_system_registry(
+        &self,
+        system_id: SystemId,
+    ) -> Result<(), ManagementRepositoryError> {
+        let mut connection = self.connection().await?;
+        sqlx::query("DELETE FROM management.system_registry WHERE system_id=$1")
+            .bind(system_id.as_uuid())
+            .execute(&mut *connection)
+            .await?;
+        connection.close().await?;
+        Ok(())
     }
 
     async fn save_membership(
@@ -1323,6 +1354,9 @@ impl ManagementRepository for SqliteManagementRepository {
     ) -> Result<Option<SystemRegistryRecord>, ManagementRepositoryError> {
         Err(ManagementRepositoryError::AdapterDisabled("sqlite"))
     }
+    async fn delete_system_registry(&self, _: SystemId) -> Result<(), ManagementRepositoryError> {
+        Err(ManagementRepositoryError::AdapterDisabled("sqlite"))
+    }
     async fn save_membership(&self, _: &MembershipRecord) -> Result<(), ManagementRepositoryError> {
         Err(ManagementRepositoryError::AdapterDisabled("sqlite"))
     }
@@ -1485,6 +1519,9 @@ impl ManagementRepository for PostgresManagementRepository {
         &self,
         _: SystemId,
     ) -> Result<Option<SystemRegistryRecord>, ManagementRepositoryError> {
+        Err(ManagementRepositoryError::AdapterDisabled("postgres"))
+    }
+    async fn delete_system_registry(&self, _: SystemId) -> Result<(), ManagementRepositoryError> {
         Err(ManagementRepositoryError::AdapterDisabled("postgres"))
     }
     async fn save_membership(&self, _: &MembershipRecord) -> Result<(), ManagementRepositoryError> {

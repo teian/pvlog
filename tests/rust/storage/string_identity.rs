@@ -10,7 +10,7 @@ use pvlog_domain::{AccountId, EquipmentValueProvenance, InverterId, StringId, Sy
 use pvlog_storage::{
     AccountConfigurationRepository, AccountRepositoryError, DatabaseTarget, InverterRecord,
     PostgresAccountConfigurationRepository, PvStringRecord, SqliteAccountConfigurationRepository,
-    SqliteAccountPoolConfig, SqliteAccountPoolRouter, SqliteAccountProvisioner,
+    SqliteSystemPoolConfig, SqliteSystemPoolRouter, SqliteSystemProvisioner,
     SystemConfigurationRecord, apply_migrations,
 };
 use sqlx::{
@@ -23,10 +23,10 @@ use uuid::Uuid;
 async fn sqlite_strings_keep_their_identity_and_channel_bindings() -> Result<(), Box<dyn Error>> {
     let directory = TempDir::new()?;
     let management_path = directory.path().join("management.sqlite3");
-    let accounts_dir = directory.path().join("accounts");
+    let systems_dir = directory.path().join("accounts");
     apply_migrations(&DatabaseTarget::Sqlite {
         management_path: management_path.clone(),
-        accounts_dir: accounts_dir.clone(),
+        systems_dir: systems_dir.clone(),
     })
     .await?;
     let account_id = AccountId::new();
@@ -44,15 +44,17 @@ async fn sqlite_strings_keep_their_identity_and_channel_bindings() -> Result<(),
     .execute(&mut management)
     .await?;
     management.close().await?;
-    SqliteAccountProvisioner::new(management_path.clone(), accounts_dir.clone())
-        .provision(account_id)
+    // The fixture saves its own system into this file.
+    let anchor = SystemId::new();
+    SqliteSystemProvisioner::new(management_path.clone(), systems_dir.clone())
+        .provision(anchor, account_id)
         .await?;
-    let router = SqliteAccountPoolRouter::new(
+    let router = SqliteSystemPoolRouter::new(
         management_path,
-        accounts_dir,
-        SqliteAccountPoolConfig::default(),
+        systems_dir,
+        SqliteSystemPoolConfig::default(),
     )?;
-    let account = router.route(account_id).await?;
+    let account = router.route(anchor).await?;
     let repository = SqliteAccountConfigurationRepository::new(account.clone());
 
     let fixture = Fixture::save(&repository).await?;

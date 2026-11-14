@@ -12,8 +12,7 @@ use pvlog_domain::{
 use pvlog_storage::{
     AccountRecord, ApiCredentialRecord, AuditRecord, AuthorizationGrant, DatabaseTarget,
     ManagementRepository, MembershipRecord, PostgresManagementRepository, RoutingBackend,
-    SessionRecord, SqliteAccountProvisioner, SqliteManagementRepository, SystemRegistryRecord,
-    UserRecord, apply_migrations,
+    SessionRecord, SqliteManagementRepository, SystemRegistryRecord, UserRecord, apply_migrations,
 };
 use sqlx::{Connection as _, PgConnection, SqliteConnection, sqlite::SqliteConnectOptions};
 use tempfile::TempDir;
@@ -23,17 +22,14 @@ use uuid::Uuid;
 async fn sqlite_management_repository_contract() -> Result<(), Box<dyn Error>> {
     let directory = TempDir::new()?;
     let management_path = directory.path().join("management.sqlite3");
-    let accounts_dir = directory.path().join("accounts");
+    let systems_dir = directory.path().join("accounts");
     apply_migrations(&DatabaseTarget::Sqlite {
         management_path: management_path.clone(),
-        accounts_dir: accounts_dir.clone(),
+        systems_dir: systems_dir.clone(),
     })
     .await?;
     let repository = SqliteManagementRepository::new(management_path.clone());
     let fixture = seed_contract(&repository).await?;
-    SqliteAccountProvisioner::new(management_path, accounts_dir)
-        .provision(fixture.account_a)
-        .await?;
     verify_contract(&repository, fixture, RoutingBackend::Sqlite).await
 }
 
@@ -62,10 +58,10 @@ async fn postgres_management_repository_contract_when_configured() -> Result<(),
 async fn sqlite_browser_sessions_are_revocable_and_limited() -> Result<(), Box<dyn Error>> {
     let directory = TempDir::new()?;
     let management_path = directory.path().join("management.sqlite3");
-    let accounts_dir = directory.path().join("accounts");
+    let systems_dir = directory.path().join("accounts");
     apply_migrations(&DatabaseTarget::Sqlite {
         management_path: management_path.clone(),
-        accounts_dir,
+        systems_dir,
     })
     .await?;
     let repository = Arc::new(SqliteManagementRepository::new(management_path));
@@ -119,7 +115,7 @@ async fn sqlite_instance_rbac_authorizes_only_explicit_active_user_roles()
     let management_path = directory.path().join("management.sqlite3");
     apply_migrations(&DatabaseTarget::Sqlite {
         management_path: management_path.clone(),
-        accounts_dir: directory.path().join("accounts"),
+        systems_dir: directory.path().join("accounts"),
     })
     .await?;
     let repository = SqliteManagementRepository::new(management_path.clone());

@@ -121,14 +121,14 @@ impl ModernAnalyticsUseCases for StorageAnalyticsApi {
         start_epoch_millis: i64,
         end_epoch_millis: i64,
     ) -> Result<Vec<DataQualityIssue>, ModernAnalyticsError> {
-        let account_id = self.authorize(actor, system_id).await?;
+        self.authorize(actor, system_id).await?;
         let samples = self
-            .quality_samples(account_id, system_id, start_epoch_millis, end_epoch_millis)
+            .quality_samples(system_id, start_epoch_millis, end_epoch_millis)
             .await?;
         let rejected = self
-            .rejected_ingestions(account_id, system_id, start_epoch_millis, end_epoch_millis)
+            .rejected_ingestions(system_id, start_epoch_millis, end_epoch_millis)
             .await?;
-        let watermark = self.aggregate_watermark(account_id, system_id).await?;
+        let watermark = self.aggregate_watermark(system_id).await?;
         let now = i64::try_from(self.clock.now().epoch_millis())
             .map_err(|_| ModernAnalyticsError::Unavailable)?;
         detect_data_quality(
@@ -253,20 +253,20 @@ fn summary_bucket(
 }
 
 impl StorageAnalyticsApi {
-    /// Routes to the `SQLite` database of the given account, mapping any routing failure to unavailable.
+    /// Routes to the `SQLite` database of the given system, mapping any routing failure to unavailable.
     #[cfg(feature = "sqlite")]
-    async fn sqlite_account(
+    async fn sqlite_system(
         &self,
         management_path: &std::path::Path,
-        accounts_dir: &std::path::Path,
-        account_id: AccountId,
-    ) -> Result<pvlog_storage::RoutedSqliteAccount, ModernAnalyticsError> {
-        pvlog_storage::SqliteAccountPoolRouter::shared(
+        systems_dir: &std::path::Path,
+        system_id: SystemId,
+    ) -> Result<pvlog_storage::RoutedSqliteSystem, ModernAnalyticsError> {
+        pvlog_storage::SqliteSystemPoolRouter::shared(
             management_path.to_path_buf(),
-            accounts_dir.to_path_buf(),
+            systems_dir.to_path_buf(),
         )
         .map_err(|_| ModernAnalyticsError::Unavailable)?
-        .route(account_id)
+        .route(system_id)
         .await
         .map_err(|_| ModernAnalyticsError::Unavailable)
     }
@@ -301,12 +301,12 @@ impl StorageAnalyticsApi {
         match &self.target {
             DatabaseTarget::Sqlite {
                 management_path,
-                accounts_dir,
+                systems_dir,
             } => {
                 #[cfg(feature = "sqlite")]
                 {
                     let account = self
-                        .sqlite_account(management_path, accounts_dir, account_id)
+                        .sqlite_system(management_path, systems_dir, system_id)
                         .await?;
                     let mut connection = account
                         .acquire()
@@ -337,7 +337,7 @@ impl StorageAnalyticsApi {
                 }
                 #[cfg(not(feature = "sqlite"))]
                 {
-                    let _ = (management_path, accounts_dir, account_id, system_id);
+                    let _ = (management_path, systems_dir, account_id, system_id);
                     Err(ModernAnalyticsError::Unavailable)
                 }
             }
@@ -394,12 +394,12 @@ impl StorageAnalyticsApi {
         match &self.target {
             DatabaseTarget::Sqlite {
                 management_path,
-                accounts_dir,
+                systems_dir,
             } => {
                 #[cfg(feature = "sqlite")]
                 {
                     let account = self
-                        .sqlite_account(management_path, accounts_dir, account_id)
+                        .sqlite_system(management_path, systems_dir, system_id)
                         .await?;
                     let mut connection = account
                         .acquire()
@@ -419,7 +419,7 @@ impl StorageAnalyticsApi {
                 }
                 #[cfg(not(feature = "sqlite"))]
                 {
-                    let _ = (management_path, accounts_dir, account_id, system_id);
+                    let _ = (management_path, systems_dir, account_id, system_id);
                     Ok(None)
                 }
             }
@@ -459,7 +459,6 @@ impl StorageAnalyticsApi {
     /// Loads hot samples in the range as quality samples; yields none for `PostgreSQL`.
     async fn quality_samples(
         &self,
-        account_id: AccountId,
         system_id: SystemId,
         start_epoch_millis: i64,
         end_epoch_millis: i64,
@@ -467,12 +466,12 @@ impl StorageAnalyticsApi {
         match &self.target {
             DatabaseTarget::Sqlite {
                 management_path,
-                accounts_dir,
+                systems_dir,
             } => {
                 #[cfg(feature = "sqlite")]
                 {
                     let account = self
-                        .sqlite_account(management_path, accounts_dir, account_id)
+                        .sqlite_system(management_path, systems_dir, system_id)
                         .await?;
                     let mut connection = account
                         .acquire()
@@ -512,7 +511,7 @@ impl StorageAnalyticsApi {
                 }
                 #[cfg(not(feature = "sqlite"))]
                 {
-                    let _ = (management_path, accounts_dir, account_id, system_id);
+                    let _ = (management_path, systems_dir, account_id, system_id);
                     Ok(Vec::new())
                 }
             }
@@ -523,7 +522,6 @@ impl StorageAnalyticsApi {
     /// Loads rejected-ingestion quality events in the range; yields none for `PostgreSQL`.
     async fn rejected_ingestions(
         &self,
-        account_id: AccountId,
         system_id: SystemId,
         start_epoch_millis: i64,
         end_epoch_millis: i64,
@@ -531,12 +529,12 @@ impl StorageAnalyticsApi {
         match &self.target {
             DatabaseTarget::Sqlite {
                 management_path,
-                accounts_dir,
+                systems_dir,
             } => {
                 #[cfg(feature = "sqlite")]
                 {
                     let account = self
-                        .sqlite_account(management_path, accounts_dir, account_id)
+                        .sqlite_system(management_path, systems_dir, system_id)
                         .await?;
                     let mut connection = account
                         .acquire()
@@ -564,7 +562,7 @@ impl StorageAnalyticsApi {
                 }
                 #[cfg(not(feature = "sqlite"))]
                 {
-                    let _ = (management_path, accounts_dir, account_id, system_id);
+                    let _ = (management_path, systems_dir, account_id, system_id);
                     Ok(Vec::new())
                 }
             }
@@ -575,18 +573,17 @@ impl StorageAnalyticsApi {
     /// Returns the latest rollup bucket end for the system, or `None` when unavailable for the backend.
     async fn aggregate_watermark(
         &self,
-        account_id: AccountId,
         system_id: SystemId,
     ) -> Result<Option<i64>, ModernAnalyticsError> {
         match &self.target {
             DatabaseTarget::Sqlite {
                 management_path,
-                accounts_dir,
+                systems_dir,
             } => {
                 #[cfg(feature = "sqlite")]
                 {
                     let account = self
-                        .sqlite_account(management_path, accounts_dir, account_id)
+                        .sqlite_system(management_path, systems_dir, system_id)
                         .await?;
                     let mut connection = account
                         .acquire()
@@ -602,7 +599,7 @@ impl StorageAnalyticsApi {
                 }
                 #[cfg(not(feature = "sqlite"))]
                 {
-                    let _ = (management_path, accounts_dir, account_id, system_id);
+                    let _ = (management_path, systems_dir, account_id, system_id);
                     Ok(None)
                 }
             }

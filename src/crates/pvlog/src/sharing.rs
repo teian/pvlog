@@ -15,7 +15,7 @@ use pvlog_api::{
     SharingState,
 };
 use pvlog_application::Clock;
-use pvlog_domain::{AccountId, SystemId};
+use pvlog_domain::SystemId;
 use pvlog_storage::DatabaseTarget;
 #[cfg(feature = "sqlite")]
 use sqlx::{ConnectOptions as _, Row};
@@ -42,8 +42,8 @@ impl StorageSharingApi {
         match &self.target {
             DatabaseTarget::Sqlite {
                 management_path,
-                accounts_dir,
-            } => Ok((management_path, accounts_dir)),
+                systems_dir,
+            } => Ok((management_path, systems_dir)),
             DatabaseTarget::Postgres { .. } => Err(SharingApiError::Unavailable),
         }
     }
@@ -60,19 +60,19 @@ impl StorageSharingApi {
             .map_err(|_| SharingApiError::Unavailable)
     }
 
-    /// Routes to the `SQLite` account database for the given account.
+    /// Routes to the `SQLite` database of the given system.
     #[cfg(feature = "sqlite")]
-    async fn account(
+    async fn system(
         &self,
-        account_id: AccountId,
-    ) -> Result<pvlog_storage::RoutedSqliteAccount, SharingApiError> {
-        let (management_path, accounts_dir) = self.paths()?;
-        pvlog_storage::SqliteAccountPoolRouter::shared(
+        system_id: SystemId,
+    ) -> Result<pvlog_storage::RoutedSqliteSystem, SharingApiError> {
+        let (management_path, systems_dir) = self.paths()?;
+        pvlog_storage::SqliteSystemPoolRouter::shared(
             management_path.to_path_buf(),
-            accounts_dir.to_path_buf(),
+            systems_dir.to_path_buf(),
         )
         .map_err(|_| SharingApiError::Unavailable)?
-        .route(account_id)
+        .route(system_id)
         .await
         .map_err(|_| SharingApiError::Unavailable)
     }
@@ -86,7 +86,7 @@ impl SharingApiUseCases for StorageSharingApi {
         {
             let mut management = self.management().await?;
             let registry = read_registry(&mut management, system_id).await?;
-            let account = self.account(registry.account_id).await?;
+            let account = self.system(system_id).await?;
             let mut connection = account
                 .acquire()
                 .await
@@ -145,7 +145,7 @@ impl SharingApiUseCases for StorageSharingApi {
             .map_err(|_| SharingApiError::Unavailable)?;
 
             if let Some(visibility) = input.visibility.as_deref() {
-                let account = self.account(registry.account_id).await?;
+                let account = self.system(system_id).await?;
                 let mut writer = account
                     .acquire_writer()
                     .await
@@ -175,8 +175,7 @@ impl SharingApiUseCases for StorageSharingApi {
         {
             let mut management = self.management().await?;
             let row = sqlx::query(
-                "SELECT system_id,account_id FROM system_registry \
-                 WHERE public_token=? AND link_enabled=1",
+                "SELECT system_id FROM system_registry WHERE public_token=? AND link_enabled=1",
             )
             .bind(token)
             .fetch_optional(&mut management)
@@ -184,8 +183,7 @@ impl SharingApiUseCases for StorageSharingApi {
             .map_err(|_| SharingApiError::Unavailable)?
             .ok_or(SharingApiError::NotFound)?;
             let system_id = system_uuid(&row, "system_id")?;
-            let account_id = account_uuid(&row, "account_id")?;
-            return self.public_view(account_id, system_id).await;
+            return self.public_view(system_id).await;
         }
         #[cfg(not(feature = "sqlite"))]
         {
@@ -203,7 +201,7 @@ impl SharingApiUseCases for StorageSharingApi {
         {
             let mut management = self.management().await?;
             let rows = sqlx::query(
-                "SELECT system_id,account_id,public_token FROM system_registry \
+                "SELECT system_id,public_token FROM system_registry \
                  WHERE link_enabled=1 AND public_token IS NOT NULL ORDER BY system_id LIMIT ?",
             )
             .bind(i64::from(limit))
@@ -213,11 +211,10 @@ impl SharingApiUseCases for StorageSharingApi {
             let mut entries = Vec::new();
             for row in &rows {
                 let system_id = system_uuid(row, "system_id")?;
-                let account_id = account_uuid(row, "account_id")?;
-                let view = self.public_view(account_id, system_id).await?;
+                let view = self.public_view(system_id).await?;
                 // The directory lists only what the owner marked public;
                 // an unlisted system stays reachable by link alone.
-                if !self.is_public(account_id, system_id).await? {
+                if !self.is_public(system_id).await? {
                     continue;
                 }
                 entries.push(PublicDirectoryEntry {
@@ -240,12 +237,8 @@ impl SharingApiUseCases for StorageSharingApi {
 impl StorageSharingApi {
     /// Tells whether the system's visibility is `public`.
     #[cfg(feature = "sqlite")]
-    async fn is_public(
-        &self,
-        account_id: AccountId,
-        system_id: SystemId,
-    ) -> Result<bool, SharingApiError> {
-        let account = self.account(account_id).await?;
+    async fn is_public(&self, system_id: SystemId) -> Result<bool, SharingApiError> {
+        let account = self.system(system_id).await?;
         let mut connection = account
             .acquire()
             .await
@@ -259,14 +252,10 @@ impl StorageSharingApi {
         Ok(visibility.as_deref() == Some("public"))
     }
 
-    /// Builds the public view of a system from its account database, including capacity, lifetime and daily totals.
+    /// Builds the public view of a system from its database, including capacity, lifetime and daily totals.
     #[cfg(feature = "sqlite")]
-    async fn public_view(
-        &self,
-        account_id: AccountId,
-        system_id: SystemId,
-    ) -> Result<PublicSystem, SharingApiError> {
-        let account = self.account(account_id).await?;
+    async fn public_view(&self, system_id: SystemId) -> Result<PublicSystem, SharingApiError> {
+        let account = self.system(system_id).await?;
         let mut connection = account
             .acquire()
             .await
@@ -358,7 +347,6 @@ async fn daily_total(
 /// Registry row backing one system's sharing state.
 #[cfg(feature = "sqlite")]
 struct RegistryEntry {
-    account_id: AccountId,
     public_token: Option<String>,
     link_enabled: bool,
 }
@@ -369,16 +357,14 @@ async fn read_registry(
     connection: &mut sqlx::SqliteConnection,
     system_id: SystemId,
 ) -> Result<RegistryEntry, SharingApiError> {
-    let row = sqlx::query(
-        "SELECT account_id,public_token,link_enabled FROM system_registry WHERE system_id=?",
-    )
-    .bind(id_blob(system_id))
-    .fetch_optional(&mut *connection)
-    .await
-    .map_err(|_| SharingApiError::Unavailable)?
-    .ok_or(SharingApiError::NotFound)?;
+    let row =
+        sqlx::query("SELECT public_token,link_enabled FROM system_registry WHERE system_id=?")
+            .bind(id_blob(system_id))
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|_| SharingApiError::Unavailable)?
+            .ok_or(SharingApiError::NotFound)?;
     Ok(RegistryEntry {
-        account_id: account_uuid(&row, "account_id")?,
         public_token: row.try_get("public_token").ok().flatten(),
         link_enabled: row.try_get::<i64, _>("link_enabled").unwrap_or_default() != 0,
     })
@@ -407,15 +393,6 @@ fn system_uuid(row: &sqlx::sqlite::SqliteRow, column: &str) -> Result<SystemId, 
     uuid::Uuid::from_slice(&row.get::<Vec<u8>, _>(column))
         .ok()
         .and_then(|value| SystemId::from_uuid(value).ok())
-        .ok_or(SharingApiError::Unavailable)
-}
-
-/// Decodes an account identifier from a UUID blob column, failing as `Unavailable` when malformed.
-#[cfg(feature = "sqlite")]
-fn account_uuid(row: &sqlx::sqlite::SqliteRow, column: &str) -> Result<AccountId, SharingApiError> {
-    uuid::Uuid::from_slice(&row.get::<Vec<u8>, _>(column))
-        .ok()
-        .and_then(|value| AccountId::from_uuid(value).ok())
         .ok_or(SharingApiError::Unavailable)
 }
 

@@ -15,7 +15,7 @@ use pvlog_domain::{
 use pvlog_storage::{
     AccountConfigurationRepository, DatabaseTarget, InverterRecord,
     PostgresAccountConfigurationRepository, PvStringRecord, SqliteAccountConfigurationRepository,
-    SqliteAccountPoolRouter,
+    SqliteSystemPoolRouter,
 };
 
 #[derive(Clone, Debug)]
@@ -33,28 +33,29 @@ impl ManagementInverterApi {
     async fn repository(
         &self,
         account_id: AccountId,
+        system_id: SystemId,
     ) -> Result<Box<dyn AccountConfigurationRepository>, InverterApiError> {
         match &self.target {
             DatabaseTarget::Sqlite {
                 management_path,
-                accounts_dir,
+                systems_dir,
             } => {
                 #[cfg(feature = "sqlite")]
                 {
-                    let router = SqliteAccountPoolRouter::shared(
+                    let router = SqliteSystemPoolRouter::shared(
                         management_path.clone(),
-                        accounts_dir.clone(),
+                        systems_dir.clone(),
                     )
                     .map_err(|_| InverterApiError::Unavailable)?;
                     let account = router
-                        .route(account_id)
+                        .route(system_id)
                         .await
                         .map_err(|_| InverterApiError::Unavailable)?;
                     Ok(Box::new(SqliteAccountConfigurationRepository::new(account)))
                 }
                 #[cfg(not(feature = "sqlite"))]
                 {
-                    let _ = (management_path, accounts_dir);
+                    let _ = (management_path, systems_dir);
                     Err(InverterApiError::Unavailable)
                 }
             }
@@ -137,7 +138,7 @@ impl ManagementInverterApi {
         validate(&input)?;
         let now = now();
         let id = inverter_id.unwrap_or_default();
-        let repository = self.repository(account_id).await?;
+        let repository = self.repository(account_id, system_id).await?;
         if inverter_id.is_some()
             && !repository
                 .effective_inverters(system_id, now)
@@ -201,7 +202,7 @@ impl InverterApiUseCases for ManagementInverterApi {
         at: i64,
     ) -> Result<Vec<InverterResponse>, InverterApiError> {
         let records = self
-            .repository(account_id)
+            .repository(account_id, system_id)
             .await?
             .effective_inverters(system_id, at)
             .await
@@ -239,7 +240,7 @@ impl InverterApiUseCases for ManagementInverterApi {
         inverter_id: InverterId,
     ) -> Result<(), InverterApiError> {
         if self
-            .repository(account_id)
+            .repository(account_id, system_id)
             .await?
             .delete_inverter_aggregate(system_id, inverter_id)
             .await

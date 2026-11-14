@@ -28,20 +28,24 @@ struct Repositories {
 }
 
 /// Opens the discovery and configuration repositories of an account.
-async fn repositories(target: &DatabaseTarget, account_id: AccountId) -> Option<Repositories> {
+async fn repositories(
+    target: &DatabaseTarget,
+    account_id: AccountId,
+    system_id: SystemId,
+) -> Option<Repositories> {
     match target {
         DatabaseTarget::Sqlite {
             management_path,
-            accounts_dir,
+            systems_dir,
         } => {
             #[cfg(feature = "sqlite")]
             {
-                let account = pvlog_storage::SqliteAccountPoolRouter::shared(
+                let account = pvlog_storage::SqliteSystemPoolRouter::shared(
                     management_path.clone(),
-                    accounts_dir.clone(),
+                    systems_dir.clone(),
                 )
                 .ok()?
-                .route(account_id)
+                .route(system_id)
                 .await
                 .ok()?;
                 Some(Repositories {
@@ -55,7 +59,7 @@ async fn repositories(target: &DatabaseTarget, account_id: AccountId) -> Option<
             }
             #[cfg(not(feature = "sqlite"))]
             {
-                let _ = (management_path, accounts_dir, account_id);
+                let _ = (management_path, systems_dir, account_id, system_id);
                 None
             }
         }
@@ -97,7 +101,7 @@ pub async fn discovery_repository(
         .await
         .ok()??
         .account_id;
-    Some(repositories(target, account_id).await?.discovery)
+    Some(repositories(target, account_id, system_id).await?.discovery)
 }
 
 /// Serves the equipment discovery endpoints from account storage.
@@ -131,7 +135,7 @@ impl StorageDiscoveryApi {
             .map_err(|_| DiscoveryApiError::Unavailable)?
             .ok_or(DiscoveryApiError::NotFound)?
             .account_id;
-        repositories(&self.target, account_id)
+        repositories(&self.target, account_id, system_id)
             .await
             .ok_or(DiscoveryApiError::Unavailable)
     }

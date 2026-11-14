@@ -56,28 +56,26 @@ impl StorageInsightApi {
             .ok_or(InsightApiError::NotFound)
     }
 
-    /// Routes to the `SQLite` account database that holds the system, failing as `Unavailable` for other targets.
+    /// Routes to the `SQLite` database of the system, failing as `Unavailable` for other targets.
     #[cfg(feature = "sqlite")]
     async fn account(
         &self,
         system_id: SystemId,
-    ) -> Result<pvlog_storage::RoutedSqliteAccount, InsightApiError> {
+    ) -> Result<pvlog_storage::RoutedSqliteSystem, InsightApiError> {
         let DatabaseTarget::Sqlite {
             management_path,
-            accounts_dir,
+            systems_dir,
         } = &self.target
         else {
             return Err(InsightApiError::Unavailable);
         };
-        let account_id = self.account_for(system_id).await?;
-        pvlog_storage::SqliteAccountPoolRouter::shared(
-            management_path.clone(),
-            accounts_dir.clone(),
-        )
-        .map_err(|_| InsightApiError::Unavailable)?
-        .route(account_id)
-        .await
-        .map_err(|_| InsightApiError::Unavailable)
+        // An unknown system is not found rather than unavailable.
+        self.account_for(system_id).await?;
+        pvlog_storage::SqliteSystemPoolRouter::shared(management_path.clone(), systems_dir.clone())
+            .map_err(|_| InsightApiError::Unavailable)?
+            .route(system_id)
+            .await
+            .map_err(|_| InsightApiError::Unavailable)
     }
 
     /// Returns the clock's current time in epoch milliseconds.

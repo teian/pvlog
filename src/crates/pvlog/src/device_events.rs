@@ -57,26 +57,30 @@ impl StorageDeviceEventApi {
             .map_err(|_| DeviceEventApiError::Unavailable)?
             .ok_or(DeviceEventApiError::NotFound)?
             .account_id;
-        self.account_repositories(account_id)
+        self.account_repositories(account_id, system_id)
             .await
             .ok_or(DeviceEventApiError::Unavailable)
     }
 
     /// Opens the device event, data source and energy sample repositories of an account.
-    async fn account_repositories(&self, account_id: AccountId) -> Option<Repositories> {
+    async fn account_repositories(
+        &self,
+        account_id: AccountId,
+        system_id: SystemId,
+    ) -> Option<Repositories> {
         match &self.target {
             DatabaseTarget::Sqlite {
                 management_path,
-                accounts_dir,
+                systems_dir,
             } => {
                 #[cfg(feature = "sqlite")]
                 {
-                    let account = pvlog_storage::SqliteAccountPoolRouter::shared(
+                    let account = pvlog_storage::SqliteSystemPoolRouter::shared(
                         management_path.clone(),
-                        accounts_dir.clone(),
+                        systems_dir.clone(),
                     )
                     .ok()?
-                    .route(account_id)
+                    .route(system_id)
                     .await
                     .ok()?;
                     Some(Repositories {
@@ -91,7 +95,7 @@ impl StorageDeviceEventApi {
                 }
                 #[cfg(not(feature = "sqlite"))]
                 {
-                    let _ = (management_path, accounts_dir, account_id);
+                    let _ = (management_path, systems_dir, account_id, system_id);
                     None
                 }
             }

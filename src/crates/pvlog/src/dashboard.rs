@@ -116,7 +116,7 @@ impl DashboardApiUseCases for StorageDashboardApi {
             if snapshot.observed_at_epoch_millis > newest.observed_at_epoch_millis {
                 newest = snapshot;
             }
-            alerts.extend(self.open_alerts(account_id, system_id).await?);
+            alerts.extend(self.open_alerts(system_id).await?);
         }
         alerts.sort_by(|left, right| {
             right
@@ -161,20 +161,20 @@ impl DashboardApiUseCases for StorageDashboardApi {
 }
 
 impl StorageDashboardApi {
-    /// Routes to the `SQLite` database of the given account, mapping any routing failure to unavailable.
+    /// Routes to the `SQLite` database of the given system, mapping any routing failure to unavailable.
     #[cfg(feature = "sqlite")]
-    async fn sqlite_account(
+    async fn sqlite_system(
         &self,
         management_path: &std::path::Path,
-        accounts_dir: &std::path::Path,
-        account_id: AccountId,
-    ) -> Result<pvlog_storage::RoutedSqliteAccount, DashboardApiError> {
-        pvlog_storage::SqliteAccountPoolRouter::shared(
+        systems_dir: &std::path::Path,
+        system_id: SystemId,
+    ) -> Result<pvlog_storage::RoutedSqliteSystem, DashboardApiError> {
+        pvlog_storage::SqliteSystemPoolRouter::shared(
             management_path.to_path_buf(),
-            accounts_dir.to_path_buf(),
+            systems_dir.to_path_buf(),
         )
         .map_err(|_| DashboardApiError::Unavailable)?
-        .route(account_id)
+        .route(system_id)
         .await
         .map_err(|_| DashboardApiError::Unavailable)
     }
@@ -190,12 +190,12 @@ impl StorageDashboardApi {
         match &self.target {
             DatabaseTarget::Sqlite {
                 management_path,
-                accounts_dir,
+                systems_dir,
             } => {
                 #[cfg(feature = "sqlite")]
                 {
                     let account = self
-                        .sqlite_account(management_path, accounts_dir, account_id)
+                        .sqlite_system(management_path, systems_dir, system_id)
                         .await?;
                     let mut connection = account
                         .acquire()
@@ -255,7 +255,7 @@ impl StorageDashboardApi {
                 }
                 #[cfg(not(feature = "sqlite"))]
                 {
-                    let _ = (management_path, accounts_dir, account_id, system_id, now);
+                    let _ = (management_path, systems_dir, account_id, system_id, now);
                     Ok(SystemSnapshot::default())
                 }
             }
@@ -333,18 +333,17 @@ impl StorageDashboardApi {
     /// Loads the system's most recent active alerts; yields none for `PostgreSQL`.
     async fn open_alerts(
         &self,
-        account_id: AccountId,
         system_id: SystemId,
     ) -> Result<Vec<DashboardAlertResponse>, DashboardApiError> {
         match &self.target {
             DatabaseTarget::Sqlite {
                 management_path,
-                accounts_dir,
+                systems_dir,
             } => {
                 #[cfg(feature = "sqlite")]
                 {
                     let account = self
-                        .sqlite_account(management_path, accounts_dir, account_id)
+                        .sqlite_system(management_path, systems_dir, system_id)
                         .await?;
                     let mut connection = account
                         .acquire()
@@ -372,7 +371,7 @@ impl StorageDashboardApi {
                 }
                 #[cfg(not(feature = "sqlite"))]
                 {
-                    let _ = (management_path, accounts_dir, account_id, system_id);
+                    let _ = (management_path, systems_dir, account_id, system_id);
                     Ok(Vec::new())
                 }
             }

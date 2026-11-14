@@ -5,7 +5,7 @@ use pvlog_api::{NotificationApiError, NotificationApiUseCases};
 use pvlog_domain::{AccountId, AlertRuleId, SystemId, WebhookDeliveryId, WebhookSubscriptionId};
 use pvlog_storage::{
     AlertRuleRecord, DatabaseTarget, OperationalRepository, PostgresOperationalRepository,
-    SqliteAccountPoolRouter, SqliteOperationalRepository, WebhookSubscriptionRecord,
+    SqliteOperationalRepository, WebhookSubscriptionRecord,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -21,34 +21,28 @@ impl ManagementNotificationApi {
         Self { target }
     }
 
-    async fn repository(
+    // A storage engine that is not compiled in is unavailable.
+    #[allow(clippy::unnecessary_wraps)]
+    fn repository(
         &self,
         account_id: AccountId,
     ) -> Result<Box<dyn OperationalRepository>, NotificationApiError> {
         match &self.target {
             DatabaseTarget::Sqlite {
                 management_path,
-                accounts_dir,
+                systems_dir,
             } => {
                 #[cfg(feature = "sqlite")]
                 {
-                    let router = SqliteAccountPoolRouter::shared(
-                        management_path.clone(),
-                        accounts_dir.clone(),
-                    )
-                    .map_err(|_| NotificationApiError::Unavailable)?;
-                    let account = router
-                        .route(account_id)
-                        .await
-                        .map_err(|_| NotificationApiError::Unavailable)?;
                     Ok(Box::new(SqliteOperationalRepository::new(
                         management_path.clone(),
-                        account,
+                        systems_dir.clone(),
+                        account_id,
                     )))
                 }
                 #[cfg(not(feature = "sqlite"))]
                 {
-                    let _ = (management_path, accounts_dir);
+                    let _ = (management_path, systems_dir);
                     Err(NotificationApiError::Unavailable)
                 }
             }
@@ -87,8 +81,7 @@ struct AlertInput {
 impl NotificationApiUseCases for ManagementNotificationApi {
     async fn list_alerts(&self, account_id: AccountId) -> Result<Vec<Value>, NotificationApiError> {
         let records = self
-            .repository(account_id)
-            .await?
+            .repository(account_id)?
             .alerts()
             .await
             .map_err(|_| NotificationApiError::Unavailable)?;
@@ -105,8 +98,7 @@ impl NotificationApiUseCases for ManagementNotificationApi {
         let system_id = input.system_id.ok_or(NotificationApiError::Invalid)?;
         let now = now();
         let record = alert_record(AlertRuleId::new(), system_id, input, now, now)?;
-        self.repository(account_id)
-            .await?
+        self.repository(account_id)?
             .save_alert(&record)
             .await
             .map_err(|_| NotificationApiError::Unavailable)?;
@@ -119,7 +111,7 @@ impl NotificationApiUseCases for ManagementNotificationApi {
         id: AlertRuleId,
         input: Value,
     ) -> Result<Value, NotificationApiError> {
-        let repository = self.repository(account_id).await?;
+        let repository = self.repository(account_id)?;
         let existing = repository
             .alert(id)
             .await
@@ -147,8 +139,7 @@ impl NotificationApiUseCases for ManagementNotificationApi {
         id: AlertRuleId,
     ) -> Result<(), NotificationApiError> {
         if self
-            .repository(account_id)
-            .await?
+            .repository(account_id)?
             .delete_alert(id)
             .await
             .map_err(|_| NotificationApiError::Unavailable)?
@@ -171,8 +162,7 @@ impl NotificationApiUseCases for ManagementNotificationApi {
         account_id: AccountId,
     ) -> Result<Vec<Value>, NotificationApiError> {
         let records = self
-            .repository(account_id)
-            .await?
+            .repository(account_id)?
             .webhooks()
             .await
             .map_err(|_| NotificationApiError::Unavailable)?;
@@ -202,8 +192,7 @@ impl NotificationApiUseCases for ManagementNotificationApi {
         id: WebhookSubscriptionId,
     ) -> Result<(), NotificationApiError> {
         if self
-            .repository(account_id)
-            .await?
+            .repository(account_id)?
             .delete_webhook(id)
             .await
             .map_err(|_| NotificationApiError::Unavailable)?

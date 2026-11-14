@@ -30,8 +30,8 @@ use pvlog_domain::{
 use pvlog_storage::{
     AccountConfigurationRepository as _, AccountRecord, DatabaseTarget, ManagementRepository,
     MembershipRecord, PostgresAccountConfigurationRepository, PostgresManagementRepository,
-    SqliteAccountConfigurationRepository, SqliteAccountPoolConfig, SqliteAccountPoolRouter,
-    SqliteAccountProvisioner, SqliteManagementRepository, SystemConfigurationRecord,
+    SqliteAccountConfigurationRepository, SqliteManagementRepository, SqliteSystemPoolConfig,
+    SqliteSystemPoolRouter, SqliteSystemProvisioner, SystemConfigurationRecord,
     SystemRegistryRecord, UserRecord, apply_migrations,
 };
 use tempfile::TempDir;
@@ -43,25 +43,25 @@ const STATUS_INTERVAL_SECONDS: i64 = 300;
 async fn sqlite_setup_follows_the_system() -> Result<(), Box<dyn Error>> {
     let directory = TempDir::new()?;
     let management_path = directory.path().join("management.sqlite3");
-    let accounts_dir = directory.path().join("accounts");
+    let systems_dir = directory.path().join("systems");
     let target = DatabaseTarget::Sqlite {
         management_path: management_path.clone(),
-        accounts_dir: accounts_dir.clone(),
+        systems_dir: systems_dir.clone(),
     };
     apply_migrations(&target).await?;
     let management: Arc<dyn ManagementRepository> =
         Arc::new(SqliteManagementRepository::new(management_path.clone()));
-    let (owner, account_id) = seed_owner(management.as_ref(), "provisioning").await?;
-    SqliteAccountProvisioner::new(management_path.clone(), accounts_dir.clone())
-        .provision(account_id)
-        .await?;
-    let router = SqliteAccountPoolRouter::new(
-        management_path,
-        accounts_dir,
-        SqliteAccountPoolConfig::default(),
-    )?;
+    let (owner, account_id) = seed_owner(management.as_ref(), "active").await?;
     let system_id = SystemId::new();
-    SqliteAccountConfigurationRepository::new(router.route(account_id).await?)
+    SqliteSystemProvisioner::new(management_path.clone(), systems_dir.clone())
+        .provision(system_id, account_id)
+        .await?;
+    let router = SqliteSystemPoolRouter::new(
+        management_path,
+        systems_dir,
+        SqliteSystemPoolConfig::default(),
+    )?;
+    SqliteAccountConfigurationRepository::new(router.route(system_id).await?)
         .save_system(&system(system_id))
         .await?;
     management

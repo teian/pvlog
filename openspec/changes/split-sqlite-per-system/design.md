@@ -87,11 +87,12 @@ Call sites that compute `system_registry(system_id) → account_id → route(acc
 
 ### 7. Configuration
 
-`DatabaseTarget::Sqlite { management_path, systems_dir, legacy_accounts_dir: Option<PathBuf> }`.
+`DatabaseTarget::Sqlite { management_path, systems_dir }`.
 
 - The configuration gains `database.sqlite.systems_dir`, with the default `data/systems`.
-- `accounts_dir` stays as the optional legacy source. Its default `data/accounts` is used only when that directory exists.
+- `accounts_dir` stays as the legacy source. Its default `data/accounts` is used only when that directory exists.
 - Validation rejects equal paths.
+- The legacy directory is not part of `DatabaseTarget`. Only `migrate apply` needs it, so the CLI passes it to the split directly. Every other code path sees the new layout alone.
 
 ### 8. Split of the legacy layout inside `migrate apply`
 

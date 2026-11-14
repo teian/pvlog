@@ -161,8 +161,8 @@ pub use overlay_folding::{
 pub use postgres_pool::{PostgresConnection, postgres_connection};
 #[cfg(feature = "sqlite")]
 pub use provisioning::{
-    AccountDatabaseLifecycle, AccountProvisioningResult, ReconciliationReport,
-    SqliteAccountProvisioner, SqliteProvisioningError,
+    ReconciliationReport, SqliteProvisioningError, SqliteSystemProvisioner,
+    SystemDatabaseLifecycle, SystemProvisioningResult,
 };
 #[cfg(feature = "postgres")]
 pub use rbac_repository::PostgresRbacRepository;
@@ -188,8 +188,8 @@ pub use sqlite_projection::{
 };
 #[cfg(feature = "sqlite")]
 pub use sqlite_router::{
-    RoutedSqliteAccount, SerializedSqliteWriter, SqliteAccountPoolConfig, SqliteAccountPoolRouter,
-    SqliteCheckpointMode, SqliteCheckpointReport, SqliteRoutingError,
+    RoutedSqliteSystem, SerializedSqliteWriter, SqliteCheckpointMode, SqliteCheckpointReport,
+    SqliteRoutingError, SqliteSystemPoolConfig, SqliteSystemPoolRouter,
 };
 pub use summary_rebuild::{
     DailyAggregate, LifetimeAggregate, ModeledSummary, ModeledYieldAggregate, SummaryDay,
@@ -233,12 +233,12 @@ pub use yield_result_repository::{
 /// Database topology selected for the current process.
 #[derive(Clone)]
 pub enum DatabaseTarget {
-    /// Instance management database and directory of account-owned databases.
+    /// Instance management database and directory of system databases.
     Sqlite {
         /// Instance-wide management database file.
         management_path: PathBuf,
-        /// Directory holding one database per account.
-        accounts_dir: PathBuf,
+        /// Directory holding one database per system.
+        systems_dir: PathBuf,
     },
     /// Shared `PostgreSQL` database.
     Postgres {
@@ -252,11 +252,11 @@ impl fmt::Debug for DatabaseTarget {
         match self {
             Self::Sqlite {
                 management_path,
-                accounts_dir,
+                systems_dir,
             } => formatter
                 .debug_struct("Sqlite")
                 .field("management_path", management_path)
-                .field("accounts_dir", accounts_dir)
+                .field("systems_dir", systems_dir)
                 .finish(),
             Self::Postgres { .. } => formatter
                 .debug_struct("Postgres")
@@ -279,8 +279,8 @@ pub async fn probe_database(target: &DatabaseTarget) -> Result<(), ProbeError> {
     match target {
         DatabaseTarget::Sqlite {
             management_path,
-            accounts_dir,
-        } => probe_sqlite(management_path, accounts_dir).await,
+            systems_dir,
+        } => probe_sqlite(management_path, systems_dir).await,
         DatabaseTarget::Postgres { url } => probe_postgres(url).await,
     }?;
     ensure_schema_compatible(target).await?;
@@ -288,16 +288,16 @@ pub async fn probe_database(target: &DatabaseTarget) -> Result<(), ProbeError> {
 }
 
 #[cfg(feature = "sqlite")]
-async fn probe_sqlite(management_path: &PathBuf, accounts_dir: &PathBuf) -> Result<(), ProbeError> {
+async fn probe_sqlite(management_path: &PathBuf, systems_dir: &PathBuf) -> Result<(), ProbeError> {
     if let Some(parent) = management_path.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
-    tokio::fs::create_dir_all(accounts_dir).await?;
+    tokio::fs::create_dir_all(systems_dir).await?;
 
     probe_sqlite_file(management_path).await?;
 
     let mut account_paths = Vec::new();
-    let mut entries = tokio::fs::read_dir(accounts_dir).await?;
+    let mut entries = tokio::fs::read_dir(systems_dir).await?;
     while let Some(entry) = entries.next_entry().await? {
         if entry.file_type().await?.is_file() && migrations::is_sqlite_database(&entry.path()) {
             account_paths.push(entry.path());
@@ -315,7 +315,7 @@ async fn probe_sqlite(management_path: &PathBuf, accounts_dir: &PathBuf) -> Resu
 #[cfg(not(feature = "sqlite"))]
 async fn probe_sqlite(
     _management_path: &PathBuf,
-    _accounts_dir: &PathBuf,
+    _systems_dir: &PathBuf,
 ) -> Result<(), ProbeError> {
     Err(ProbeError::AdapterDisabled("sqlite"))
 }

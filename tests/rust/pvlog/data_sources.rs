@@ -28,8 +28,8 @@ use pvlog_domain::{
 use pvlog_storage::{
     AccountConfigurationRepository as _, AccountRecord, DatabaseTarget, ManagementRepository,
     PostgresAccountConfigurationRepository, PostgresManagementRepository,
-    SqliteAccountConfigurationRepository, SqliteAccountPoolConfig, SqliteAccountPoolRouter,
-    SqliteAccountProvisioner, SqliteManagementRepository, SystemConfigurationRecord,
+    SqliteAccountConfigurationRepository, SqliteManagementRepository, SqliteSystemPoolConfig,
+    SqliteSystemPoolRouter, SqliteSystemProvisioner, SystemConfigurationRecord,
     SystemRegistryRecord, UserRecord, apply_migrations,
 };
 use secrecy::ExposeSecret as _;
@@ -43,27 +43,27 @@ const DIGEST_KEY: [u8; 32] = [7; 32];
 async fn sqlite_data_source_lifecycle() -> Result<(), Box<dyn Error>> {
     let directory = TempDir::new()?;
     let management_path = directory.path().join("management.sqlite3");
-    let accounts_dir = directory.path().join("accounts");
+    let systems_dir = directory.path().join("systems");
     let target = DatabaseTarget::Sqlite {
         management_path: management_path.clone(),
-        accounts_dir: accounts_dir.clone(),
+        systems_dir: systems_dir.clone(),
     };
     apply_migrations(&target).await?;
     let management: Arc<dyn ManagementRepository> =
         Arc::new(SqliteManagementRepository::new(management_path.clone()));
-    let (owner, account_id) = seed_owner(management.as_ref(), "provisioning").await?;
-    SqliteAccountProvisioner::new(management_path.clone(), accounts_dir.clone())
-        .provision(account_id)
-        .await?;
-    let router = SqliteAccountPoolRouter::new(
+    let (owner, account_id) = seed_owner(management.as_ref(), "active").await?;
+    let provisioner = SqliteSystemProvisioner::new(management_path.clone(), systems_dir.clone());
+    let router = SqliteSystemPoolRouter::new(
         management_path,
-        accounts_dir,
-        SqliteAccountPoolConfig::default(),
+        systems_dir,
+        SqliteSystemPoolConfig::default(),
     )?;
-    let configuration = SqliteAccountConfigurationRepository::new(router.route(account_id).await?);
     let systems = [SystemId::new(), SystemId::new()];
     for system_id in systems {
-        configuration.save_system(&system(system_id)).await?;
+        provisioner.provision(system_id, account_id).await?;
+        SqliteAccountConfigurationRepository::new(router.route(system_id).await?)
+            .save_system(&system(system_id))
+            .await?;
         management
             .save_system_registry(&registry(system_id, account_id))
             .await?;

@@ -116,9 +116,14 @@ impl RuntimeConfig {
 
         match self.database.backend {
             DatabaseBackend::Sqlite => {
-                if self.database.sqlite.management_path == self.database.sqlite.accounts_dir {
+                if self.database.sqlite.management_path == self.database.sqlite.systems_dir {
                     issues.push(
-                        "database.sqlite.management_path and accounts_dir must differ".to_owned(),
+                        "database.sqlite.management_path and systems_dir must differ".to_owned(),
+                    );
+                }
+                if self.database.sqlite.accounts_dir == self.database.sqlite.systems_dir {
+                    issues.push(
+                        "database.sqlite.accounts_dir and systems_dir must differ".to_owned(),
                     );
                 }
                 if !(1..=4_096).contains(&self.database.sqlite.cache_size_mib) {
@@ -279,11 +284,15 @@ pub enum DatabaseBackend {
 pub struct SqliteConfig {
     /// Instance-wide management database path.
     pub management_path: PathBuf,
-    /// Directory containing opaque per-account database files.
+    /// Directory containing one opaque database file per system.
+    pub systems_dir: PathBuf,
+    /// Directory of the per-account database files of earlier releases.
+    /// `pvlog migrate apply` splits the files it finds there into system
+    /// files; it is not used otherwise.
     pub accounts_dir: PathBuf,
-    /// Page cache of each account database connection in MiB. Rebuilding
+    /// Page cache of each system database connection in MiB. Rebuilding
     /// aggregates is faster with more; a process keeps up to four connections
-    /// per account database open.
+    /// per system database open.
     pub cache_size_mib: u32,
 }
 
@@ -291,6 +300,7 @@ impl Default for SqliteConfig {
     fn default() -> Self {
         Self {
             management_path: PathBuf::from("data/management.sqlite3"),
+            systems_dir: PathBuf::from("data/systems"),
             accounts_dir: PathBuf::from("data/accounts"),
             cache_size_mib: 64,
         }

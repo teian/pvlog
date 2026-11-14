@@ -19,7 +19,7 @@ use sqlx::{Connection as _, PgConnection};
 use uuid::Uuid;
 
 #[cfg(feature = "sqlite")]
-use crate::RoutedSqliteAccount;
+use crate::RoutedSqliteSystem;
 #[cfg(feature = "sqlite")]
 use crate::channel_repository::sqlite_touch_channels;
 use crate::channel_repository::{TouchedChannel, touch_channels};
@@ -307,13 +307,13 @@ fn touched_channels(
 #[cfg(feature = "sqlite")]
 #[derive(Clone)]
 pub struct SqliteIngestRepository {
-    account: RoutedSqliteAccount,
+    account: RoutedSqliteSystem,
 }
 
 #[cfg(feature = "sqlite")]
 impl SqliteIngestRepository {
     #[must_use]
-    pub fn new(account: RoutedSqliteAccount) -> Self {
+    pub fn new(account: RoutedSqliteSystem) -> Self {
         Self { account }
     }
 }

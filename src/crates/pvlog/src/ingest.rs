@@ -103,25 +103,29 @@ impl StorageIngestApi {
             .map_err(unavailable)?
             .ok_or(IngestApiError::NotFound)?
             .account_id;
-        self.account_repositories(account_id)
+        self.account_repositories(account_id, system_id)
             .await
             .ok_or(IngestApiError::Unavailable)
     }
 
-    async fn account_repositories(&self, account_id: AccountId) -> Option<Repositories> {
+    async fn account_repositories(
+        &self,
+        account_id: AccountId,
+        system_id: SystemId,
+    ) -> Option<Repositories> {
         match &self.target {
             DatabaseTarget::Sqlite {
                 management_path,
-                accounts_dir,
+                systems_dir,
             } => {
                 #[cfg(feature = "sqlite")]
                 {
-                    let account = pvlog_storage::SqliteAccountPoolRouter::shared(
+                    let account = pvlog_storage::SqliteSystemPoolRouter::shared(
                         management_path.clone(),
-                        accounts_dir.clone(),
+                        systems_dir.clone(),
                     )
                     .ok()?
-                    .route(account_id)
+                    .route(system_id)
                     .await
                     .ok()?;
                     Some(Repositories {
@@ -139,7 +143,7 @@ impl StorageIngestApi {
                 }
                 #[cfg(not(feature = "sqlite"))]
                 {
-                    let _ = (management_path, accounts_dir, account_id);
+                    let _ = (management_path, systems_dir, account_id, system_id);
                     None
                 }
             }

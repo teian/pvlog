@@ -1,16 +1,15 @@
-//! Contract tests for account-local `SQLite` configuration and operations schema.
+//! Contract tests for the per-system `SQLite` configuration and operations schema.
 
 use std::{collections::BTreeSet, error::Error, path::Path, str::FromStr as _};
 
 use pvlog_domain::AccountId;
-use pvlog_storage::{DatabaseTarget, SqliteAccountProvisioner, apply_migrations};
+use pvlog_storage::{DatabaseTarget, SqliteSystemProvisioner, apply_migrations};
 use sqlx::{Connection as _, SqliteConnection, sqlite::SqliteConnectOptions};
 use tempfile::TempDir;
 use uuid::Uuid;
 
 #[tokio::test]
-async fn account_schema_contains_only_account_owned_configuration_and_operations()
--> Result<(), Box<dyn Error>> {
+async fn system_schema_is_bound_and_holds_no_management_tables() -> Result<(), Box<dyn Error>> {
     let setup = Setup::new().await?;
     let mut account = setup.account_connection().await?;
     let tables = sqlx::query_scalar::<_, String>(
@@ -21,6 +20,7 @@ async fn account_schema_contains_only_account_owned_configuration_and_operations
     .into_iter()
     .collect::<BTreeSet<_>>();
     for required in [
+        "pvlog_system_identity",
         "systems",
         "inverters",
         "pv_strings",
@@ -38,10 +38,7 @@ async fn account_schema_contains_only_account_owned_configuration_and_operations
         "provider_configurations",
         "account_jobs",
     ] {
-        assert!(
-            tables.contains(required),
-            "missing account table {required}"
-        );
+        assert!(tables.contains(required), "missing system table {required}");
     }
     for management_only in [
         "users",
@@ -50,11 +47,12 @@ async fn account_schema_contains_only_account_owned_configuration_and_operations
         "accounts",
         "memberships",
         "account_database_registry",
+        "system_database_registry",
         "global_audit_events",
     ] {
         assert!(
             !tables.contains(management_only),
-            "management table leaked into account database: {management_only}"
+            "management table leaked into system database: {management_only}"
         );
     }
     account.close().await?;
@@ -227,10 +225,10 @@ impl Setup {
     async fn new() -> Result<Self, Box<dyn Error>> {
         let directory = TempDir::new()?;
         let management_path = directory.path().join("management.sqlite3");
-        let accounts_dir = directory.path().join("accounts");
+        let systems_dir = directory.path().join("accounts");
         let target = DatabaseTarget::Sqlite {
             management_path: management_path.clone(),
-            accounts_dir: accounts_dir.clone(),
+            systems_dir: systems_dir.clone(),
         };
         apply_migrations(&target).await?;
         let account_id = AccountId::new();
@@ -244,11 +242,13 @@ impl Setup {
         .execute(&mut management)
         .await?;
         management.close().await?;
-        let provisioner = SqliteAccountProvisioner::new(management_path, accounts_dir.clone());
-        let result = provisioner.provision(account_id).await?;
+        let provisioner = SqliteSystemProvisioner::new(management_path, systems_dir.clone());
+        let result = provisioner
+            .provision(pvlog_domain::SystemId::new(), account_id)
+            .await?;
         Ok(Self {
             _directory: directory,
-            account_path: accounts_dir.join(result.opaque_locator),
+            account_path: systems_dir.join(result.opaque_locator),
         })
     }
 

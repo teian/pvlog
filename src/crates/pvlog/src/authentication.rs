@@ -525,7 +525,6 @@ pub struct ManagementSessionBootstrap {
     rbac_repository: Arc<dyn RbacRepository>,
     role_management: RoleManagementService,
     clock: Arc<dyn Clock>,
-    target: DatabaseTarget,
 }
 
 /// Read-only management adapter for account audit HTTP resources.
@@ -1003,14 +1002,12 @@ impl ManagementSessionBootstrap {
         repository: Arc<dyn ManagementRepository>,
         rbac_repository: Arc<dyn RbacRepository>,
         clock: Arc<dyn Clock>,
-        target: DatabaseTarget,
     ) -> Self {
         Self {
             repository,
             rbac_repository: rbac_repository.clone(),
             role_management: RoleManagementService::new(rbac_repository, clock.clone()),
             clock,
-            target,
         }
     }
 }
@@ -1019,7 +1016,6 @@ async fn provision_personal_account(
     repository: Arc<dyn ManagementRepository>,
     rbac_repository: Arc<dyn RbacRepository>,
     clock: Arc<dyn Clock>,
-    target: DatabaseTarget,
     user: UserRecord,
 ) -> Result<AccountRecord, pvlog_api::SessionApiError> {
     let account_id = AccountId::from_uuid(user.id.as_uuid())
@@ -1027,15 +1023,13 @@ async fn provision_personal_account(
     let granted_at = clock.now();
     let now = i64::try_from(granted_at.epoch_millis())
         .map_err(|_| pvlog_api::SessionApiError::Bootstrap)?;
-    let status = match &target {
-        DatabaseTarget::Sqlite { .. } => "provisioning",
-        DatabaseTarget::Postgres { .. } => "active",
-    };
+    // A personal account holds no data of its own; each system gets its
+    // database when it is created, so the account is active at once.
     let account = AccountRecord {
         id: account_id,
         slug: format!("user-{account_id}"),
         display_name: user.display_name.clone(),
-        status: status.to_owned(),
+        status: "active".to_owned(),
         created_by: Some(user.id),
         created_at: user.created_at,
         updated_at: now,
@@ -1056,35 +1050,6 @@ async fn provision_personal_account(
         })
         .await
         .map_err(|_| pvlog_api::SessionApiError::Bootstrap)?;
-    if let DatabaseTarget::Sqlite {
-        management_path,
-        accounts_dir,
-    } = &target
-    {
-        #[cfg(feature = "sqlite")]
-        {
-            let provisioner = pvlog_storage::SqliteAccountProvisioner::new(
-                management_path.clone(),
-                accounts_dir.clone(),
-            );
-            tokio::task::spawn_blocking(move || {
-                tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(|_| ())?
-                    .block_on(provisioner.provision(account_id))
-                    .map_err(|_| ())
-            })
-            .await
-            .map_err(|_| pvlog_api::SessionApiError::Bootstrap)?
-            .map_err(|()| pvlog_api::SessionApiError::Bootstrap)?;
-        }
-        #[cfg(not(feature = "sqlite"))]
-        {
-            let _ = (management_path, accounts_dir);
-            return Err(pvlog_api::SessionApiError::Bootstrap);
-        }
-    }
     ensure_personal_owner(rbac_repository, user.id, account_id, granted_at, now).await?;
     repository
         .account(account_id)
@@ -1171,7 +1136,6 @@ impl pvlog_api::SessionBootstrapUseCases for ManagementSessionBootstrap {
                     self.repository.clone(),
                     self.rbac_repository.clone(),
                     self.clock.clone(),
-                    self.target.clone(),
                     user.clone(),
                 )
                 .await?,

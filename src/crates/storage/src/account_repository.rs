@@ -15,7 +15,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 #[cfg(feature = "sqlite")]
-use crate::RoutedSqliteAccount;
+use crate::RoutedSqliteSystem;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SystemConfigurationRecord {
@@ -210,13 +210,13 @@ pub trait AccountConfigurationRepository: Send + Sync {
 #[cfg(feature = "sqlite")]
 #[derive(Clone, Debug)]
 pub struct SqliteAccountConfigurationRepository {
-    account: RoutedSqliteAccount,
+    account: RoutedSqliteSystem,
 }
 
 #[cfg(feature = "sqlite")]
 impl SqliteAccountConfigurationRepository {
     #[must_use]
-    pub fn new(account: RoutedSqliteAccount) -> Self {
+    pub fn new(account: RoutedSqliteSystem) -> Self {
         Self { account }
     }
 }

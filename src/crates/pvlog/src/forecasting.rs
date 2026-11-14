@@ -80,28 +80,26 @@ impl StorageForecastApi {
             .ok_or(ForecastApiError::NotFound)
     }
 
-    /// Opens the routed `SQLite` account database for a system, failing with `Unavailable` when the target is not `SQLite` or routing fails.
+    /// Opens the routed `SQLite` database of a system, failing with `Unavailable` when the target is not `SQLite` or routing fails.
     #[cfg(feature = "sqlite")]
     async fn account(
         &self,
         system_id: SystemId,
-    ) -> Result<pvlog_storage::RoutedSqliteAccount, ForecastApiError> {
+    ) -> Result<pvlog_storage::RoutedSqliteSystem, ForecastApiError> {
         let DatabaseTarget::Sqlite {
             management_path,
-            accounts_dir,
+            systems_dir,
         } = &self.target
         else {
             return Err(ForecastApiError::Unavailable);
         };
-        let account_id = self.account_for(system_id).await?;
-        pvlog_storage::SqliteAccountPoolRouter::shared(
-            management_path.clone(),
-            accounts_dir.clone(),
-        )
-        .map_err(|_| ForecastApiError::Unavailable)?
-        .route(account_id)
-        .await
-        .map_err(|_| ForecastApiError::Unavailable)
+        // An unknown system is not found rather than unavailable.
+        self.account_for(system_id).await?;
+        pvlog_storage::SqliteSystemPoolRouter::shared(management_path.clone(), systems_dir.clone())
+            .map_err(|_| ForecastApiError::Unavailable)?
+            .route(system_id)
+            .await
+            .map_err(|_| ForecastApiError::Unavailable)
     }
 
     /// Classifies a fetch timestamp as fresh or stale against the configured staleness window.

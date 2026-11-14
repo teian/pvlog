@@ -9,9 +9,9 @@ use pvlog_storage::{
     AccountConfigurationRepository, AccountRepositoryError, ChannelBindingRecord, ChannelRecord,
     ChannelRegistration, ChannelRepository, DatabaseTarget, InverterRecord,
     PostgresAccountConfigurationRepository, PostgresChannelRepository, PostgresTelemetryRepository,
-    PvStringRecord, RoutedSqliteAccount, SqliteAccountConfigurationRepository,
-    SqliteAccountPoolConfig, SqliteAccountPoolRouter, SqliteAccountProvisioner,
-    SqliteChannelRepository, SqliteTelemetryRepository, StoredMeasurements, StoredObservation,
+    PvStringRecord, RoutedSqliteSystem, SqliteAccountConfigurationRepository,
+    SqliteChannelRepository, SqliteSystemPoolConfig, SqliteSystemPoolRouter,
+    SqliteSystemProvisioner, SqliteTelemetryRepository, StoredMeasurements, StoredObservation,
     SystemConfigurationRecord, TelemetryRepository, apply_migrations,
 };
 use sqlx::{Connection as _, PgConnection, SqliteConnection, sqlite::SqliteConnectOptions};
@@ -23,7 +23,7 @@ const STEP: i64 = 300_000;
 
 /// Direct access to the account's tables, for what no repository offers.
 enum Raw {
-    Sqlite(RoutedSqliteAccount),
+    Sqlite(RoutedSqliteSystem),
     Postgres { url: String, account_id: AccountId },
 }
 
@@ -41,10 +41,10 @@ impl Store {
     async fn sqlite() -> Result<Self, Box<dyn Error>> {
         let directory = TempDir::new()?;
         let management_path = directory.path().join("management.sqlite3");
-        let accounts_dir = directory.path().join("accounts");
+        let systems_dir = directory.path().join("accounts");
         apply_migrations(&DatabaseTarget::Sqlite {
             management_path: management_path.clone(),
-            accounts_dir: accounts_dir.clone(),
+            systems_dir: systems_dir.clone(),
         })
         .await?;
         let account_id = AccountId::new();
@@ -64,21 +64,22 @@ impl Store {
         .execute(&mut management)
         .await?;
         management.close().await?;
-        SqliteAccountProvisioner::new(management_path.clone(), accounts_dir.clone())
-            .provision(account_id)
+        let system_id = SystemId::new();
+        SqliteSystemProvisioner::new(management_path.clone(), systems_dir.clone())
+            .provision(system_id, account_id)
             .await?;
-        let router = SqliteAccountPoolRouter::new(
+        let router = SqliteSystemPoolRouter::new(
             management_path,
-            accounts_dir,
-            SqliteAccountPoolConfig::default(),
+            systems_dir,
+            SqliteSystemPoolConfig::default(),
         )?;
-        let account = router.route(account_id).await?;
+        let account = router.route(system_id).await?;
         let store = Self {
             channels: Box::new(SqliteChannelRepository::new(account.clone())),
             configuration: Box::new(SqliteAccountConfigurationRepository::new(account.clone())),
             telemetry: Box::new(SqliteTelemetryRepository::new(account.clone())),
             raw: Raw::Sqlite(account),
-            system_id: SystemId::new(),
+            system_id,
             _directory: Some(directory),
         };
         store

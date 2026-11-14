@@ -17,8 +17,8 @@ use pvlog_storage::{
     DatabaseTarget, InverterRecord, ManagementRepository, MembershipRecord,
     PostgresAccountConfigurationRepository, PostgresDataSourceRepository,
     PostgresManagementRepository, PvStringRecord, SqliteAccountConfigurationRepository,
-    SqliteAccountPoolConfig, SqliteAccountPoolRouter, SqliteAccountProvisioner,
-    SqliteDataSourceRepository, SqliteManagementRepository, SystemConfigurationRecord,
+    SqliteDataSourceRepository, SqliteManagementRepository, SqliteSystemPoolConfig,
+    SqliteSystemPoolRouter, SqliteSystemProvisioner, SystemConfigurationRecord,
     SystemRegistryRecord, UserRecord, apply_migrations,
 };
 use tempfile::TempDir;
@@ -28,11 +28,16 @@ const START: i64 = 1_800_000_000_000;
 const ROOF: &str = "2000123456";
 const GARAGE: &str = "3000654321";
 
+/// Where the systems of the account are stored.
+enum Backend {
+    Sqlite(SqliteSystemProvisioner, SqliteSystemPoolRouter),
+    Postgres(String),
+}
+
 /// One account with its event service and the repositories a test prepares it with.
 struct Fixture {
     events: StorageDeviceEventApi,
-    configuration: Box<dyn AccountConfigurationRepository>,
-    data_sources: Box<dyn DataSourceRepository>,
+    backend: Backend,
     management: Arc<dyn ManagementRepository>,
     account_id: AccountId,
     _directory: Option<TempDir>,
@@ -42,28 +47,25 @@ impl Fixture {
     async fn sqlite() -> Result<Self, Box<dyn Error>> {
         let directory = TempDir::new()?;
         let management_path = directory.path().join("management.sqlite3");
-        let accounts_dir = directory.path().join("accounts");
+        let systems_dir = directory.path().join("systems");
         let target = DatabaseTarget::Sqlite {
             management_path: management_path.clone(),
-            accounts_dir: accounts_dir.clone(),
+            systems_dir: systems_dir.clone(),
         };
         apply_migrations(&target).await?;
         let management: Arc<dyn ManagementRepository> =
             Arc::new(SqliteManagementRepository::new(management_path.clone()));
-        let account_id = seed_account(management.as_ref(), "provisioning").await?;
-        SqliteAccountProvisioner::new(management_path.clone(), accounts_dir.clone())
-            .provision(account_id)
-            .await?;
-        let router = SqliteAccountPoolRouter::new(
+        let account_id = seed_account(management.as_ref(), "active").await?;
+        let provisioner =
+            SqliteSystemProvisioner::new(management_path.clone(), systems_dir.clone());
+        let router = SqliteSystemPoolRouter::new(
             management_path,
-            accounts_dir,
-            SqliteAccountPoolConfig::default(),
+            systems_dir,
+            SqliteSystemPoolConfig::default(),
         )?;
-        let account = router.route(account_id).await?;
         Ok(Self {
             events: StorageDeviceEventApi::new(target, management.clone(), Arc::new(FixedClock)),
-            configuration: Box::new(SqliteAccountConfigurationRepository::new(account.clone())),
-            data_sources: Box::new(SqliteDataSourceRepository::new(account)),
+            backend: Backend::Sqlite(provisioner, router),
             management,
             account_id,
             _directory: Some(directory),
@@ -78,21 +80,53 @@ impl Fixture {
         let account_id = seed_account(management.as_ref(), "active").await?;
         Ok(Self {
             events: StorageDeviceEventApi::new(target, management.clone(), Arc::new(FixedClock)),
-            configuration: Box::new(PostgresAccountConfigurationRepository::new(
-                url.clone(),
-                account_id,
-            )),
-            data_sources: Box::new(PostgresDataSourceRepository::new(url, account_id)),
+            backend: Backend::Postgres(url),
             management,
             account_id,
             _directory: None,
         })
     }
 
+    /// The configuration repository holding a system.
+    async fn configuration(
+        &self,
+        system_id: SystemId,
+    ) -> Result<Box<dyn AccountConfigurationRepository>, Box<dyn Error>> {
+        Ok(match &self.backend {
+            Backend::Sqlite(_, router) => Box::new(SqliteAccountConfigurationRepository::new(
+                router.route(system_id).await?,
+            )),
+            Backend::Postgres(url) => Box::new(PostgresAccountConfigurationRepository::new(
+                url.clone(),
+                self.account_id,
+            )),
+        })
+    }
+
+    /// The data source repository holding a system.
+    async fn data_sources(
+        &self,
+        system_id: SystemId,
+    ) -> Result<Box<dyn DataSourceRepository>, Box<dyn Error>> {
+        Ok(match &self.backend {
+            Backend::Sqlite(_, router) => Box::new(SqliteDataSourceRepository::new(
+                router.route(system_id).await?,
+            )),
+            Backend::Postgres(url) => Box::new(PostgresDataSourceRepository::new(
+                url.clone(),
+                self.account_id,
+            )),
+        })
+    }
+
     /// Creates a system of the account.
     async fn system(&self) -> Result<SystemId, Box<dyn Error>> {
         let system_id = SystemId::new();
-        self.configuration
+        if let Backend::Sqlite(provisioner, _) = &self.backend {
+            provisioner.provision(system_id, self.account_id).await?;
+        }
+        self.configuration(system_id)
+            .await?
             .save_system(&SystemConfigurationRecord {
                 id: system_id,
                 name: "Events".to_owned(),
@@ -125,7 +159,8 @@ impl Fixture {
         serial: Option<&str>,
     ) -> Result<Uuid, Box<dyn Error>> {
         let inverter_id = InverterId::new();
-        self.configuration
+        self.configuration(system_id)
+            .await?
             .save_inverter_aggregate(&InverterRecord {
                 id: inverter_id,
                 system_id,
@@ -383,7 +418,8 @@ async fn device_events_are_stored_once(fixture: Fixture) -> Result<(), Box<dyn E
     let credential_id = ApiCredentialId::new();
     let data_source_id = DataSourceId::new();
     fixture
-        .data_sources
+        .data_sources(system_id)
+        .await?
         .save_data_source(&DataSourceRecord {
             id: data_source_id,
             system_id,

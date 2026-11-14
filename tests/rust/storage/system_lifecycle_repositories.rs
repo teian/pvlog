@@ -13,9 +13,9 @@ use pvlog_storage::{
     AccountConfigurationRepository as _, AccountRecord, DatabaseTarget, InverterRecord,
     ManagementRepository, MembershipRecord, PostgresAccountConfigurationRepository,
     PostgresManagementRepository, PostgresSystemLifecycleRepository, PvStringRecord,
-    SqliteAccountConfigurationRepository, SqliteAccountPoolConfig, SqliteAccountPoolRouter,
-    SqliteAccountProvisioner, SqliteManagementRepository, SqliteRbacRepository,
-    SqliteSystemLifecycleRepository, UserRecord, apply_migrations,
+    SqliteAccountConfigurationRepository, SqliteManagementRepository, SqliteRbacRepository,
+    SqliteSystemLifecycleRepository, SqliteSystemPoolConfig, SqliteSystemPoolRouter, UserRecord,
+    apply_migrations,
 };
 use sqlx::{Connection as _, PgConnection};
 use tempfile::TempDir;
@@ -28,10 +28,10 @@ async fn sqlite_system_lifecycle_uses_registry_and_optimistic_concurrency()
 -> Result<(), Box<dyn Error>> {
     let directory = TempDir::new()?;
     let management_path = directory.path().join("management.sqlite3");
-    let accounts_dir = directory.path().join("accounts");
+    let systems_dir = directory.path().join("accounts");
     apply_migrations(&DatabaseTarget::Sqlite {
         management_path: management_path.clone(),
-        accounts_dir: accounts_dir.clone(),
+        systems_dir: systems_dir.clone(),
     })
     .await?;
     let management = Arc::new(SqliteManagementRepository::new(management_path.clone()));
@@ -73,13 +73,10 @@ async fn sqlite_system_lifecycle_uses_registry_and_optimistic_concurrency()
     for role in built_in_account_roles(account_id, user_id, NOW) {
         rbac.save_role(&role).await?;
     }
-    SqliteAccountProvisioner::new(management_path.clone(), accounts_dir.clone())
-        .provision(account_id)
-        .await?;
-    let router = SqliteAccountPoolRouter::new(
+    let router = SqliteSystemPoolRouter::new(
         management_path,
-        accounts_dir,
-        SqliteAccountPoolConfig::default(),
+        systems_dir.clone(),
+        SqliteSystemPoolConfig::default(),
     )?;
     let service = SystemLifecycleService::new(
         Arc::new(SqliteSystemLifecycleRepository::new(
@@ -109,6 +106,11 @@ async fn sqlite_system_lifecycle_uses_registry_and_optimistic_concurrency()
         })
         .await?;
     assert_eq!(created.lifecycle, SystemLifecycle::Active);
+    assert!(
+        systems_dir.join(format!("{}.sqlite3", created.id)).exists(),
+        "creating a system provisions its own database"
+    );
+    assert_eq!(router.route(created.id).await?.account_id(), account_id);
     assert_eq!(
         service.system(created.id).await?,
         created,
@@ -118,7 +120,7 @@ async fn sqlite_system_lifecycle_uses_registry_and_optimistic_concurrency()
         created.effective_capacity(),
         Some((9_900, CapacitySource::Declared))
     );
-    SqliteAccountConfigurationRepository::new(router.route(account_id).await?)
+    SqliteAccountConfigurationRepository::new(router.route(created.id).await?)
         .save_inverter_aggregate(&inverter(created.id))
         .await?;
     assert_eq!(
@@ -193,6 +195,26 @@ async fn sqlite_system_lifecycle_uses_registry_and_optimistic_concurrency()
             })
             .await
             .is_err()
+    );
+    let archived = service
+        .archive_system(created.id, user_id, updated.version)
+        .await?;
+    service
+        .delete_system(created.id, user_id, archived.version, true)
+        .await?;
+    assert!(
+        router.route(created.id).await.is_err(),
+        "a deleted system is no longer routed"
+    );
+    assert!(management.system_registry(created.id).await?.is_none());
+    assert!(
+        !systems_dir.join(format!("{}.sqlite3", created.id)).exists(),
+        "the database leaves the managed path"
+    );
+    assert_eq!(
+        std::fs::read_dir(systems_dir.join(".quarantine"))?.count(),
+        1,
+        "the deleted system's database is kept in quarantine"
     );
     Ok(())
 }

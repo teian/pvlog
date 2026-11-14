@@ -1,4 +1,4 @@
-//! Bounded routing to isolated account-owned `SQLite` databases.
+//! Bounded routing to isolated per-system `SQLite` databases.
 
 use std::{
     collections::HashMap,
@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use pvlog_domain::AccountId;
+use pvlog_domain::{AccountId, SystemId};
 use serde::Serialize;
 use sqlx::{
     Row as _, Sqlite, SqliteConnection, SqlitePool,
@@ -18,29 +18,29 @@ use thiserror::Error;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use uuid::Uuid;
 
-/// Resource limits and connection behavior for account database routing.
+/// Resource limits and connection behavior for system database routing.
 #[derive(Clone, Debug)]
-pub struct SqliteAccountPoolConfig {
-    /// Maximum number of account pools retained by one process.
-    pub max_open_account_pools: usize,
-    /// Maximum physical connections in each account pool.
-    pub max_connections_per_account: u32,
+pub struct SqliteSystemPoolConfig {
+    /// Maximum number of system pools retained by one process.
+    pub max_open_system_pools: usize,
+    /// Maximum physical connections in each system pool.
+    pub max_connections_per_system: u32,
     /// Time a connection waits for a locked database.
     pub busy_timeout: Duration,
     /// Time a caller waits for a pooled connection.
     pub acquire_timeout: Duration,
-    /// Minimum unused time before an unreferenced account pool can be evicted.
+    /// Minimum unused time before an unreferenced system pool can be evicted.
     pub idle_pool_timeout: Duration,
-    /// Page cache of each account connection in KiB. A larger cache speeds up
+    /// Page cache of each system connection in KiB. A larger cache speeds up
     /// rebuilding aggregates; every open connection may fill its own.
     pub cache_size_kib: u32,
 }
 
-impl Default for SqliteAccountPoolConfig {
+impl Default for SqliteSystemPoolConfig {
     fn default() -> Self {
         Self {
-            max_open_account_pools: 128,
-            max_connections_per_account: 4,
+            max_open_system_pools: 128,
+            max_connections_per_system: 4,
             busy_timeout: Duration::from_secs(5),
             acquire_timeout: Duration::from_secs(10),
             idle_pool_timeout: Duration::from_mins(5),
@@ -50,42 +50,42 @@ impl Default for SqliteAccountPoolConfig {
 }
 
 /// Limits of the routers shared within the process.
-static SHARED_CONFIG: std::sync::OnceLock<SqliteAccountPoolConfig> = std::sync::OnceLock::new();
+static SHARED_CONFIG: std::sync::OnceLock<SqliteSystemPoolConfig> = std::sync::OnceLock::new();
 
 /// The routers shared within the process, one per pair of database locations.
 static SHARED_ROUTERS: std::sync::OnceLock<
-    std::sync::Mutex<HashMap<(PathBuf, PathBuf), SqliteAccountPoolRouter>>,
+    std::sync::Mutex<HashMap<(PathBuf, PathBuf), SqliteSystemPoolRouter>>,
 > = std::sync::OnceLock::new();
 
-/// Process-local bounded pool registry for account databases.
+/// Process-local bounded pool registry for system databases.
 #[derive(Clone, Debug)]
-pub struct SqliteAccountPoolRouter {
+pub struct SqliteSystemPoolRouter {
     management_path: PathBuf,
-    accounts_dir: PathBuf,
-    config: SqliteAccountPoolConfig,
+    systems_dir: PathBuf,
+    config: SqliteSystemPoolConfig,
     state: Arc<Mutex<RouterState>>,
     /// Connections to the management database for resolving routes, opened
     /// on first use.
     management: Arc<std::sync::OnceLock<SqlitePool>>,
 }
 
-impl SqliteAccountPoolRouter {
-    /// Creates a lazy router without opening any account database.
+impl SqliteSystemPoolRouter {
+    /// Creates a lazy router without opening any system database.
     ///
     /// # Errors
     ///
     /// Returns an error for zero pool or connection limits.
     pub fn new(
         management_path: PathBuf,
-        accounts_dir: PathBuf,
-        config: SqliteAccountPoolConfig,
+        systems_dir: PathBuf,
+        config: SqliteSystemPoolConfig,
     ) -> Result<Self, SqliteRoutingError> {
-        if config.max_open_account_pools == 0 || config.max_connections_per_account == 0 {
+        if config.max_open_system_pools == 0 || config.max_connections_per_system == 0 {
             return Err(SqliteRoutingError::InvalidPoolLimits);
         }
         Ok(Self {
             management_path,
-            accounts_dir,
+            systems_dir,
             config,
             state: Arc::new(Mutex::new(RouterState::default())),
             management: Arc::default(),
@@ -95,15 +95,15 @@ impl SqliteAccountPoolRouter {
     /// Sets the limits of the routers [`Self::shared`] creates. Only the
     /// first call counts, and only before the first shared router exists;
     /// reports whether these limits apply.
-    pub fn configure_shared(config: SqliteAccountPoolConfig) -> bool {
+    pub fn configure_shared(config: SqliteSystemPoolConfig) -> bool {
         SHARED_CONFIG.set(config).is_ok()
     }
 
     /// Returns the process's router for these databases, creating it on first
     /// use with the limits set by [`Self::configure_shared`] or the default ones.
     ///
-    /// Every caller shares its account pools and writer lanes: a router made
-    /// anew for each request would open and close the account database each
+    /// Every caller shares its system pools and writer lanes: a router made
+    /// anew for each request would open and close the system database each
     /// time, and closing its last connection checkpoints the write-ahead log.
     ///
     /// # Errors
@@ -111,28 +111,28 @@ impl SqliteAccountPoolRouter {
     /// Returns an error for zero pool or connection limits.
     pub fn shared(
         management_path: PathBuf,
-        accounts_dir: PathBuf,
+        systems_dir: PathBuf,
     ) -> Result<Self, SqliteRoutingError> {
         let mut routers = SHARED_ROUTERS
             .get_or_init(Default::default)
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let key = (management_path, accounts_dir);
+        let key = (management_path, systems_dir);
         if let Some(router) = routers.get(&key) {
             return Ok(router.clone());
         }
         let config = SHARED_CONFIG
-            .get_or_init(SqliteAccountPoolConfig::default)
+            .get_or_init(SqliteSystemPoolConfig::default)
             .clone();
         let router = Self::new(key.0.clone(), key.1.clone(), config)?;
         routers.insert(key, router.clone());
         Ok(router)
     }
 
-    /// Resolves an active account through management metadata and returns its lazy pool.
+    /// Resolves an active system through management metadata and returns its lazy pool.
     ///
-    /// Routing metadata is checked on every call so suspended, unavailable, or quarantined
-    /// accounts cannot continue to obtain new handles from a cached pool.
+    /// Routing metadata is checked on every call so unavailable or quarantined systems cannot
+    /// continue to obtain new handles from a cached pool.
     ///
     /// # Errors
     ///
@@ -140,11 +140,11 @@ impl SqliteAccountPoolRouter {
     /// or exhausted process pool capacity.
     pub async fn route(
         &self,
-        account_id: AccountId,
-    ) -> Result<RoutedSqliteAccount, SqliteRoutingError> {
-        let route = self.resolve_active_route(account_id).await?;
+        system_id: SystemId,
+    ) -> Result<RoutedSqliteSystem, SqliteRoutingError> {
+        let route = self.resolve_active_route(system_id).await?;
         let path = self.resolve_managed_path(&route.opaque_locator).await?;
-        let key = account_id.as_uuid();
+        let key = system_id.as_uuid();
         let now = Instant::now();
         let mut state = self.state.lock().await;
 
@@ -152,24 +152,25 @@ impl SqliteAccountPoolRouter {
             && cached.entry.path == path
         {
             cached.last_used = now;
-            return Ok(RoutedSqliteAccount {
-                account_id,
+            return Ok(RoutedSqliteSystem {
+                system_id,
+                account_id: route.account_id,
                 entry: Arc::clone(&cached.entry),
             });
         }
 
         state.evict_eligible(now, self.config.idle_pool_timeout);
-        if state.pools.len() >= self.config.max_open_account_pools {
+        if state.pools.len() >= self.config.max_open_system_pools {
             state.evict_oldest_unreferenced();
         }
-        if state.pools.len() >= self.config.max_open_account_pools {
+        if state.pools.len() >= self.config.max_open_system_pools {
             return Err(SqliteRoutingError::PoolCapacity {
-                limit: self.config.max_open_account_pools,
+                limit: self.config.max_open_system_pools,
             });
         }
 
         let entry = Arc::new(PoolEntry {
-            pool: lazy_account_pool(&path, account_id, &self.config),
+            pool: lazy_system_pool(&path, system_id, &self.config),
             writer: Arc::new(Mutex::new(())),
             path,
         });
@@ -180,10 +181,26 @@ impl SqliteAccountPoolRouter {
                 last_used: now,
             },
         );
-        Ok(RoutedSqliteAccount { account_id, entry })
+        Ok(RoutedSqliteSystem {
+            system_id,
+            account_id: route.account_id,
+            entry,
+        })
     }
 
-    /// Removes unreferenced account pools whose idle timeout elapsed.
+    /// Provisioner for the system databases this router serves.
+    #[must_use]
+    pub fn provisioner(&self) -> crate::SqliteSystemProvisioner {
+        crate::SqliteSystemProvisioner::new(self.management_path.clone(), self.systems_dir.clone())
+    }
+
+    /// Drops the cached pool of a system, so its database file is closed
+    /// once the handles still in use are released.
+    pub async fn forget(&self, system_id: SystemId) {
+        self.state.lock().await.pools.remove(&system_id.as_uuid());
+    }
+
+    /// Removes unreferenced system pools whose idle timeout elapsed.
     pub async fn evict_idle(&self) -> usize {
         self.state
             .lock()
@@ -191,19 +208,19 @@ impl SqliteAccountPoolRouter {
             .evict_eligible(Instant::now(), self.config.idle_pool_timeout)
     }
 
-    /// Returns the number of account pools currently retained by the process.
+    /// Returns the number of system pools currently retained by the process.
     pub async fn open_pool_count(&self) -> usize {
         self.state.lock().await.pools.len()
     }
 
     async fn resolve_active_route(
         &self,
-        account_id: AccountId,
+        system_id: SystemId,
     ) -> Result<ResolvedRoute, SqliteRoutingError> {
         let management = self.management.get_or_init(|| {
             SqlitePoolOptions::new()
                 .min_connections(0)
-                .max_connections(self.config.max_connections_per_account)
+                .max_connections(self.config.max_connections_per_system)
                 .acquire_timeout(self.config.acquire_timeout)
                 .idle_timeout(Some(self.config.idle_pool_timeout))
                 .connect_lazy_with(
@@ -215,21 +232,27 @@ impl SqliteAccountPoolRouter {
                 )
         });
         let row = sqlx::query(
-            "SELECT opaque_locator, lifecycle_state FROM account_database_registry \
-             WHERE account_id = ?",
+            "SELECT account_id, opaque_locator, lifecycle_state FROM system_database_registry \
+             WHERE system_id = ?",
         )
-        .bind(account_id.as_uuid().as_bytes().as_slice())
+        .bind(system_id.as_uuid().as_bytes().as_slice())
         .fetch_optional(management)
         .await?
-        .ok_or_else(|| SqliteRoutingError::RouteNotFound(account_id.to_string()))?;
+        .ok_or_else(|| SqliteRoutingError::RouteNotFound(system_id.to_string()))?;
         let lifecycle: String = row.get("lifecycle_state");
         if lifecycle != "active" {
             return Err(SqliteRoutingError::RouteInactive {
-                account_id: account_id.to_string(),
+                system_id: system_id.to_string(),
                 lifecycle,
             });
         }
+        let account: Vec<u8> = row.get("account_id");
+        let account_id = Uuid::from_slice(&account)
+            .ok()
+            .and_then(|uuid| AccountId::from_uuid(uuid).ok())
+            .ok_or_else(|| SqliteRoutingError::RouteNotFound(system_id.to_string()))?;
         Ok(ResolvedRoute {
+            account_id,
             opaque_locator: row.get("opaque_locator"),
         })
     }
@@ -244,8 +267,8 @@ impl SqliteAccountPoolRouter {
             return Err(SqliteRoutingError::UnsafeLocator(locator.to_owned()));
         }
 
-        let root = tokio::fs::canonicalize(&self.accounts_dir).await?;
-        let candidate = self.accounts_dir.join(path);
+        let root = tokio::fs::canonicalize(&self.systems_dir).await?;
+        let candidate = self.systems_dir.join(path);
         let metadata = tokio::fs::symlink_metadata(&candidate).await?;
         if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
             return Err(SqliteRoutingError::UnsafeLocator(locator.to_owned()));
@@ -258,15 +281,22 @@ impl SqliteAccountPoolRouter {
     }
 }
 
-/// Handle to one lazily connected account database.
+/// Handle to one lazily connected system database.
 #[derive(Clone, Debug)]
-pub struct RoutedSqliteAccount {
+pub struct RoutedSqliteSystem {
+    system_id: SystemId,
     account_id: AccountId,
     entry: Arc<PoolEntry>,
 }
 
-impl RoutedSqliteAccount {
-    /// Account identity bound to this route.
+impl RoutedSqliteSystem {
+    /// System whose database this route opens.
+    #[must_use]
+    pub const fn system_id(&self) -> SystemId {
+        self.system_id
+    }
+
+    /// Account owning the routed system.
     #[must_use]
     pub const fn account_id(&self) -> AccountId {
         self.account_id
@@ -280,7 +310,7 @@ impl RoutedSqliteAccount {
 
     /// Acquires a read-capable pooled connection.
     ///
-    /// The first acquisition opens the file and verifies its durable account binding.
+    /// The first acquisition opens the file and verifies its durable system binding.
     ///
     /// # Errors
     ///
@@ -289,7 +319,7 @@ impl RoutedSqliteAccount {
         Ok(self.entry.pool.acquire().await?)
     }
 
-    /// Acquires the account's process-local serialized writer lane and a pooled connection.
+    /// Acquires the system's process-local serialized writer lane and a pooled connection.
     ///
     /// # Errors
     ///
@@ -327,7 +357,7 @@ impl RoutedSqliteAccount {
         })
     }
 
-    /// Runs `SQLite`'s full integrity probe for this account database.
+    /// Runs `SQLite`'s full integrity probe for this system database.
     ///
     /// # Errors
     ///
@@ -345,7 +375,7 @@ impl RoutedSqliteAccount {
     }
 }
 
-/// Exclusive writer connection for one account database within this process.
+/// Exclusive writer connection for one system database within this process.
 pub struct SerializedSqliteWriter {
     connection: PoolConnection<Sqlite>,
     _guard: OwnedMutexGuard<()>,
@@ -413,21 +443,22 @@ impl RouterState {
             .iter()
             .filter(|(_, cached)| Arc::strong_count(&cached.entry) == 1)
             .min_by_key(|(_, cached)| cached.last_used)
-            .map(|(account_id, _)| *account_id);
-        candidate.is_some_and(|account_id| self.pools.remove(&account_id).is_some())
+            .map(|(system_id, _)| *system_id);
+        candidate.is_some_and(|system_id| self.pools.remove(&system_id).is_some())
     }
 }
 
 struct ResolvedRoute {
+    account_id: AccountId,
     opaque_locator: String,
 }
 
-fn lazy_account_pool(
+fn lazy_system_pool(
     path: &Path,
-    account_id: AccountId,
-    config: &SqliteAccountPoolConfig,
+    system_id: SystemId,
+    config: &SqliteSystemPoolConfig,
 ) -> SqlitePool {
-    let expected_account = account_id.as_uuid().as_bytes().to_vec();
+    let expected_system = system_id.as_uuid().as_bytes().to_vec();
     let options = SqliteConnectOptions::new()
         .filename(path)
         .create_if_missing(false)
@@ -437,11 +468,11 @@ fn lazy_account_pool(
         .pragma("cache_size", format!("-{}", config.cache_size_kib));
     SqlitePoolOptions::new()
         .min_connections(0)
-        .max_connections(config.max_connections_per_account)
+        .max_connections(config.max_connections_per_system)
         .acquire_timeout(config.acquire_timeout)
         .idle_timeout(Some(config.idle_pool_timeout))
         .after_connect(move |connection, _metadata| {
-            let expected_account = expected_account.clone();
+            let expected_system = expected_system.clone();
             Box::pin(async move {
                 sqlx::query("PRAGMA foreign_keys = ON")
                     .execute(&mut *connection)
@@ -456,14 +487,14 @@ fn lazy_account_pool(
                 sqlx::query("PRAGMA temp_store = MEMORY")
                     .execute(&mut *connection)
                     .await?;
-                let bound_account: Vec<u8> = sqlx::query_scalar(
-                    "SELECT account_id FROM pvlog_account_identity WHERE singleton = 1",
+                let bound_system: Vec<u8> = sqlx::query_scalar(
+                    "SELECT system_id FROM pvlog_system_identity WHERE singleton = 1",
                 )
                 .fetch_one(&mut *connection)
                 .await?;
-                if bound_account != expected_account {
+                if bound_system != expected_system {
                     return Err(sqlx::Error::Protocol(
-                        "account database identity does not match route".to_owned(),
+                        "system database identity does not match route".to_owned(),
                     ));
                 }
                 Ok(())
@@ -472,39 +503,39 @@ fn lazy_account_pool(
         .connect_lazy_with(options)
 }
 
-/// Failure while resolving, pooling, or maintaining an account database.
+/// Failure while resolving, pooling, or maintaining a system database.
 #[derive(Debug, Error)]
 pub enum SqliteRoutingError {
     /// Pool limits must be non-zero.
-    #[error("SQLite account pool limits must be greater than zero")]
+    #[error("SQLite system pool limits must be greater than zero")]
     InvalidPoolLimits,
-    /// Management or account database operation failed.
-    #[error("SQLite account routing database operation failed: {0}")]
+    /// Management or system database operation failed.
+    #[error("SQLite system routing database operation failed: {0}")]
     Sqlx(#[from] sqlx::Error),
     /// Filesystem validation failed.
-    #[error("SQLite account routing filesystem operation failed: {0}")]
+    #[error("SQLite system routing filesystem operation failed: {0}")]
     Io(#[from] std::io::Error),
-    /// No durable route exists for the account.
-    #[error("account {0} has no SQLite database route")]
+    /// No durable route exists for the system.
+    #[error("system {0} has no SQLite database route")]
     RouteNotFound(String),
     /// Durable state disallows routing.
-    #[error("account {account_id} SQLite route is {lifecycle}, not active")]
+    #[error("system {system_id} SQLite route is {lifecycle}, not active")]
     RouteInactive {
-        /// Account whose route was rejected.
-        account_id: String,
+        /// System whose route was rejected.
+        system_id: String,
         /// Durable lifecycle returned by management storage.
         lifecycle: String,
     },
     /// The opaque locator is not a direct managed `.sqlite3` file.
-    #[error("unsafe SQLite account locator: {0}")]
+    #[error("unsafe SQLite system locator: {0}")]
     UnsafeLocator(String),
-    /// All bounded account-pool slots are currently referenced.
-    #[error("SQLite account pool capacity of {limit} is exhausted")]
+    /// All bounded system-pool slots are currently referenced.
+    #[error("SQLite system pool capacity of {limit} is exhausted")]
     PoolCapacity {
         /// Configured maximum retained pools.
         limit: usize,
     },
     /// `SQLite` reported one or more integrity findings.
-    #[error("SQLite account integrity check failed: {0:?}")]
+    #[error("SQLite system integrity check failed: {0:?}")]
     IntegrityCheckFailed(Vec<String>),
 }

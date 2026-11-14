@@ -123,8 +123,8 @@ pub async fn migration_status(
     match target {
         DatabaseTarget::Sqlite {
             management_path,
-            accounts_dir,
-        } => sqlite_status(management_path, accounts_dir).await,
+            systems_dir,
+        } => sqlite_status(management_path, systems_dir).await,
         DatabaseTarget::Postgres { url } => postgres_status(url).await,
     }
 }
@@ -160,22 +160,22 @@ pub async fn migration_plan(
 /// Applies all pending migrations under engine-appropriate migration locks.
 ///
 /// `PostgreSQL` uses the advisory lock built into `SQLx`'s `PostgreSQL` migrator. `SQLite` uses a
-/// persistent expiring lease in each management or account database. The management database is
-/// migrated first; account failures are collected so a broken account does not prevent later
-/// healthy accounts from being processed.
+/// persistent expiring lease in each management or system database. The management database is
+/// migrated first; system failures are collected so a broken system does not prevent later
+/// healthy systems from being processed.
 ///
 /// # Errors
 ///
 /// Returns an error when the management/`PostgreSQL` migration fails or one or more `SQLite`
-/// account databases fail after the management migration succeeds.
+/// system databases fail after the management migration succeeds.
 pub async fn apply_migrations(
     target: &DatabaseTarget,
 ) -> Result<Vec<DatabaseMigrationStatus>, MigrationError> {
     match target {
         DatabaseTarget::Sqlite {
             management_path,
-            accounts_dir,
-        } => apply_sqlite(management_path, accounts_dir).await?,
+            systems_dir,
+        } => apply_sqlite(management_path, systems_dir).await?,
         DatabaseTarget::Postgres { url } => apply_postgres(url).await?,
     }
     migration_status(target).await
@@ -204,7 +204,7 @@ pub async fn ensure_schema_compatible(target: &DatabaseTarget) -> Result<(), Mig
 #[cfg(feature = "sqlite")]
 async fn sqlite_status(
     management_path: &Path,
-    accounts_dir: &Path,
+    systems_dir: &Path,
 ) -> Result<Vec<DatabaseMigrationStatus>, MigrationError> {
     let mut statuses = vec![
         inspect_sqlite_database(
@@ -215,11 +215,11 @@ async fn sqlite_status(
         )
         .await?,
     ];
-    for account_path in discover_account_databases(accounts_dir).await? {
-        let label = sqlite_account_label(&account_path);
+    for system_path in discover_system_databases(systems_dir).await? {
+        let label = sqlite_system_label(&system_path);
         statuses.push(
             inspect_sqlite_database(
-                &account_path,
+                &system_path,
                 label,
                 MigrationKind::SqliteSystem,
                 &SQLITE_SYSTEM_MIGRATOR,
@@ -233,7 +233,7 @@ async fn sqlite_status(
 #[cfg(not(feature = "sqlite"))]
 async fn sqlite_status(
     _management_path: &Path,
-    _accounts_dir: &Path,
+    _systems_dir: &Path,
 ) -> Result<Vec<DatabaseMigrationStatus>, MigrationError> {
     Err(MigrationError::AdapterDisabled("sqlite"))
 }
@@ -385,11 +385,11 @@ async fn apply_postgres(_url: &str) -> Result<(), MigrationError> {
 }
 
 #[cfg(feature = "sqlite")]
-async fn apply_sqlite(management_path: &Path, accounts_dir: &Path) -> Result<(), MigrationError> {
+async fn apply_sqlite(management_path: &Path, systems_dir: &Path) -> Result<(), MigrationError> {
     if let Some(parent) = management_path.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
-    tokio::fs::create_dir_all(accounts_dir).await?;
+    tokio::fs::create_dir_all(systems_dir).await?;
     apply_sqlite_database(
         management_path,
         "sqlite-management",
@@ -398,10 +398,10 @@ async fn apply_sqlite(management_path: &Path, accounts_dir: &Path) -> Result<(),
     .await?;
 
     let mut failures = Vec::new();
-    for account_path in discover_account_databases(accounts_dir).await? {
-        let label = sqlite_account_label(&account_path);
+    for system_path in discover_system_databases(systems_dir).await? {
+        let label = sqlite_system_label(&system_path);
         if let Err(error) =
-            apply_sqlite_database(&account_path, &label, &SQLITE_SYSTEM_MIGRATOR).await
+            apply_sqlite_database(&system_path, &label, &SQLITE_SYSTEM_MIGRATOR).await
         {
             failures.push(format!("{label}: {error}"));
         }
@@ -409,12 +409,12 @@ async fn apply_sqlite(management_path: &Path, accounts_dir: &Path) -> Result<(),
     if failures.is_empty() {
         Ok(())
     } else {
-        Err(MigrationError::AccountFailures(failures.join("; ")))
+        Err(MigrationError::SystemFailures(failures.join("; ")))
     }
 }
 
 #[cfg(not(feature = "sqlite"))]
-async fn apply_sqlite(_management_path: &Path, _accounts_dir: &Path) -> Result<(), MigrationError> {
+async fn apply_sqlite(_management_path: &Path, _systems_dir: &Path) -> Result<(), MigrationError> {
     Err(MigrationError::AdapterDisabled("sqlite"))
 }
 
@@ -459,12 +459,26 @@ pub(crate) async fn apply_sqlite_database_to(
 }
 
 #[cfg(feature = "sqlite")]
-pub(crate) async fn apply_sqlite_account_database(path: &Path) -> Result<(), MigrationError> {
-    apply_sqlite_database(path, &sqlite_account_label(path), &SQLITE_SYSTEM_MIGRATOR).await
+pub(crate) async fn apply_sqlite_system_database(path: &Path) -> Result<(), MigrationError> {
+    // The migrator's future is generic over the connection's lifetime, so
+    // the compiler cannot prove any future awaiting it sendable, which a
+    // request handler must be. It runs on a blocking thread of its own
+    // instead, where it need not be sent anywhere.
+    let path = path.to_path_buf();
+    let runtime = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || {
+        runtime.block_on(apply_sqlite_database(
+            &path,
+            &sqlite_system_label(&path),
+            &SQLITE_SYSTEM_MIGRATOR,
+        ))
+    })
+    .await
+    .map_err(|error| MigrationError::Io(std::io::Error::other(error)))?
 }
 
 #[cfg(feature = "sqlite")]
-pub(crate) fn sqlite_account_schema_version() -> i64 {
+pub(crate) fn sqlite_system_schema_version() -> i64 {
     SQLITE_SYSTEM_MIGRATOR
         .iter()
         .map(|migration| migration.version)
@@ -538,12 +552,12 @@ pub(crate) async fn open_sqlite(
 }
 
 #[cfg(feature = "sqlite")]
-async fn discover_account_databases(accounts_dir: &Path) -> Result<Vec<PathBuf>, MigrationError> {
-    if !accounts_dir.is_dir() {
+async fn discover_system_databases(systems_dir: &Path) -> Result<Vec<PathBuf>, MigrationError> {
+    if !systems_dir.is_dir() {
         return Ok(Vec::new());
     }
     let mut paths = Vec::new();
-    let mut entries = tokio::fs::read_dir(accounts_dir).await?;
+    let mut entries = tokio::fs::read_dir(systems_dir).await?;
     while let Some(entry) = entries.next_entry().await? {
         if entry.file_type().await?.is_file() && is_sqlite_database(&entry.path()) {
             paths.push(entry.path());
@@ -562,10 +576,10 @@ pub(crate) fn is_sqlite_database(path: &Path) -> bool {
 }
 
 #[cfg(feature = "sqlite")]
-fn sqlite_account_label(path: &Path) -> String {
+fn sqlite_system_label(path: &Path) -> String {
     path.file_name().map_or_else(
-        || "sqlite-account".to_owned(),
-        |name| format!("sqlite-account:{}", name.to_string_lossy()),
+        || "sqlite-system".to_owned(),
+        |name| format!("sqlite-system:{}", name.to_string_lossy()),
     )
 }
 
@@ -614,9 +628,9 @@ pub enum MigrationError {
         /// Lease expiry as Unix seconds.
         expires_at: i64,
     },
-    /// One or more account databases failed while independent accounts continued.
-    #[error("one or more SQLite account migrations failed: {0}")]
-    AccountFailures(String),
+    /// One or more system databases failed while independent systems continued.
+    #[error("one or more SQLite system migrations failed: {0}")]
+    SystemFailures(String),
     /// Startup found pending, dirty, modified, or unknown migrations.
     #[error(
         "database schema is incompatible with this release: {0}; run `pvlog migrate status` and `pvlog migrate apply`"

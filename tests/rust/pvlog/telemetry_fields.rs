@@ -29,10 +29,10 @@ use pvlog_storage::{
     AccountConfigurationRepository, AccountRecord, DatabaseTarget, InverterRecord,
     ManagementRepository, MembershipRecord, PostgresAccountConfigurationRepository,
     PostgresManagementRepository, PostgresTelemetryRepository, PvStringRecord,
-    SqliteAccountConfigurationRepository, SqliteAccountPoolConfig, SqliteAccountPoolRouter,
-    SqliteAccountProvisioner, SqliteManagementRepository, SqliteTelemetryRepository,
-    StoredObservation, SystemConfigurationRecord, SystemRegistryRecord, TelemetryRepository,
-    UserRecord, apply_migrations,
+    SqliteAccountConfigurationRepository, SqliteManagementRepository, SqliteSystemPoolConfig,
+    SqliteSystemPoolRouter, SqliteSystemProvisioner, SqliteTelemetryRepository, StoredObservation,
+    SystemConfigurationRecord, SystemRegistryRecord, TelemetryRepository, UserRecord,
+    apply_migrations,
 };
 use tempfile::TempDir;
 
@@ -50,7 +50,7 @@ struct Fixture {
     /// The clock of the telemetry service; a test moves it forward.
     clock: Arc<TestClock>,
     /// The account database, where aggregates can be read directly.
-    sqlite: Option<pvlog_storage::RoutedSqliteAccount>,
+    sqlite: Option<pvlog_storage::RoutedSqliteSystem>,
     postgres_url: Option<String>,
     _directory: Option<TempDir>,
 }
@@ -59,25 +59,25 @@ impl Fixture {
     async fn sqlite() -> Result<Self, Box<dyn Error>> {
         let directory = TempDir::new()?;
         let management_path = directory.path().join("management.sqlite3");
-        let accounts_dir = directory.path().join("accounts");
+        let systems_dir = directory.path().join("systems");
         let target = DatabaseTarget::Sqlite {
             management_path: management_path.clone(),
-            accounts_dir: accounts_dir.clone(),
+            systems_dir: systems_dir.clone(),
         };
         apply_migrations(&target).await?;
         let management: Arc<dyn ManagementRepository> =
             Arc::new(SqliteManagementRepository::new(management_path.clone()));
-        let account_id = seed_account(management.as_ref(), "provisioning").await?;
-        SqliteAccountProvisioner::new(management_path.clone(), accounts_dir.clone())
-            .provision(account_id)
-            .await?;
-        let router = SqliteAccountPoolRouter::new(
-            management_path,
-            accounts_dir,
-            SqliteAccountPoolConfig::default(),
-        )?;
+        let account_id = seed_account(management.as_ref(), "active").await?;
         let system_id = SystemId::new();
-        SqliteAccountConfigurationRepository::new(router.route(account_id).await?)
+        SqliteSystemProvisioner::new(management_path.clone(), systems_dir.clone())
+            .provision(system_id, account_id)
+            .await?;
+        let router = SqliteSystemPoolRouter::new(
+            management_path,
+            systems_dir,
+            SqliteSystemPoolConfig::default(),
+        )?;
+        SqliteAccountConfigurationRepository::new(router.route(system_id).await?)
             .save_system(&system(system_id))
             .await?;
         management
@@ -88,13 +88,13 @@ impl Fixture {
             telemetry: StorageTelemetryApi::new(target.clone(), management.clone(), clock.clone()),
             clock,
             stored: Box::new(SqliteTelemetryRepository::new(
-                router.route(account_id).await?,
+                router.route(system_id).await?,
             )),
             system_id,
             account_id,
             target,
             management,
-            sqlite: Some(router.route(account_id).await?),
+            sqlite: Some(router.route(system_id).await?),
             postgres_url: None,
             _directory: Some(directory),
         })

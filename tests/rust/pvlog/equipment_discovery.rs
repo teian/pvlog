@@ -24,8 +24,8 @@ use pvlog_domain::{
 use pvlog_storage::{
     AccountConfigurationRepository, AccountRecord, ChannelBindingRecord, ChannelRepository,
     DatabaseTarget, ManagementRepository, MembershipRecord, PostgresAccountConfigurationRepository,
-    PostgresManagementRepository, SqliteAccountConfigurationRepository, SqliteAccountPoolConfig,
-    SqliteAccountPoolRouter, SqliteAccountProvisioner, SqliteManagementRepository,
+    PostgresManagementRepository, SqliteAccountConfigurationRepository, SqliteManagementRepository,
+    SqliteSystemPoolConfig, SqliteSystemPoolRouter, SqliteSystemProvisioner,
     SystemConfigurationRecord, SystemRegistryRecord, UserRecord, apply_migrations,
 };
 use tempfile::TempDir;
@@ -50,30 +50,32 @@ impl Fixture {
     async fn sqlite() -> Result<Self, Box<dyn Error>> {
         let directory = TempDir::new()?;
         let management_path = directory.path().join("management.sqlite3");
-        let accounts_dir = directory.path().join("accounts");
+        let systems_dir = directory.path().join("systems");
         let target = DatabaseTarget::Sqlite {
             management_path: management_path.clone(),
-            accounts_dir: accounts_dir.clone(),
+            systems_dir: systems_dir.clone(),
         };
         apply_migrations(&target).await?;
         let management: Arc<dyn ManagementRepository> =
             Arc::new(SqliteManagementRepository::new(management_path.clone()));
-        let account_id = seed_account(management.as_ref(), "provisioning").await?;
-        SqliteAccountProvisioner::new(management_path.clone(), accounts_dir.clone())
-            .provision(account_id)
+        let account_id = seed_account(management.as_ref(), "active").await?;
+        let system_id = SystemId::new();
+        SqliteSystemProvisioner::new(management_path.clone(), systems_dir.clone())
+            .provision(system_id, account_id)
             .await?;
-        let router = SqliteAccountPoolRouter::new(
+        let router = SqliteSystemPoolRouter::new(
             management_path,
-            accounts_dir,
-            SqliteAccountPoolConfig::default(),
+            systems_dir,
+            SqliteSystemPoolConfig::default(),
         )?;
         let configuration =
-            SqliteAccountConfigurationRepository::new(router.route(account_id).await?);
+            SqliteAccountConfigurationRepository::new(router.route(system_id).await?);
         Self::assemble(
             target,
             management,
             Box::new(configuration),
             account_id,
+            system_id,
             Some(directory),
         )
         .await
@@ -91,6 +93,7 @@ impl Fixture {
             management,
             Box::new(configuration),
             account_id,
+            SystemId::new(),
             None,
         )
         .await
@@ -101,9 +104,9 @@ impl Fixture {
         management: Arc<dyn ManagementRepository>,
         configuration: Box<dyn AccountConfigurationRepository>,
         account_id: AccountId,
+        system_id: SystemId,
         directory: Option<TempDir>,
     ) -> Result<Self, Box<dyn Error>> {
-        let system_id = SystemId::new();
         configuration.save_system(&system(system_id)).await?;
         management
             .save_system_registry(&SystemRegistryRecord {

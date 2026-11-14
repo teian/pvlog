@@ -9,7 +9,7 @@ use pvlog_api::{
 
 use crate::daily_summaries::{ALL_DATES, daily_repositories, daily_values};
 use pvlog_domain::{AccountId, SystemId};
-use pvlog_storage::{DatabaseTarget, SqliteAccountPoolRouter};
+use pvlog_storage::{DatabaseTarget, SqliteSystemPoolRouter};
 use sqlx::Row;
 
 #[derive(Clone, Debug)]
@@ -34,11 +34,11 @@ impl ReportingApiUseCases for StorageReportingApi {
         match &self.target {
             DatabaseTarget::Sqlite {
                 management_path,
-                accounts_dir,
+                systems_dir,
             } => {
                 #[cfg(feature = "sqlite")]
                 {
-                    let account = sqlite_account(management_path, accounts_dir, account_id).await?;
+                    let account = sqlite_system(management_path, systems_dir, system_id).await?;
                     let mut connection = account
                         .acquire()
                         .await
@@ -61,7 +61,7 @@ impl ReportingApiUseCases for StorageReportingApi {
                 }
                 #[cfg(not(feature = "sqlite"))]
                 {
-                    let _ = (management_path, accounts_dir, account_id, system_id);
+                    let _ = (management_path, systems_dir, account_id, system_id);
                     Err(ReportingApiError::Unavailable)
                 }
             }
@@ -109,11 +109,11 @@ impl ReportingApiUseCases for StorageReportingApi {
         match &self.target {
             DatabaseTarget::Sqlite {
                 management_path,
-                accounts_dir,
+                systems_dir,
             } => {
                 #[cfg(feature = "sqlite")]
                 {
-                    let account = sqlite_account(management_path, accounts_dir, account_id).await?;
+                    let account = sqlite_system(management_path, systems_dir, system_id).await?;
                     let mut connection = account
                         .acquire()
                         .await
@@ -136,7 +136,7 @@ impl ReportingApiUseCases for StorageReportingApi {
                 }
                 #[cfg(not(feature = "sqlite"))]
                 {
-                    let _ = (management_path, accounts_dir, account_id, system_id);
+                    let _ = (management_path, systems_dir, account_id, system_id);
                     Err(ReportingApiError::Unavailable)
                 }
             }
@@ -180,7 +180,7 @@ impl ReportingApiUseCases for StorageReportingApi {
         // Every day that reports a value counts, whether it was computed from
         // readings or supplied by the source: history imported as daily
         // summaries belongs to its season like any other day.
-        let repositories = daily_repositories(&self.target, account_id)
+        let repositories = daily_repositories(&self.target, account_id, system_id)
             .await
             .map_err(|_| ReportingApiError::Unavailable)?;
         let (from, to) = ALL_DATES;
@@ -201,11 +201,11 @@ impl ReportingApiUseCases for StorageReportingApi {
         match &self.target {
             DatabaseTarget::Sqlite {
                 management_path,
-                accounts_dir,
+                systems_dir,
             } => {
                 #[cfg(feature = "sqlite")]
                 {
-                    let account = sqlite_account(management_path, accounts_dir, account_id).await?;
+                    let account = sqlite_system(management_path, systems_dir, system_id).await?;
                     let mut connection = account
                         .acquire()
                         .await
@@ -227,7 +227,7 @@ impl ReportingApiUseCases for StorageReportingApi {
                 }
                 #[cfg(not(feature = "sqlite"))]
                 {
-                    let _ = (management_path, accounts_dir, account_id, system_id);
+                    let _ = (management_path, systems_dir, account_id, system_id);
                     Err(ReportingApiError::Unavailable)
                 }
             }
@@ -340,14 +340,14 @@ fn overview_availability(stored: Option<i64>) -> Option<u16> {
 }
 
 #[cfg(feature = "sqlite")]
-async fn sqlite_account(
+async fn sqlite_system(
     management_path: &std::path::Path,
-    accounts_dir: &std::path::Path,
-    account_id: AccountId,
-) -> Result<pvlog_storage::RoutedSqliteAccount, ReportingApiError> {
-    SqliteAccountPoolRouter::shared(management_path.to_path_buf(), accounts_dir.to_path_buf())
+    systems_dir: &std::path::Path,
+    system_id: SystemId,
+) -> Result<pvlog_storage::RoutedSqliteSystem, ReportingApiError> {
+    SqliteSystemPoolRouter::shared(management_path.to_path_buf(), systems_dir.to_path_buf())
         .map_err(|_| ReportingApiError::Unavailable)?
-        .route(account_id)
+        .route(system_id)
         .await
         .map_err(|_| ReportingApiError::Unavailable)
 }
@@ -418,7 +418,7 @@ impl StorageReportingApi {
         response: &mut StatisticsResponse,
     ) -> Result<(), ReportingApiError> {
         let unavailable = |_| ReportingApiError::Unavailable;
-        let repositories = daily_repositories(&self.target, account_id)
+        let repositories = daily_repositories(&self.target, account_id, system_id)
             .await
             .map_err(unavailable)?;
         let (from, to) = ALL_DATES;

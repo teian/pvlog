@@ -73,16 +73,16 @@ impl StorageTelemetryApi {
         match &self.target {
             DatabaseTarget::Sqlite {
                 management_path,
-                accounts_dir,
+                systems_dir,
             } => {
                 #[cfg(feature = "sqlite")]
                 {
-                    let account = pvlog_storage::SqliteAccountPoolRouter::shared(
+                    let account = pvlog_storage::SqliteSystemPoolRouter::shared(
                         management_path.clone(),
-                        accounts_dir.clone(),
+                        systems_dir.clone(),
                     )
                     .map_err(|_| ModernTelemetryError::Repository(PortError::Unavailable))?
-                    .route(account_id)
+                    .route(system_id)
                     .await
                     .map_err(|_| ModernTelemetryError::Repository(PortError::Unavailable))?;
                     Ok(Box::new(pvlog_storage::SqliteTelemetryRepository::new(
@@ -91,7 +91,7 @@ impl StorageTelemetryApi {
                 }
                 #[cfg(not(feature = "sqlite"))]
                 {
-                    let _ = (management_path, accounts_dir);
+                    let _ = (management_path, systems_dir);
                     Err(ModernTelemetryError::Repository(PortError::Unavailable))
                 }
             }
@@ -500,28 +500,26 @@ impl StorageTelemetryApi {
         Ok((command, rejected))
     }
 
-    /// Opens the routed `SQLite` account database for a system, failing when the target is not `SQLite` or routing fails.
+    /// Opens the routed `SQLite` database of a system, failing when the target is not `SQLite` or routing fails.
     #[cfg(feature = "sqlite")]
     async fn sqlite_account(
         &self,
         system_id: SystemId,
-    ) -> Result<pvlog_storage::RoutedSqliteAccount, ModernTelemetryError> {
+    ) -> Result<pvlog_storage::RoutedSqliteSystem, ModernTelemetryError> {
         let DatabaseTarget::Sqlite {
             management_path,
-            accounts_dir,
+            systems_dir,
         } = &self.target
         else {
             return Err(ModernTelemetryError::Repository(PortError::Unavailable));
         };
-        let account_id = self.account_for(system_id).await?;
-        pvlog_storage::SqliteAccountPoolRouter::shared(
-            management_path.clone(),
-            accounts_dir.clone(),
-        )
-        .map_err(|_| ModernTelemetryError::Repository(PortError::Unavailable))?
-        .route(account_id)
-        .await
-        .map_err(|_| ModernTelemetryError::Repository(PortError::Unavailable))
+        // An unknown system is not found rather than unavailable.
+        self.account_for(system_id).await?;
+        pvlog_storage::SqliteSystemPoolRouter::shared(management_path.clone(), systems_dir.clone())
+            .map_err(|_| ModernTelemetryError::Repository(PortError::Unavailable))?
+            .route(system_id)
+            .await
+            .map_err(|_| ModernTelemetryError::Repository(PortError::Unavailable))
     }
 
     /// Returns the current clock time as epoch milliseconds, or zero if it does not fit in an `i64`.

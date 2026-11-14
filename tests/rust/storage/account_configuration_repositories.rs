@@ -13,7 +13,7 @@ use pvlog_storage::{
     AccountAuditRecord, AccountConfigurationRepository, AccountRepositoryError,
     ChannelDefinitionRecord, DatabaseTarget, EquipmentRecord, InverterRecord,
     PostgresAccountConfigurationRepository, PvStringRecord, SqliteAccountConfigurationRepository,
-    SqliteAccountPoolConfig, SqliteAccountPoolRouter, SqliteAccountProvisioner,
+    SqliteSystemPoolConfig, SqliteSystemPoolRouter, SqliteSystemProvisioner,
     SystemConfigurationRecord, TariffRecord, apply_migrations,
 };
 use sqlx::{Connection as _, PgConnection, SqliteConnection, sqlite::SqliteConnectOptions};
@@ -24,21 +24,21 @@ use uuid::Uuid;
 async fn sqlite_account_configuration_repository_contract() -> Result<(), Box<dyn Error>> {
     let directory = TempDir::new()?;
     let management_path = directory.path().join("management.sqlite3");
-    let accounts_dir = directory.path().join("accounts");
+    let systems_dir = directory.path().join("accounts");
     apply_migrations(&DatabaseTarget::Sqlite {
         management_path: management_path.clone(),
-        accounts_dir: accounts_dir.clone(),
+        systems_dir: systems_dir.clone(),
     })
     .await?;
-    let account_a = create_sqlite_account(&management_path, &accounts_dir, "a").await?;
-    let account_b = create_sqlite_account(&management_path, &accounts_dir, "b").await?;
-    let router = SqliteAccountPoolRouter::new(
+    let system_a = create_sqlite_account(&management_path, &systems_dir, "a").await?;
+    let system_b = create_sqlite_account(&management_path, &systems_dir, "b").await?;
+    let router = SqliteSystemPoolRouter::new(
         management_path,
-        accounts_dir,
-        SqliteAccountPoolConfig::default(),
+        systems_dir,
+        SqliteSystemPoolConfig::default(),
     )?;
-    let repository_a = SqliteAccountConfigurationRepository::new(router.route(account_a).await?);
-    let repository_b = SqliteAccountConfigurationRepository::new(router.route(account_b).await?);
+    let repository_a = SqliteAccountConfigurationRepository::new(router.route(system_a).await?);
+    let repository_b = SqliteAccountConfigurationRepository::new(router.route(system_b).await?);
     verify_contract(&repository_a, &repository_b).await
 }
 
@@ -393,12 +393,14 @@ fn audit_record(system_id: SystemId) -> AccountAuditRecord {
     }
 }
 
+/// Seeds an account and provisions the database of one of its systems, whose identifier is returned.
 async fn create_sqlite_account(
     management_path: &std::path::Path,
-    accounts_dir: &std::path::Path,
+    systems_dir: &std::path::Path,
     label: &str,
-) -> Result<AccountId, Box<dyn Error>> {
+) -> Result<SystemId, Box<dyn Error>> {
     let account_id = AccountId::new();
+    let system_id = SystemId::new();
     let mut management = SqliteConnection::connect_with(
         &SqliteConnectOptions::new()
             .filename(management_path)
@@ -416,10 +418,10 @@ async fn create_sqlite_account(
     .execute(&mut management)
     .await?;
     management.close().await?;
-    SqliteAccountProvisioner::new(management_path.to_owned(), accounts_dir.to_owned())
-        .provision(account_id)
+    SqliteSystemProvisioner::new(management_path.to_owned(), systems_dir.to_owned())
+        .provision(system_id, account_id)
         .await?;
-    Ok(account_id)
+    Ok(system_id)
 }
 
 async fn create_postgres_account(url: &str, label: &str) -> Result<AccountId, Box<dyn Error>> {

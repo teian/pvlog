@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Datelike as _, NaiveDate, TimeZone as _, Timelike as _, Utc};
 use chrono_tz::Tz;
-use pvlog_domain::{AccountId, SystemId};
+use pvlog_domain::SystemId;
 use pvlog_storage::{DatabaseTarget, ManagementRepository};
 #[cfg(feature = "sqlite")]
 use sqlx::{Connection as _, Row};
@@ -207,7 +207,7 @@ fn add(sum: &mut Option<i64>, value: Option<i64>) {
     }
 }
 
-/// Rebuilds every account's stale aggregates once.
+/// Rebuilds every system's stale aggregates once.
 ///
 /// # Errors
 ///
@@ -222,7 +222,7 @@ pub async fn run_cycle(
     Ok(report)
 }
 
-/// Rebuilds the plant-wide rollups and summaries of every account once.
+/// Rebuilds the plant-wide rollups and summaries of every system once.
 async fn plant_cycle(
     target: &DatabaseTarget,
     management: &dyn ManagementRepository,
@@ -230,7 +230,7 @@ async fn plant_cycle(
     let mut report = AggregationReport::default();
     let DatabaseTarget::Sqlite {
         management_path,
-        accounts_dir,
+        systems_dir,
     } = target
     else {
         // Plant-wide aggregation from readings is not implemented for
@@ -239,27 +239,27 @@ async fn plant_cycle(
     };
     #[cfg(not(feature = "sqlite"))]
     {
-        let _ = (management_path, accounts_dir, management);
+        let _ = (management_path, systems_dir, management);
         return Ok(report);
     }
     #[cfg(feature = "sqlite")]
     {
-        for account_id in account_ids(management_path).await? {
-            let account = pvlog_storage::SqliteAccountPoolRouter::shared(
-                management_path.clone(),
-                accounts_dir.clone(),
-            )
-            .map_err(|_| AggregationError::Unavailable)?
-            .route(account_id)
+        let router = pvlog_storage::SqliteSystemPoolRouter::shared(
+            management_path.clone(),
+            systems_dir.clone(),
+        )
+        .map_err(|_| AggregationError::Unavailable)?;
+        for system in management
+            .registered_systems()
             .await
-            .map_err(|_| AggregationError::Unavailable)?;
-            for system_id in management
-                .systems_for_account(account_id)
-                .await
-                .map_err(|_| AggregationError::Unavailable)?
-            {
-                report.merge(rebuild_system(&account, system_id).await?);
-            }
+            .map_err(|_| AggregationError::Unavailable)?
+        {
+            // A system whose database is not routable is left for a later
+            // cycle; it must not hold back the other systems.
+            let Ok(database) = router.route(system.system_id).await else {
+                continue;
+            };
+            report.merge(rebuild_system(&database, system.system_id).await?);
         }
         Ok(report)
     }
@@ -284,55 +284,12 @@ impl AggregationReport {
     }
 }
 
-/// Lists every provisioned account database in the management registry.
-///
-/// # Errors
-///
-/// Returns an error when the management database cannot be read.
-#[cfg(feature = "sqlite")]
-pub async fn active_accounts(
-    management_path: &std::path::Path,
-) -> Result<Vec<AccountId>, AggregationError> {
-    account_ids(management_path).await
-}
-
-/// Reads the identifiers of all accounts whose database is registered as active, ordered by identifier.
-#[cfg(feature = "sqlite")]
-async fn account_ids(
-    management_path: &std::path::Path,
-) -> Result<Vec<AccountId>, AggregationError> {
-    use sqlx::ConnectOptions as _;
-    let mut connection = sqlx::sqlite::SqliteConnectOptions::new()
-        .filename(management_path)
-        .read_only(true)
-        .connect()
-        .await
-        .map_err(|_| AggregationError::Unavailable)?;
-    let rows = sqlx::query(
-        "SELECT account_id FROM account_database_registry \
-         WHERE lifecycle_state='active' ORDER BY account_id",
-    )
-    .fetch_all(&mut connection)
-    .await
-    .map_err(|_| AggregationError::Unavailable)?;
-    rows.iter()
-        .map(|row| {
-            let bytes: Vec<u8> = row.get("account_id");
-            <[u8; 16]>::try_from(bytes.as_slice())
-                .ok()
-                .map(uuid::Uuid::from_bytes)
-                .and_then(|value| AccountId::from_uuid(value).ok())
-                .ok_or(AggregationError::Unavailable)
-        })
-        .collect()
-}
-
 /// Rebuilds the rollups and daily summaries of one system for one local year of
 /// its pending range and records where the next cycle continues; see
 /// [`rebuild_run`] for what is pending.
 #[cfg(feature = "sqlite")]
 async fn rebuild_system(
-    account: &pvlog_storage::RoutedSqliteAccount,
+    account: &pvlog_storage::RoutedSqliteSystem,
     system_id: SystemId,
 ) -> Result<AggregationReport, AggregationError> {
     let mut connection = account

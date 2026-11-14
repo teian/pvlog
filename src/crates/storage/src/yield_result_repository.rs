@@ -14,7 +14,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 #[cfg(feature = "sqlite")]
-use crate::RoutedSqliteAccount;
+use crate::RoutedSqliteSystem;
 use crate::{ForecastRetentionClass, WeatherRunInsertOutcome};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -201,13 +201,13 @@ pub trait YieldResultRepository: Send + Sync {
 #[cfg(feature = "sqlite")]
 #[derive(Clone, Debug)]
 pub struct SqliteYieldResultRepository {
-    account: RoutedSqliteAccount,
+    account: RoutedSqliteSystem,
 }
 
 #[cfg(feature = "sqlite")]
 impl SqliteYieldResultRepository {
     #[must_use]
-    pub fn new(account: RoutedSqliteAccount) -> Self {
+    pub fn new(account: RoutedSqliteSystem) -> Self {
         Self { account }
     }
 }

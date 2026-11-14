@@ -38,8 +38,8 @@ name = "migrations"
 path = "../../../tests/rust/storage/migrations.rs"
 
 [[test]]
-name = "sqlite-account-provisioning"
-path = "../../../tests/rust/storage/sqlite_account_provisioning.rs"
+name = "sqlite-system-provisioning"
+path = "../../../tests/rust/storage/sqlite_system_provisioning.rs"
 
 [[test]]
 name = "sqlite-account-schema"
@@ -54,8 +54,8 @@ name = "postgres-schema"
 path = "../../../tests/rust/storage/postgres_schema.rs"
 
 [[test]]
-name = "sqlite-account-routing"
-path = "../../../tests/rust/storage/sqlite_account_routing.rs"
+name = "sqlite-system-routing"
+path = "../../../tests/rust/storage/sqlite_system_routing.rs"
 
 [[test]]
 name = "sqlite-projections"

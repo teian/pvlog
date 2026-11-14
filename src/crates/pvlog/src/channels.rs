@@ -20,7 +20,7 @@ use pvlog_storage::{
     ManagementRepository,
 };
 
-/// Opens the measurement channel repository of the account that owns a system.
+/// Opens the measurement channel repository of a system.
 ///
 /// Returns `None` when the system is unknown or its storage cannot be reached.
 pub async fn channel_repository(
@@ -36,16 +36,16 @@ pub async fn channel_repository(
     match target {
         DatabaseTarget::Sqlite {
             management_path,
-            accounts_dir,
+            systems_dir,
         } => {
             #[cfg(feature = "sqlite")]
             {
-                let account = pvlog_storage::SqliteAccountPoolRouter::shared(
+                let account = pvlog_storage::SqliteSystemPoolRouter::shared(
                     management_path.clone(),
-                    accounts_dir.clone(),
+                    systems_dir.clone(),
                 )
                 .ok()?
-                .route(account_id)
+                .route(system_id)
                 .await
                 .ok()?;
                 Some(Box::new(pvlog_storage::SqliteChannelRepository::new(
@@ -54,7 +54,7 @@ pub async fn channel_repository(
             }
             #[cfg(not(feature = "sqlite"))]
             {
-                let _ = (management_path, accounts_dir, account_id);
+                let _ = (management_path, systems_dir, account_id);
                 None
             }
         }

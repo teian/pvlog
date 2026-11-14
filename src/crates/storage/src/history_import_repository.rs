@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use crate::AccountRepositoryError;
 #[cfg(feature = "sqlite")]
-use crate::RoutedSqliteAccount;
+use crate::RoutedSqliteSystem;
 
 /// One history import of a data source.
 #[derive(Clone, Debug, PartialEq)]
@@ -134,13 +134,13 @@ where
 #[cfg(feature = "sqlite")]
 #[derive(Clone)]
 pub struct SqliteHistoryImportRepository {
-    account: RoutedSqliteAccount,
+    account: RoutedSqliteSystem,
 }
 
 #[cfg(feature = "sqlite")]
 impl SqliteHistoryImportRepository {
     #[must_use]
-    pub fn new(account: RoutedSqliteAccount) -> Self {
+    pub fn new(account: RoutedSqliteSystem) -> Self {
         Self { account }
     }
 }

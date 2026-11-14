@@ -168,10 +168,10 @@ async fn main() -> Result<(), StartupError> {
     let config = RuntimeConfig::load()?;
     let telemetry = init_observability(&config)?;
     let target = database_target(&config);
-    pvlog_storage::SqliteAccountPoolRouter::configure_shared(
-        pvlog_storage::SqliteAccountPoolConfig {
+    pvlog_storage::SqliteSystemPoolRouter::configure_shared(
+        pvlog_storage::SqliteSystemPoolConfig {
             cache_size_kib: config.database.sqlite.cache_size_mib.saturating_mul(1_024),
-            ..pvlog_storage::SqliteAccountPoolConfig::default()
+            ..pvlog_storage::SqliteSystemPoolConfig::default()
         },
     );
 
@@ -269,7 +269,8 @@ async fn run_forecast_command(
                 });
             }
             let now = command_now()?;
-            let (operations, results) = forecast_repositories(target, account_id).await?;
+            let operations = forecast_operations(target, account_id);
+            let results = yield_results_repository(target, account_id, system_id).await?;
             let key = format!(
                 "operator-recalculation:{system_id}:{start_epoch_millis}:{end_epoch_millis}"
             );
@@ -310,7 +311,7 @@ async fn run_forecast_command(
         ForecastCommand::Progress { account_id, job_id } => {
             let account_id = parse_account_id(&account_id)?;
             let job_id = parse_job_id(&job_id)?;
-            let (operations, _) = forecast_repositories(target, account_id).await?;
+            let operations = forecast_operations(target, account_id);
             let job = operations
                 .job(job_id)
                 .await
@@ -342,7 +343,7 @@ async fn mutate_forecast_job(
 ) -> Result<(), StartupError> {
     let account_id = parse_account_id(account_id)?;
     let job_id = parse_job_id(job_id)?;
-    let (operations, _) = forecast_repositories(target, account_id).await?;
+    let operations = forecast_operations(target, account_id);
     let changed = if retry {
         operations.requeue_job(job_id, command_now()?).await
     } else {
@@ -364,47 +365,56 @@ async fn mutate_forecast_job(
     })
 }
 
-async fn forecast_repositories(
+/// Opens the account's job store.
+fn forecast_operations(
     target: &DatabaseTarget,
     account_id: AccountId,
-) -> Result<
-    (
-        Arc<dyn OperationalRepository>,
-        Box<dyn YieldResultRepository>,
-    ),
-    StartupError,
-> {
+) -> Arc<dyn OperationalRepository> {
     match target {
         DatabaseTarget::Sqlite {
             management_path,
-            accounts_dir,
+            systems_dir,
+        } => Arc::new(pvlog_storage::SqliteOperationalRepository::new(
+            management_path.clone(),
+            systems_dir.clone(),
+            account_id,
+        )),
+        DatabaseTarget::Postgres { url } => Arc::new(
+            pvlog_storage::PostgresOperationalRepository::new(url.clone(), account_id),
+        ),
+    }
+}
+
+/// Opens the yield results of one system of the account.
+async fn yield_results_repository(
+    target: &DatabaseTarget,
+    account_id: AccountId,
+    system_id: SystemId,
+) -> Result<Box<dyn YieldResultRepository>, StartupError> {
+    match target {
+        DatabaseTarget::Sqlite {
+            management_path,
+            systems_dir,
         } => {
-            let router = pvlog_storage::SqliteAccountPoolRouter::shared(
+            let system = pvlog_storage::SqliteSystemPoolRouter::shared(
                 management_path.clone(),
-                accounts_dir.clone(),
+                systems_dir.clone(),
             )
+            .map_err(|error| StartupError::ForecastOperation(error.to_string()))?
+            .route(system_id)
+            .await
             .map_err(|error| StartupError::ForecastOperation(error.to_string()))?;
-            let account = router
-                .route(account_id)
-                .await
-                .map_err(|error| StartupError::ForecastOperation(error.to_string()))?;
-            Ok((
-                Arc::new(pvlog_storage::SqliteOperationalRepository::new(
-                    management_path.clone(),
-                    account.clone(),
-                )),
-                Box::new(pvlog_storage::SqliteYieldResultRepository::new(account)),
-            ))
+            if system.account_id() != account_id {
+                return Err(StartupError::ForecastOperation(
+                    "system belongs to another account".to_owned(),
+                ));
+            }
+            Ok(Box::new(pvlog_storage::SqliteYieldResultRepository::new(
+                system,
+            )))
         }
-        DatabaseTarget::Postgres { url } => Ok((
-            Arc::new(pvlog_storage::PostgresOperationalRepository::new(
-                url.clone(),
-                account_id,
-            )),
-            Box::new(pvlog_storage::PostgresYieldResultRepository::new(
-                url.clone(),
-                account_id,
-            )),
+        DatabaseTarget::Postgres { url } => Ok(Box::new(
+            pvlog_storage::PostgresYieldResultRepository::new(url.clone(), account_id),
         )),
     }
 }
@@ -699,7 +709,7 @@ fn database_target(config: &RuntimeConfig) -> DatabaseTarget {
     match config.database.backend {
         DatabaseBackend::Sqlite => DatabaseTarget::Sqlite {
             management_path: config.database.sqlite.management_path.clone(),
-            accounts_dir: config.database.sqlite.accounts_dir.clone(),
+            systems_dir: config.database.sqlite.systems_dir.clone(),
         },
         DatabaseBackend::Postgres => DatabaseTarget::Postgres {
             url: config.database.postgres.url.expose_secret().to_owned(),
@@ -722,7 +732,6 @@ async fn run_server(config: &RuntimeConfig, target: &DatabaseTarget) -> Result<(
         compose_management_repository(target)?,
         compose_rbac_repository(target)?,
         Arc::new(SystemClock),
-        target.clone(),
     ));
     let audit_api = Arc::new(ManagementAuditApi::new(compose_management_repository(
         target,
@@ -1170,13 +1179,13 @@ fn compose_system_lifecycle(
     let repository: Arc<dyn SystemLifecycleRepository> = match target {
         DatabaseTarget::Sqlite {
             management_path,
-            accounts_dir,
+            systems_dir,
         } => {
             #[cfg(feature = "sqlite")]
             {
-                let router = pvlog_storage::SqliteAccountPoolRouter::shared(
+                let router = pvlog_storage::SqliteSystemPoolRouter::shared(
                     management_path.clone(),
-                    accounts_dir.clone(),
+                    systems_dir.clone(),
                 )
                 .map_err(|_| StartupError::SystemLifecycleRouting)?;
                 Arc::new(pvlog_storage::SqliteSystemLifecycleRepository::new(
@@ -1185,7 +1194,7 @@ fn compose_system_lifecycle(
             }
             #[cfg(not(feature = "sqlite"))]
             {
-                let _ = (management_path, accounts_dir);
+                let _ = (management_path, systems_dir);
                 return Err(StartupError::AdapterDisabled("sqlite"));
             }
         }

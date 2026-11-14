@@ -13,25 +13,24 @@
 ## 2. System schema
 
 - [x] 2.1 Rename `migrations/sqlite-account` to `migrations/sqlite-system`, the migrator, and `MigrationKind::SqliteAccount` to `SqliteSystem`. Verify that `cargo check` is clean and the migration tests pass with unchanged checksums.
-- [ ] 2.2 Add the system migration `0029_system_scope`. It lands together with group 4, because the code must stop reading the account-level tables from system files first. It does three things:
-  - creates `pvlog_system_identity`;
+- [ ] 2.2 Add two system migrations. `0029_system_identity` creates `pvlog_system_identity` and lands with the routing in group 3. `0030_system_scope` lands with group 4, because the code must stop reading the account-level tables from system files first. It does two things:
   - drops the account-level tables and `pvlog_account_identity`;
   - rebuilds `weather_data_runs` without the foreign key to `provider_configurations`.
 
-  Verify with a schema test that asserts the account-level tables are gone and the outbox tables remain.
+  Verify with a schema test that asserts the identity table, that the account-level tables are gone and that the outbox tables remain.
 - [x] 2.3 Give the SQLite migration runner an upper version bound (`apply_sqlite_database_to`), used for legacy account files. The test that a legacy file stops at 28 while a system file reaches the newest version lands with the split in 7.1, its first caller.
 
 ## 3. Routing and provisioning by system
 
-- [ ] 3.1 Change the configuration and `DatabaseTarget::Sqlite` to `systems_dir` (default `data/systems`) plus an optional `legacy_accounts_dir`. Validation rejects equal paths. Verify with the config tests and a documented example in the configuration reference.
-- [ ] 3.2 Replace `SqliteAccountPoolRouter`/`RoutedSqliteAccount` with `SqliteSystemPoolRouter::route(system_id)`/`RoutedSqliteSystem`:
+- [x] 3.1 Change the configuration and `DatabaseTarget::Sqlite` to `systems_dir` (default `data/systems`). The configuration keeps `accounts_dir` as the legacy source for the split, which the CLI passes on directly. Validation rejects equal paths. Verify with the config tests and a documented example in the configuration reference.
+- [x] 3.2 Replace `SqliteAccountPoolRouter`/`RoutedSqliteAccount` with `SqliteSystemPoolRouter::route(system_id)`/`RoutedSqliteSystem`:
   - resolution goes through `system_database_registry`;
   - every connection is checked against `pvlog_system_identity`;
   - pools and writer lanes are keyed by system.
 
   Verify that the routing tests cover a foreign file, an inactive route and pool eviction.
-- [ ] 3.3 Turn `SqliteAccountProvisioner` into `SqliteSystemProvisioner`, with the locator `{system_id}.sqlite3` and `.provisioning`/`.quarantine` under `systems_dir`. It covers provision, deprovision and reconcile. Verify with the provisioning tests: lease, resume, quarantine and orphan.
-- [ ] 3.4 Change every SQLite repository holding an account handle to a `RoutedSqliteSystem` built from `route(system_id)`, and every pvlog call site that derived the account to route by system. Verify that `cargo check` has zero warnings and the ingest, telemetry, channel, discovery, device-event, history-import, inverter, data-source, setup, sharing, dashboard, reporting, analytics, insights and forecasting tests pass.
+- [x] 3.3 Turn `SqliteAccountProvisioner` into `SqliteSystemProvisioner`, with the locator `{system_id}.sqlite3` and `.provisioning`/`.quarantine` under `systems_dir`. It covers provision, deprovision and reconcile. Verify with the provisioning tests: lease, resume, quarantine and orphan.
+- [x] 3.4 Change every SQLite repository holding an account handle to a `RoutedSqliteSystem` built from `route(system_id)`, and every pvlog call site that derived the account to route by system. Verify that `cargo check` has zero warnings and the ingest, telemetry, channel, discovery, device-event, history-import, inverter, data-source, setup, sharing, dashboard, reporting, analytics, insights and forecasting tests pass.
 
 ## 4. Account-wide state in management
 
@@ -51,7 +50,7 @@
 
 ## 6. System lifecycle
 
-- [ ] 6.1 Creating a system provisions and activates its database before the `systems` row and the `system_registry` entry are written. Verify with a lifecycle test that the file exists, is bound and is routable after creation.
+- [x] 6.1 Creating a system provisions and activates its database before the `systems` row and the `system_registry` entry are written. Verify with a lifecycle test that the file exists, is bound and is routable after creation.
 - [ ] 6.2 Deleting a system deprovisions it into quarantine and removes its `system_registry` entry. Verify with a test that the file is quarantined, the route is gone and the account's webhooks survive.
 - [ ] 6.3 Account provisioning on the first session creates only management records, and reconciliation handles a system interrupted between provisioning and registration. Verify with an authentication bootstrap test and a reconcile test.
 

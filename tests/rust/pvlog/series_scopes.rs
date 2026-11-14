@@ -14,7 +14,7 @@ use pvlog_application::{
     plan_query,
 };
 use pvlog_domain::{AccountId, SystemId};
-use pvlog_storage::{DatabaseTarget, SqliteAccountProvisioner, apply_migrations};
+use pvlog_storage::{DatabaseTarget, SqliteSystemProvisioner, apply_migrations};
 use sqlx::{ConnectOptions as _, Connection as _, SqliteConnection, sqlite::SqliteConnectOptions};
 use tempfile::TempDir;
 use uuid::Uuid;
@@ -124,16 +124,18 @@ struct Fixture {
     east_string: Uuid,
     west_string: Uuid,
     account_path: std::path::PathBuf,
+    provisioner: SqliteSystemProvisioner,
+    systems_dir: std::path::PathBuf,
 }
 
 impl Fixture {
     async fn new() -> Result<Self, Box<dyn Error>> {
         let directory = TempDir::new()?;
         let management_path = directory.path().join("management.sqlite3");
-        let accounts_dir = directory.path().join("accounts");
+        let systems_dir = directory.path().join("systems");
         let target = DatabaseTarget::Sqlite {
             management_path: management_path.clone(),
-            accounts_dir: accounts_dir.clone(),
+            systems_dir: systems_dir.clone(),
         };
         apply_migrations(&target).await?;
 
@@ -141,18 +143,18 @@ impl Fixture {
         let mut management = connect(&management_path).await?;
         sqlx::query(
             "INSERT INTO accounts (id, slug, display_name, status, created_at, updated_at) \
-             VALUES (?, 'scope-test', 'Scope Test', 'provisioning', 1, 1)",
+             VALUES (?, 'scope-test', 'Scope Test', 'active', 1, 1)",
         )
         .bind(account_id.as_uuid().as_bytes().as_slice())
         .execute(&mut management)
         .await?;
         management.close().await?;
 
-        let provisioner = SqliteAccountProvisioner::new(management_path, accounts_dir.clone());
-        let database = provisioner.provision(account_id).await?;
-        let account_path = accounts_dir.join(database.opaque_locator);
-
+        let provisioner = SqliteSystemProvisioner::new(management_path, systems_dir.clone());
         let system_id = SystemId::new();
+        let database = provisioner.provision(system_id, account_id).await?;
+        let account_path = systems_dir.join(database.opaque_locator);
+
         let inverter = Uuid::now_v7();
         let east_string = Uuid::now_v7();
         let west_string = Uuid::now_v7();
@@ -170,6 +172,8 @@ impl Fixture {
             east_string,
             west_string,
             account_path,
+            provisioner,
+            systems_dir,
         })
     }
 
@@ -186,13 +190,17 @@ impl Fixture {
         Ok(())
     }
 
-    /// Adds a second system that has plant readings but no inverter or string.
+    /// Adds a second system, in its own database, that has plant readings but no inverter or string.
     async fn add_system_without_equipment(
         &mut self,
         generation_watts: &[i64],
     ) -> Result<SystemId, Box<dyn Error>> {
         let system_id = SystemId::new();
-        let mut account = connect(&self.account_path).await?;
+        let database = self
+            .provisioner
+            .provision(system_id, self.account_id)
+            .await?;
+        let mut account = connect(&self.systems_dir.join(database.opaque_locator)).await?;
         sqlx::query(
             "INSERT INTO systems (id, name, timezone, status_interval_seconds, \
              power_calculation_mode, net_calculation_mode, created_at, updated_at) \

@@ -19,9 +19,9 @@ use pvlog_storage::{
     DataSourceRepository, DatabaseTarget, ManagementRepository, MembershipRecord,
     PostgresAccountConfigurationRepository, PostgresDailySummaryRepository,
     PostgresDataSourceRepository, PostgresManagementRepository, PostgresTelemetryRepository,
-    SqliteAccountConfigurationRepository, SqliteAccountPoolConfig, SqliteAccountPoolRouter,
-    SqliteAccountProvisioner, SqliteDailySummaryRepository, SqliteDataSourceRepository,
-    SqliteManagementRepository, SqliteTelemetryRepository, StoredObservation,
+    SqliteAccountConfigurationRepository, SqliteDailySummaryRepository, SqliteDataSourceRepository,
+    SqliteManagementRepository, SqliteSystemPoolConfig, SqliteSystemPoolRouter,
+    SqliteSystemProvisioner, SqliteTelemetryRepository, StoredObservation,
     SystemConfigurationRecord, SystemRegistryRecord, TelemetryRepository, UserRecord,
     apply_migrations,
 };
@@ -50,26 +50,26 @@ impl Fixture {
     async fn sqlite() -> Result<Self, Box<dyn Error>> {
         let directory = TempDir::new()?;
         let management_path = directory.path().join("management.sqlite3");
-        let accounts_dir = directory.path().join("accounts");
+        let systems_dir = directory.path().join("systems");
         let target = DatabaseTarget::Sqlite {
             management_path: management_path.clone(),
-            accounts_dir: accounts_dir.clone(),
+            systems_dir: systems_dir.clone(),
         };
         apply_migrations(&target).await?;
         let management: Arc<dyn ManagementRepository> =
             Arc::new(SqliteManagementRepository::new(management_path.clone()));
-        let account_id = seed_account(management.as_ref(), "provisioning").await?;
-        SqliteAccountProvisioner::new(management_path.clone(), accounts_dir.clone())
-            .provision(account_id)
-            .await?;
-        let account = SqliteAccountPoolRouter::new(
-            management_path,
-            accounts_dir,
-            SqliteAccountPoolConfig::default(),
-        )?
-        .route(account_id)
-        .await?;
+        let account_id = seed_account(management.as_ref(), "active").await?;
         let system_id = SystemId::new();
+        SqliteSystemProvisioner::new(management_path.clone(), systems_dir.clone())
+            .provision(system_id, account_id)
+            .await?;
+        let account = SqliteSystemPoolRouter::new(
+            management_path,
+            systems_dir,
+            SqliteSystemPoolConfig::default(),
+        )?
+        .route(system_id)
+        .await?;
         SqliteAccountConfigurationRepository::new(account.clone())
             .save_system(&system(system_id))
             .await?;

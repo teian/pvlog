@@ -13,7 +13,7 @@ fn api() -> Result<ManagementInverterApi, Box<dyn Error>> {
     Ok(ManagementInverterApi::new(
         DatabaseTarget::Sqlite {
             management_path: "unused-management.sqlite3".into(),
-            accounts_dir: "unused-accounts".into(),
+            systems_dir: "unused-accounts".into(),
         },
         Arc::new(EquipmentCatalog::bundled()?),
     ))

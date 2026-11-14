@@ -7,8 +7,8 @@ use pvlog_storage::{
     AccountConfigurationRepository, AlertRuleRecord, DailySummaryRecord, DatabaseTarget, JobRecord,
     JobRetryDisposition, LifetimeSummaryRecord, OperationalRepository, OperationalRepositoryError,
     PostgresAccountConfigurationRepository, PostgresOperationalRepository, ProviderRecord,
-    RollupRecord, SqliteAccountConfigurationRepository, SqliteAccountPoolConfig,
-    SqliteAccountPoolRouter, SqliteAccountProvisioner, SqliteOperationalRepository,
+    RollupRecord, SqliteAccountConfigurationRepository, SqliteOperationalRepository,
+    SqliteSystemPoolConfig, SqliteSystemPoolRouter, SqliteSystemProvisioner,
     SystemConfigurationRecord, WebhookSubscriptionRecord, apply_migrations,
 };
 use sqlx::{Connection as _, PgConnection, SqliteConnection, sqlite::SqliteConnectOptions};
@@ -21,21 +21,22 @@ async fn sqlite_operational_repository_contract() -> Result<(), Box<dyn Error>> 
     let accounts = directory.path().join("accounts");
     apply_migrations(&DatabaseTarget::Sqlite {
         management_path: management.clone(),
-        accounts_dir: accounts.clone(),
+        systems_dir: accounts.clone(),
     })
     .await?;
-    let account_a = create_sqlite_account(&management, &accounts, "a").await?;
-    let account_b = create_sqlite_account(&management, &accounts, "b").await?;
-    let router = SqliteAccountPoolRouter::new(
+    let system_a = SystemId::new();
+    let account_a = create_sqlite_account(&management, &accounts, "a", system_a).await?;
+    let account_b = create_sqlite_account(&management, &accounts, "b", SystemId::new()).await?;
+    let router = SqliteSystemPoolRouter::new(
         management.clone(),
-        accounts,
-        SqliteAccountPoolConfig::default(),
+        accounts.clone(),
+        SqliteSystemPoolConfig::default(),
     )?;
-    let routed_a = router.route(account_a).await?;
-    let repository_a = SqliteOperationalRepository::new(management.clone(), routed_a.clone());
-    let repository_b = SqliteOperationalRepository::new(management, router.route(account_b).await?);
-    let configuration = SqliteAccountConfigurationRepository::new(routed_a);
-    verify_contract(&repository_a, &repository_b, &configuration).await
+    let repository_a =
+        SqliteOperationalRepository::new(management.clone(), accounts.clone(), account_a);
+    let repository_b = SqliteOperationalRepository::new(management, accounts, account_b);
+    let configuration = SqliteAccountConfigurationRepository::new(router.route(system_a).await?);
+    verify_contract(system_a, &repository_a, &repository_b, &configuration).await
 }
 
 #[tokio::test]
@@ -49,17 +50,23 @@ async fn postgres_operational_repository_contract_when_configured() -> Result<()
     let repository_a = PostgresOperationalRepository::new(url.clone(), account_a);
     let repository_b = PostgresOperationalRepository::new(url.clone(), account_b);
     let configuration = PostgresAccountConfigurationRepository::new(url, account_a);
-    verify_contract(&repository_a, &repository_b, &configuration).await
+    verify_contract(
+        SystemId::new(),
+        &repository_a,
+        &repository_b,
+        &configuration,
+    )
+    .await
 }
 
 #[allow(clippy::too_many_lines)]
 async fn verify_contract(
+    system_id: SystemId,
     repository: &dyn OperationalRepository,
     other_account: &dyn OperationalRepository,
     configuration: &dyn AccountConfigurationRepository,
 ) -> Result<(), Box<dyn Error>> {
     assert_ne!(repository.account_id(), other_account.account_id());
-    let system_id = SystemId::new();
     configuration.save_system(&system(system_id)).await?;
     let base = epoch_millis()?;
 
@@ -348,6 +355,7 @@ async fn create_sqlite_account(
     management: &std::path::Path,
     accounts: &std::path::Path,
     label: &str,
+    system_id: SystemId,
 ) -> Result<AccountId, Box<dyn Error>> {
     let id = AccountId::new();
     let mut connection = sqlite_connection(management).await?;
@@ -358,8 +366,8 @@ async fn create_sqlite_account(
         .execute(&mut connection)
         .await?;
     connection.close().await?;
-    SqliteAccountProvisioner::new(management.to_owned(), accounts.to_owned())
-        .provision(id)
+    SqliteSystemProvisioner::new(management.to_owned(), accounts.to_owned())
+        .provision(system_id, id)
         .await?;
     Ok(id)
 }

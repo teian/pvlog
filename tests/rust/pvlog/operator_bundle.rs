@@ -14,7 +14,7 @@ async fn bundle_round_trip_and_corruption_detection() -> Result<(), Box<dyn Erro
     create_database(&accounts.join("opaque-account.sqlite3")).await?;
     let source_target = DatabaseTarget::Sqlite {
         management_path: source.path().join("management.sqlite3"),
-        accounts_dir: accounts,
+        systems_dir: accounts,
     };
     let bundle = source.path().join("bundle");
     let manifest = export_bundle(&source_target, &bundle).await?;
@@ -25,7 +25,7 @@ async fn bundle_round_trip_and_corruption_detection() -> Result<(), Box<dyn Erro
     let destination = tempfile::tempdir()?;
     let destination_target = DatabaseTarget::Sqlite {
         management_path: destination.path().join("restored/management.sqlite3"),
-        accounts_dir: destination.path().join("restored/accounts"),
+        systems_dir: destination.path().join("restored/accounts"),
     };
     import_bundle(&destination_target, &bundle, true)?;
     import_bundle(&destination_target, &bundle, false)?;
@@ -47,7 +47,7 @@ async fn bundle_round_trip_and_corruption_detection() -> Result<(), Box<dyn Erro
     let account_destination = tempfile::tempdir()?;
     let account_target = DatabaseTarget::Sqlite {
         management_path: account_destination.path().join("management.sqlite3"),
-        accounts_dir: account_destination.path().join("accounts"),
+        systems_dir: account_destination.path().join("accounts"),
     };
     import_bundle(&account_target, &account_bundle, false)?;
     assert!(

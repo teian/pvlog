@@ -46,7 +46,7 @@ pub async fn run_cycle(
     let report = YieldCycleReport::default();
     let DatabaseTarget::Sqlite {
         management_path,
-        accounts_dir,
+        systems_dir,
     } = target
     else {
         // The PostgreSQL calculation path is not implemented yet.
@@ -54,28 +54,27 @@ pub async fn run_cycle(
     };
     #[cfg(not(feature = "sqlite"))]
     {
-        let _ = (management_path, accounts_dir, management);
+        let _ = (management_path, systems_dir, management);
         return Ok(report);
     }
     #[cfg(feature = "sqlite")]
     {
         let mut report = report;
-        for account_id in crate::aggregation::active_accounts(management_path).await? {
-            let account = pvlog_storage::SqliteAccountPoolRouter::shared(
-                management_path.clone(),
-                accounts_dir.clone(),
-            )
-            .map_err(|_| YieldCycleError::Unavailable)?
-            .route(account_id)
+        let router = pvlog_storage::SqliteSystemPoolRouter::shared(
+            management_path.clone(),
+            systems_dir.clone(),
+        )
+        .map_err(|_| YieldCycleError::Unavailable)?;
+        for system in management
+            .registered_systems()
             .await
-            .map_err(|_| YieldCycleError::Unavailable)?;
-            for system_id in management
-                .systems_for_account(account_id)
-                .await
-                .map_err(|_| YieldCycleError::Unavailable)?
-            {
-                report.merge(calculate_system(&account, system_id).await?);
-            }
+            .map_err(|_| YieldCycleError::Unavailable)?
+        {
+            // A system whose database is not routable waits for a later cycle.
+            let Ok(database) = router.route(system.system_id).await else {
+                continue;
+            };
+            report.merge(calculate_system(&database, system.system_id).await?);
         }
         Ok(report)
     }
@@ -96,7 +95,7 @@ struct ConfiguredString {
 /// Models the system's most recent forecast runs that lack a completed calculation under the current configuration, oldest first, one transaction per run.
 #[cfg(feature = "sqlite")]
 async fn calculate_system(
-    account: &pvlog_storage::RoutedSqliteAccount,
+    account: &pvlog_storage::RoutedSqliteSystem,
     system_id: SystemId,
 ) -> Result<YieldCycleReport, YieldCycleError> {
     let mut connection = account

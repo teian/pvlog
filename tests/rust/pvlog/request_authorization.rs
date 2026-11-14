@@ -10,7 +10,7 @@ use pvlog_domain::{
 };
 use pvlog_storage::{
     AccountRecord, ApiCredentialRecord, AuthorizationGrant, DatabaseTarget, ManagementRepository,
-    MembershipRecord, SqliteAccountProvisioner, SqliteManagementRepository, SqliteRbacRepository,
+    MembershipRecord, SqliteManagementRepository, SqliteRbacRepository, SqliteSystemProvisioner,
     SystemRegistryRecord, UserRecord, apply_migrations,
 };
 use tempfile::TempDir;
@@ -24,7 +24,7 @@ async fn instance_administrator_receives_every_permission_in_session_bootstrap()
     let management_path = directory.path().join("management.sqlite3");
     let target = DatabaseTarget::Sqlite {
         management_path: management_path.clone(),
-        accounts_dir: directory.path().join("accounts"),
+        systems_dir: directory.path().join("systems"),
     };
     apply_migrations(&target).await?;
     let management = Arc::new(SqliteManagementRepository::new(management_path.clone()));
@@ -67,15 +67,13 @@ async fn instance_administrator_receives_every_permission_in_session_bootstrap()
     })
     .await?;
 
-    let session = ManagementSessionBootstrap::new(
-        management.clone(),
-        rbac.clone(),
-        Arc::new(FixedClock),
-        target,
-    )
-    .bootstrap(user_id)
-    .await
-    .map_err(|error| std::io::Error::other(format!("session bootstrap failed: {error:?}")))?;
+    let session =
+        ManagementSessionBootstrap::new(management.clone(), rbac.clone(), Arc::new(FixedClock))
+            .bootstrap(user_id)
+            .await
+            .map_err(|error| {
+                std::io::Error::other(format!("session bootstrap failed: {error:?}"))
+            })?;
 
     let personal_account_id = AccountId::from_uuid(user_id.as_uuid())?;
     assert_eq!(session.account_id, Some(personal_account_id));
@@ -129,10 +127,10 @@ async fn system_requests_resolve_registry_then_authorize_before_routing()
 -> Result<(), Box<dyn Error>> {
     let directory = TempDir::new()?;
     let management_path = directory.path().join("management.sqlite3");
-    let accounts_dir = directory.path().join("accounts");
+    let systems_dir = directory.path().join("systems");
     apply_migrations(&DatabaseTarget::Sqlite {
         management_path: management_path.clone(),
-        accounts_dir: accounts_dir.clone(),
+        systems_dir: systems_dir.clone(),
     })
     .await?;
     let repository = Arc::new(SqliteManagementRepository::new(management_path.clone()));
@@ -171,8 +169,8 @@ async fn system_requests_resolve_registry_then_authorize_before_routing()
             updated_at: NOW,
         })
         .await?;
-    SqliteAccountProvisioner::new(management_path, accounts_dir)
-        .provision(account_id)
+    SqliteSystemProvisioner::new(management_path, systems_dir)
+        .provision(system_id, account_id)
         .await?;
     repository
         .save_system_registry(&SystemRegistryRecord {

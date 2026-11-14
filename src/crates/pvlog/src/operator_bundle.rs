@@ -104,7 +104,7 @@ async fn export_bundle_scope(
 ) -> Result<BundleManifest, BundleError> {
     let DatabaseTarget::Sqlite {
         management_path,
-        accounts_dir,
+        systems_dir,
     } = target
     else {
         return Err(BundleError::UnsupportedBackend);
@@ -120,11 +120,11 @@ async fn export_bundle_scope(
     };
     if let Some(account_database) = account_database {
         sources.push((
-            accounts_dir.join(account_database),
+            systems_dir.join(account_database),
             PathBuf::from("accounts").join(account_database),
         ));
-    } else if accounts_dir.exists() {
-        for entry in fs::read_dir(accounts_dir)? {
+    } else if systems_dir.exists() {
+        for entry in fs::read_dir(systems_dir)? {
             let entry = entry?;
             if entry.file_type()?.is_file() {
                 sources.push((
@@ -189,27 +189,27 @@ pub fn import_bundle(
     }
     let DatabaseTarget::Sqlite {
         management_path,
-        accounts_dir,
+        systems_dir,
     } = target
     else {
         return Err(BundleError::UnsupportedBackend);
     };
     let checkpoint = management_path.with_extension("import-state.json");
     let resuming = checkpoint.is_file();
-    if (management_path.exists() || accounts_dir.exists()) && !resuming {
+    if (management_path.exists() || systems_dir.exists()) && !resuming {
         return Err(BundleError::DestinationNotEmpty);
     }
     if let Some(parent) = management_path.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::create_dir_all(accounts_dir)?;
+    fs::create_dir_all(systems_dir)?;
     fs::write(&checkpoint, serde_json::to_vec(&manifest)?)?;
     for file in &manifest.files {
         let relative = safe_relative(&file.relative_path)?;
         let destination = if relative == Path::new("management.sqlite3") {
             management_path.clone()
         } else {
-            accounts_dir.join(
+            systems_dir.join(
                 relative
                     .strip_prefix("accounts")
                     .map_err(|_| BundleError::UnsafePath(file.relative_path.clone()))?,

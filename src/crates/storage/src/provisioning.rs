@@ -1,4 +1,9 @@
-//! Recoverable lifecycle for isolated `SQLite` account databases.
+//! Recoverable lifecycle for isolated `SQLite` system databases.
+//!
+//! Every system has its own data file. A file is built under `.provisioning`,
+//! migrated, bound to its system and account, verified and only then moved
+//! into place and routed. Deprovisioning moves it to `.quarantine`; nothing
+//! here deletes a file.
 
 use std::{
     collections::BTreeSet,
@@ -6,23 +11,23 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use pvlog_domain::AccountId;
+use pvlog_domain::{AccountId, SystemId};
 use serde::Serialize;
 use sqlx::{Connection as _, Row as _};
 use thiserror::Error;
 use uuid::Uuid;
 
 use crate::MigrationError;
-
-const PROVISIONING_LEASE_MILLIS: i64 = 15 * 60 * 1_000;
 use crate::migrations::{
-    apply_sqlite_account_database, is_sqlite_database, open_sqlite, sqlite_account_schema_version,
+    apply_sqlite_system_database, is_sqlite_database, open_sqlite, sqlite_system_schema_version,
 };
 
-/// Durable account database lifecycle visible to operators.
+const PROVISIONING_LEASE_MILLIS: i64 = 15 * 60 * 1_000;
+
+/// Durable system database lifecycle visible to operators.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum AccountDatabaseLifecycle {
+pub enum SystemDatabaseLifecycle {
     /// Routing is disabled while a new database is built.
     Provisioning,
     /// The verified database is available for routing.
@@ -36,13 +41,15 @@ pub enum AccountDatabaseLifecycle {
 /// Result of a provisioning or deprovisioning state transition.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AccountProvisioningResult {
-    /// Canonical `UUIDv7` account identifier.
+pub struct SystemProvisioningResult {
+    /// Canonical `UUIDv7` system identifier.
+    pub system_id: String,
+    /// Canonical `UUIDv7` identifier of the account owning the system.
     pub account_id: String,
-    /// Opaque basename managed beneath the configured account data root.
+    /// Opaque basename managed beneath the configured system data root.
     pub opaque_locator: String,
     /// Resulting durable lifecycle.
-    pub lifecycle: AccountDatabaseLifecycle,
+    pub lifecycle: SystemDatabaseLifecycle,
     /// Quarantine basename when deprovisioning moved a file.
     pub quarantine_locator: Option<String>,
 }
@@ -51,58 +58,65 @@ pub struct AccountProvisioningResult {
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReconciliationReport {
-    /// Accounts whose interrupted transition was completed.
-    pub resumed_accounts: Vec<String>,
-    /// Active accounts disabled because their file is missing or invalid.
-    pub unavailable_accounts: Vec<String>,
+    /// Systems whose interrupted transition was completed.
+    pub resumed_systems: Vec<String>,
+    /// Active systems disabled because their file is missing or invalid.
+    pub unavailable_systems: Vec<String>,
     /// Unknown files moved out of the active directory without guessing ownership.
     pub quarantined_orphans: Vec<String>,
-    /// Safe per-account failures that require operator action.
+    /// Safe per-system failures that require operator action.
     pub failures: Vec<String>,
 }
 
-/// Manages the split `SQLite` management/account topology through recoverable transitions.
+/// Manages the `SQLite` management/system topology through recoverable transitions.
 #[derive(Clone, Debug)]
-pub struct SqliteAccountProvisioner {
+pub struct SqliteSystemProvisioner {
     management_path: PathBuf,
-    accounts_dir: PathBuf,
+    systems_dir: PathBuf,
 }
 
-impl SqliteAccountProvisioner {
-    /// Creates a provisioner rooted at the configured management and account paths.
+impl SqliteSystemProvisioner {
+    /// Creates a provisioner rooted at the configured management and system paths.
     #[must_use]
-    pub fn new(management_path: PathBuf, accounts_dir: PathBuf) -> Self {
+    pub fn new(management_path: PathBuf, systems_dir: PathBuf) -> Self {
         Self {
             management_path,
-            accounts_dir,
+            systems_dir,
         }
     }
 
-    /// Creates, migrates, binds, verifies, and atomically activates one account database.
+    /// Creates, migrates, binds, verifies, and atomically activates one system database.
     ///
-    /// Repeating this operation for an already active and valid account is idempotent. Incomplete
+    /// Repeating this operation for an already active and valid system is idempotent. Incomplete
     /// states resume from their durable registry entry and deterministic temporary path.
     ///
     /// # Errors
     ///
-    /// Returns an error when the account is unknown, its durable state is unsafe to resume, a path
-    /// escapes the managed root, migration fails, or integrity/account binding cannot be verified.
+    /// Returns an error when the account is unknown, the system belongs to another account, its
+    /// durable state is unsafe to resume, a path escapes the managed root, migration fails, or
+    /// integrity/binding cannot be verified.
     pub async fn provision(
         &self,
+        system_id: SystemId,
         account_id: AccountId,
-    ) -> Result<AccountProvisioningResult, SqliteProvisioningError> {
-        let result = self.provision_inner(account_id).await;
-        if let Err(error) = &result
-            && !matches!(error, SqliteProvisioningError::ProvisioningLeaseHeld(_))
-        {
-            let _mark_failure = self
-                .mark_unavailable(account_id, error.code(), &error.to_string())
-                .await;
+    ) -> Result<SystemProvisioningResult, SqliteProvisioningError> {
+        let result = self.provision_inner(system_id, account_id).await;
+        let failure = match &result {
+            Err(
+                SqliteProvisioningError::ProvisioningLeaseHeld(_)
+                | SqliteProvisioningError::AccountNotFound(_)
+                | SqliteProvisioningError::AccountMismatch(_),
+            )
+            | Ok(_) => None,
+            Err(error) => Some((error.code(), error.to_string())),
+        };
+        if let Some((code, detail)) = failure {
+            let _mark_failure = self.mark_unavailable(system_id, code, detail).await;
         }
         result
     }
 
-    /// Disables routing and atomically moves an account database into quarantine.
+    /// Disables routing and atomically moves a system database into quarantine.
     ///
     /// This method deliberately does not delete the quarantined file; retention-aware deletion is
     /// a separate operator action.
@@ -113,67 +127,70 @@ impl SqliteAccountProvisioner {
     /// quarantine transition cannot be persisted.
     pub async fn deprovision(
         &self,
-        account_id: AccountId,
-    ) -> Result<AccountProvisioningResult, SqliteProvisioningError> {
+        system_id: SystemId,
+    ) -> Result<SystemProvisioningResult, SqliteProvisioningError> {
         tokio::fs::create_dir_all(self.quarantine_dir()).await?;
-        let registry = self.registry_entry(account_id).await?;
+        let registry = self.registry_entry(system_id).await?;
         let locator = validate_locator(&registry.opaque_locator)?;
-        let active_path = self.accounts_dir.join(&locator);
+        let active_path = self.systems_dir.join(&locator);
         let quarantine_locator = format!("{locator}.quarantine");
         let quarantine_path = self.quarantine_dir().join(&quarantine_locator);
         if registry.lifecycle == "quarantined" && quarantine_path.is_file() {
-            return Ok(AccountProvisioningResult {
-                account_id: account_id.to_string(),
-                opaque_locator: locator,
-                lifecycle: AccountDatabaseLifecycle::Quarantined,
-                quarantine_locator: Some(quarantine_locator),
-            });
+            return Ok(result(
+                system_id,
+                registry.account_id,
+                locator,
+                Some(quarantine_locator),
+            ));
         }
         if !active_path.is_file() {
             if quarantine_path.is_file() {
-                self.set_quarantined(account_id).await?;
-                return Ok(AccountProvisioningResult {
-                    account_id: account_id.to_string(),
-                    opaque_locator: locator,
-                    lifecycle: AccountDatabaseLifecycle::Quarantined,
-                    quarantine_locator: Some(quarantine_locator),
-                });
+                self.update_lifecycle(system_id, "quarantined", "ready")
+                    .await?;
+                return Ok(result(
+                    system_id,
+                    registry.account_id,
+                    locator,
+                    Some(quarantine_locator),
+                ));
             }
             self.mark_unavailable(
-                account_id,
-                "account_file_missing",
-                "active account file is missing",
+                system_id,
+                "system_file_missing",
+                "active system file is missing",
             )
             .await?;
             return Err(SqliteProvisioningError::ActiveFileMissing(
-                account_id.to_string(),
+                system_id.to_string(),
             ));
         }
 
-        self.set_deleting(account_id).await?;
+        self.update_lifecycle(system_id, "deleting", "pending")
+            .await?;
         if quarantine_path.exists() {
             return Err(SqliteProvisioningError::QuarantineCollision(
                 quarantine_locator,
             ));
         }
         tokio::fs::rename(&active_path, &quarantine_path).await?;
-        self.set_quarantined(account_id).await?;
-        Ok(AccountProvisioningResult {
-            account_id: account_id.to_string(),
-            opaque_locator: locator,
-            lifecycle: AccountDatabaseLifecycle::Quarantined,
-            quarantine_locator: Some(quarantine_locator),
-        })
+        self.update_lifecycle(system_id, "quarantined", "ready")
+            .await?;
+        Ok(result(
+            system_id,
+            registry.account_id,
+            locator,
+            Some(quarantine_locator),
+        ))
     }
 
-    /// Reconciles interrupted transitions, missing active files, and orphaned account files.
+    /// Reconciles interrupted transitions, missing active files, and orphaned system files.
     ///
     /// # Errors
     ///
     /// Returns an error only when the management registry or managed directories cannot be read;
-    /// individual account failures are collected in the returned report.
+    /// individual system failures are collected in the returned report.
     pub async fn reconcile(&self) -> Result<ReconciliationReport, SqliteProvisioningError> {
-        tokio::fs::create_dir_all(&self.accounts_dir).await?;
+        tokio::fs::create_dir_all(&self.systems_dir).await?;
         tokio::fs::create_dir_all(self.provisioning_dir()).await?;
         tokio::fs::create_dir_all(self.quarantine_dir()).await?;
         let entries = self.registry_entries().await?;
@@ -184,43 +201,43 @@ impl SqliteAccountProvisioner {
         let mut report = ReconciliationReport::default();
 
         for entry in entries {
-            let account_text = entry.account_id.to_string();
+            let system_text = entry.system_id.to_string();
             match entry.lifecycle.as_str() {
                 "reserved" | "creating" | "migrating" | "verifying" => {
-                    match self.provision(entry.account_id).await {
-                        Ok(_) => report.resumed_accounts.push(account_text),
-                        Err(error) => report.failures.push(format!("{account_text}: {error}")),
+                    match self.provision(entry.system_id, entry.account_id).await {
+                        Ok(_) => report.resumed_systems.push(system_text),
+                        Err(error) => report.failures.push(format!("{system_text}: {error}")),
                     }
                 }
-                "deleting" => match self.deprovision(entry.account_id).await {
-                    Ok(_) => report.resumed_accounts.push(account_text),
-                    Err(error) => report.failures.push(format!("{account_text}: {error}")),
+                "deleting" => match self.deprovision(entry.system_id).await {
+                    Ok(_) => report.resumed_systems.push(system_text),
+                    Err(error) => report.failures.push(format!("{system_text}: {error}")),
                 },
                 "active" => {
                     let locator = validate_locator(&entry.opaque_locator)?;
-                    let path = self.accounts_dir.join(locator);
+                    let path = self.systems_dir.join(locator);
                     if !path.is_file()
-                        || verify_account_database(&path, entry.account_id)
+                        || verify_system_database(&path, entry.system_id, entry.account_id)
                             .await
                             .is_err()
                     {
                         self.mark_unavailable(
-                            entry.account_id,
-                            "account_file_unavailable",
-                            "active account file is missing or failed verification",
+                            entry.system_id,
+                            "system_file_unavailable",
+                            "active system file is missing or failed verification",
                         )
                         .await?;
-                        report.unavailable_accounts.push(account_text);
+                        report.unavailable_systems.push(system_text);
                     }
                 }
                 "unavailable" | "quarantined" => {}
                 other => report
                     .failures
-                    .push(format!("{account_text}: unsupported lifecycle {other}")),
+                    .push(format!("{system_text}: unsupported lifecycle {other}")),
             }
         }
 
-        let mut files = tokio::fs::read_dir(&self.accounts_dir).await?;
+        let mut files = tokio::fs::read_dir(&self.systems_dir).await?;
         while let Some(entry) = files.next_entry().await? {
             if !entry.file_type().await?.is_file() || !is_sqlite_database(&entry.path()) {
                 continue;
@@ -233,100 +250,119 @@ impl SqliteAccountProvisioner {
             tokio::fs::rename(entry.path(), self.quarantine_dir().join(&quarantine_name)).await?;
             report.quarantined_orphans.push(name);
         }
-        report.resumed_accounts.sort();
-        report.unavailable_accounts.sort();
+        report.resumed_systems.sort();
+        report.unavailable_systems.sort();
         report.quarantined_orphans.sort();
         report.failures.sort();
         Ok(report)
     }
 
+    /// Path at which a system's database is built before it is activated.
+    ///
+    /// A file placed here before [`Self::provision`] runs is migrated, bound,
+    /// verified and activated instead of an empty one.
+    #[must_use]
+    pub fn temporary_path(&self, system_id: SystemId) -> PathBuf {
+        self.provisioning_dir().join(format!("{system_id}.sqlite3"))
+    }
+
     async fn provision_inner(
         &self,
+        system_id: SystemId,
         account_id: AccountId,
-    ) -> Result<AccountProvisioningResult, SqliteProvisioningError> {
-        tokio::fs::create_dir_all(&self.accounts_dir).await?;
+    ) -> Result<SystemProvisioningResult, SqliteProvisioningError> {
+        tokio::fs::create_dir_all(&self.systems_dir).await?;
         tokio::fs::create_dir_all(self.provisioning_dir()).await?;
         tokio::fs::create_dir_all(self.quarantine_dir()).await?;
-        let registry = self.reserve(account_id).await?;
+        let registry = self.reserve(system_id, account_id).await?;
         let locator = validate_locator(&registry.opaque_locator)?;
-        let final_path = self.accounts_dir.join(&locator);
+        let final_path = self.systems_dir.join(&locator);
 
         if registry.lifecycle == "active" {
             if !final_path.is_file() {
                 return Err(SqliteProvisioningError::ActiveFileMissing(
-                    account_id.to_string(),
+                    system_id.to_string(),
                 ));
             }
-            verify_account_database(&final_path, account_id).await?;
-            return Ok(active_result(account_id, locator));
+            verify_system_database(&final_path, system_id, account_id).await?;
+            return Ok(result(system_id, account_id, locator, None));
         }
         if matches!(
             registry.lifecycle.as_str(),
             "unavailable" | "quarantined" | "deleting"
         ) {
             return Err(SqliteProvisioningError::UnsafeLifecycle {
-                account_id: account_id.to_string(),
+                system_id: system_id.to_string(),
                 lifecycle: registry.lifecycle,
             });
         }
-        self.acquire_provisioning_lease(account_id).await?;
+        self.acquire_provisioning_lease(system_id).await?;
         if final_path.is_file() {
-            verify_account_database(&final_path, account_id).await?;
-            self.activate(account_id).await?;
-            return Ok(active_result(account_id, locator));
+            verify_system_database(&final_path, system_id, account_id).await?;
+            self.activate(system_id).await?;
+            return Ok(result(system_id, account_id, locator, None));
         }
 
-        let temporary_path = self.temporary_path(account_id);
-        self.set_phase(account_id, "creating", "pending").await?;
-        self.set_phase(account_id, "migrating", "running").await?;
-        apply_sqlite_account_database(&temporary_path).await?;
-        bind_account_database(&temporary_path, account_id).await?;
-        self.set_phase(account_id, "verifying", "running").await?;
-        verify_account_database(&temporary_path, account_id).await?;
+        let temporary_path = self.temporary_path(system_id);
+        self.set_phase(system_id, "creating", "pending").await?;
+        self.set_phase(system_id, "migrating", "running").await?;
+        apply_sqlite_system_database(&temporary_path).await?;
+        bind_system_database(&temporary_path, system_id, account_id).await?;
+        self.set_phase(system_id, "verifying", "running").await?;
+        verify_system_database(&temporary_path, system_id, account_id).await?;
         if final_path.exists() {
             return Err(SqliteProvisioningError::ActivationCollision(locator));
         }
         tokio::fs::rename(&temporary_path, &final_path).await?;
-        self.activate(account_id).await?;
-        Ok(active_result(account_id, locator))
+        self.activate(system_id).await?;
+        Ok(result(system_id, account_id, locator, None))
     }
 
     async fn reserve(
         &self,
+        system_id: SystemId,
         account_id: AccountId,
     ) -> Result<RegistryEntry, SqliteProvisioningError> {
         let mut connection = open_sqlite(&self.management_path, false).await?;
         let mut transaction = connection.begin().await?;
-        let status: Option<String> = sqlx::query_scalar("SELECT status FROM accounts WHERE id = ?")
-            .bind(account_bytes(account_id))
+        let account: Option<Vec<u8>> = sqlx::query_scalar("SELECT id FROM accounts WHERE id = ?")
+            .bind(id_bytes(account_id.as_uuid()))
             .fetch_optional(&mut *transaction)
             .await?;
-        if status.is_none() {
+        if account.is_none() {
             return Err(SqliteProvisioningError::AccountNotFound(
                 account_id.to_string(),
             ));
         }
-        let locator = format!("{account_id}.sqlite3");
+        let locator = format!("{system_id}.sqlite3");
         let now = epoch_millis()?;
         sqlx::query(
-            "INSERT INTO account_database_registry \
-             (account_id, opaque_locator, lifecycle_state, migration_state, created_at, updated_at) \
-             VALUES (?, ?, 'reserved', 'pending', ?, ?) \
-             ON CONFLICT(account_id) DO NOTHING",
+            "INSERT INTO system_database_registry \
+             (system_id, account_id, opaque_locator, lifecycle_state, migration_state, \
+              created_at, updated_at) \
+             VALUES (?, ?, ?, 'reserved', 'pending', ?, ?) \
+             ON CONFLICT(system_id) DO NOTHING",
         )
-        .bind(account_bytes(account_id))
+        .bind(id_bytes(system_id.as_uuid()))
+        .bind(id_bytes(account_id.as_uuid()))
         .bind(&locator)
         .bind(now)
         .bind(now)
         .execute(&mut *transaction)
         .await?;
         let row = sqlx::query(
-            "SELECT opaque_locator, lifecycle_state FROM account_database_registry \
-             WHERE account_id = ?",
+            "SELECT account_id, opaque_locator, lifecycle_state FROM system_database_registry \
+             WHERE system_id = ?",
         )
-        .bind(account_bytes(account_id))
+        .bind(id_bytes(system_id.as_uuid()))
         .fetch_one(&mut *transaction)
         .await?;
+        let owner: Vec<u8> = row.get("account_id");
+        if owner != id_bytes(account_id.as_uuid()) {
+            return Err(SqliteProvisioningError::AccountMismatch(
+                system_id.to_string(),
+            ));
+        }
         let existing_locator: String = row.get("opaque_locator");
         if existing_locator != locator {
             return Err(SqliteProvisioningError::LocatorMismatch {
@@ -335,83 +371,70 @@ impl SqliteAccountProvisioner {
             });
         }
         let lifecycle: String = row.get("lifecycle_state");
-        if lifecycle != "active" {
-            sqlx::query("UPDATE accounts SET status = 'provisioning', updated_at = ? WHERE id = ?")
-                .bind(now)
-                .bind(account_bytes(account_id))
-                .execute(&mut *transaction)
-                .await?;
-        }
         transaction.commit().await?;
         connection.close().await?;
         Ok(RegistryEntry {
+            system_id,
             account_id,
             opaque_locator: existing_locator,
             lifecycle,
         })
     }
 
+    /// Returns the account a system database belongs to, also once it is quarantined.
+    pub(crate) async fn account_of(
+        &self,
+        system_id: SystemId,
+    ) -> Result<AccountId, SqliteProvisioningError> {
+        Ok(self.registry_entry(system_id).await?.account_id)
+    }
+
     async fn registry_entry(
         &self,
-        account_id: AccountId,
+        system_id: SystemId,
     ) -> Result<RegistryEntry, SqliteProvisioningError> {
         let mut connection = open_sqlite(&self.management_path, false).await?;
         let row = sqlx::query(
-            "SELECT opaque_locator, lifecycle_state FROM account_database_registry \
-             WHERE account_id = ?",
+            "SELECT system_id, account_id, opaque_locator, lifecycle_state \
+             FROM system_database_registry WHERE system_id = ?",
         )
-        .bind(account_bytes(account_id))
+        .bind(id_bytes(system_id.as_uuid()))
         .fetch_optional(&mut connection)
         .await?
-        .ok_or_else(|| SqliteProvisioningError::RegistryMissing(account_id.to_string()))?;
-        let entry = RegistryEntry {
-            account_id,
-            opaque_locator: row.get("opaque_locator"),
-            lifecycle: row.get("lifecycle_state"),
-        };
+        .ok_or_else(|| SqliteProvisioningError::RegistryMissing(system_id.to_string()))?;
         connection.close().await?;
-        Ok(entry)
+        registry_row(&row)
     }
 
     async fn registry_entries(&self) -> Result<Vec<RegistryEntry>, SqliteProvisioningError> {
         let mut connection = open_sqlite(&self.management_path, false).await?;
         let rows = sqlx::query(
-            "SELECT account_id, opaque_locator, lifecycle_state \
-             FROM account_database_registry ORDER BY account_id",
+            "SELECT system_id, account_id, opaque_locator, lifecycle_state \
+             FROM system_database_registry ORDER BY system_id",
         )
         .fetch_all(&mut connection)
         .await?;
         connection.close().await?;
-        rows.into_iter()
-            .map(|row| {
-                let bytes: Vec<u8> = row.get("account_id");
-                let account_id = parse_account_id(&bytes)?;
-                Ok(RegistryEntry {
-                    account_id,
-                    opaque_locator: row.get("opaque_locator"),
-                    lifecycle: row.get("lifecycle_state"),
-                })
-            })
-            .collect()
+        rows.iter().map(registry_row).collect()
     }
 
     async fn set_phase(
         &self,
-        account_id: AccountId,
-        lifecycle: &str,
-        migration_state: &str,
+        system_id: SystemId,
+        lifecycle: &'static str,
+        migration_state: &'static str,
     ) -> Result<(), SqliteProvisioningError> {
         let mut connection = open_sqlite(&self.management_path, false).await?;
         sqlx::query(
-            "UPDATE account_database_registry SET lifecycle_state = ?, migration_state = ?, \
+            "UPDATE system_database_registry SET lifecycle_state = ?, migration_state = ?, \
              schema_version = ?, last_error_code = NULL, last_error_safe_detail = NULL, \
-             updated_at = ? WHERE account_id = ?",
+             updated_at = ? WHERE system_id = ?",
         )
         .bind(lifecycle)
         .bind(migration_state)
-        .bind(sqlite_account_schema_version())
+        .bind(sqlite_system_schema_version())
         .bind(epoch_millis()?)
-        .bind(account_bytes(account_id))
+        .bind(id_bytes(system_id.as_uuid()))
         .execute(&mut connection)
         .await?;
         connection.close().await?;
@@ -420,20 +443,20 @@ impl SqliteAccountProvisioner {
 
     async fn acquire_provisioning_lease(
         &self,
-        account_id: AccountId,
+        system_id: SystemId,
     ) -> Result<(), SqliteProvisioningError> {
         let mut connection = open_sqlite(&self.management_path, false).await?;
         let now = epoch_millis()?;
         let owner = Uuid::now_v7().to_string();
         let result = sqlx::query(
-            "UPDATE account_database_registry SET migration_owner = ?, \
-             migration_lease_expires_at = ?, updated_at = ? WHERE account_id = ? \
+            "UPDATE system_database_registry SET migration_owner = ?, \
+             migration_lease_expires_at = ?, updated_at = ? WHERE system_id = ? \
              AND (migration_owner IS NULL OR migration_lease_expires_at <= ?)",
         )
         .bind(owner)
         .bind(now.saturating_add(PROVISIONING_LEASE_MILLIS))
         .bind(now)
-        .bind(account_bytes(account_id))
+        .bind(id_bytes(system_id.as_uuid()))
         .bind(now)
         .execute(&mut connection)
         .await?;
@@ -442,152 +465,111 @@ impl SqliteAccountProvisioner {
             Ok(())
         } else {
             Err(SqliteProvisioningError::ProvisioningLeaseHeld(
-                account_id.to_string(),
+                system_id.to_string(),
             ))
         }
     }
 
-    async fn activate(&self, account_id: AccountId) -> Result<(), SqliteProvisioningError> {
+    async fn activate(&self, system_id: SystemId) -> Result<(), SqliteProvisioningError> {
         let mut connection = open_sqlite(&self.management_path, false).await?;
-        let mut transaction = connection.begin().await?;
         let now = epoch_millis()?;
         sqlx::query(
-            "UPDATE account_database_registry SET lifecycle_state = 'active', \
+            "UPDATE system_database_registry SET lifecycle_state = 'active', \
              migration_state = 'ready', schema_version = ?, migration_owner = NULL, \
              migration_lease_expires_at = NULL, last_error_code = NULL, \
              last_error_safe_detail = NULL, activated_at = COALESCE(activated_at, ?), \
-             updated_at = ? WHERE account_id = ?",
+             updated_at = ? WHERE system_id = ?",
         )
-        .bind(sqlite_account_schema_version())
+        .bind(sqlite_system_schema_version())
         .bind(now)
         .bind(now)
-        .bind(account_bytes(account_id))
-        .execute(&mut *transaction)
+        .bind(id_bytes(system_id.as_uuid()))
+        .execute(&mut connection)
         .await?;
-        sqlx::query("UPDATE accounts SET status = 'active', updated_at = ? WHERE id = ?")
-            .bind(now)
-            .bind(account_bytes(account_id))
-            .execute(&mut *transaction)
-            .await?;
-        transaction.commit().await?;
         connection.close().await?;
         Ok(())
     }
 
-    async fn set_deleting(&self, account_id: AccountId) -> Result<(), SqliteProvisioningError> {
-        self.update_lifecycle(account_id, "deleting", "pending", "deleting")
-            .await
-    }
-
-    async fn set_quarantined(&self, account_id: AccountId) -> Result<(), SqliteProvisioningError> {
-        self.update_lifecycle(account_id, "quarantined", "ready", "quarantined")
-            .await
-    }
-
     async fn update_lifecycle(
         &self,
-        account_id: AccountId,
-        lifecycle: &str,
-        migration_state: &str,
-        account_status: &str,
+        system_id: SystemId,
+        lifecycle: &'static str,
+        migration_state: &'static str,
     ) -> Result<(), SqliteProvisioningError> {
         let mut connection = open_sqlite(&self.management_path, false).await?;
-        let mut transaction = connection.begin().await?;
-        let now = epoch_millis()?;
         sqlx::query(
-            "UPDATE account_database_registry SET lifecycle_state = ?, migration_state = ?, \
-             updated_at = ? WHERE account_id = ?",
+            "UPDATE system_database_registry SET lifecycle_state = ?, migration_state = ?, \
+             updated_at = ? WHERE system_id = ?",
         )
         .bind(lifecycle)
         .bind(migration_state)
-        .bind(now)
-        .bind(account_bytes(account_id))
-        .execute(&mut *transaction)
+        .bind(epoch_millis()?)
+        .bind(id_bytes(system_id.as_uuid()))
+        .execute(&mut connection)
         .await?;
-        sqlx::query("UPDATE accounts SET status = ?, updated_at = ? WHERE id = ?")
-            .bind(account_status)
-            .bind(now)
-            .bind(account_bytes(account_id))
-            .execute(&mut *transaction)
-            .await?;
-        transaction.commit().await?;
         connection.close().await?;
         Ok(())
     }
 
     async fn mark_unavailable(
         &self,
-        account_id: AccountId,
-        code: &str,
-        safe_detail: &str,
+        system_id: SystemId,
+        code: &'static str,
+        safe_detail: impl Into<String> + Send,
     ) -> Result<(), SqliteProvisioningError> {
         if !self.management_path.is_file() {
             return Ok(());
         }
         let mut connection = open_sqlite(&self.management_path, false).await?;
-        let mut transaction = connection.begin().await?;
-        let now = epoch_millis()?;
         sqlx::query(
-            "UPDATE account_database_registry SET lifecycle_state = 'unavailable', \
+            "UPDATE system_database_registry SET lifecycle_state = 'unavailable', \
              migration_state = 'failed', last_error_code = ?, last_error_safe_detail = ?, \
              migration_owner = NULL, migration_lease_expires_at = NULL, updated_at = ? \
-             WHERE account_id = ?",
+             WHERE system_id = ?",
         )
         .bind(code)
-        .bind(safe_detail)
-        .bind(now)
-        .bind(account_bytes(account_id))
-        .execute(&mut *transaction)
+        .bind(safe_detail.into())
+        .bind(epoch_millis()?)
+        .bind(id_bytes(system_id.as_uuid()))
+        .execute(&mut connection)
         .await?;
-        sqlx::query(
-            "UPDATE accounts SET status = 'suspended', updated_at = ? \
-             WHERE id = ? AND status NOT IN ('deleted', 'quarantined')",
-        )
-        .bind(now)
-        .bind(account_bytes(account_id))
-        .execute(&mut *transaction)
-        .await?;
-        transaction.commit().await?;
         connection.close().await?;
         Ok(())
     }
 
-    fn temporary_path(&self, account_id: AccountId) -> PathBuf {
-        self.provisioning_dir()
-            .join(format!("{account_id}.sqlite3"))
-    }
-
     fn provisioning_dir(&self) -> PathBuf {
-        self.accounts_dir.join(".provisioning")
+        self.systems_dir.join(".provisioning")
     }
 
     fn quarantine_dir(&self) -> PathBuf {
-        self.accounts_dir.join(".quarantine")
+        self.systems_dir.join(".quarantine")
     }
 }
 
-async fn bind_account_database(
+async fn bind_system_database(
     path: &Path,
+    system_id: SystemId,
     account_id: AccountId,
 ) -> Result<(), SqliteProvisioningError> {
     let mut connection = open_sqlite(path, false).await?;
-    let existing: Option<Vec<u8>> =
-        sqlx::query_scalar("SELECT account_id FROM pvlog_account_identity WHERE singleton = 1")
+    let existing =
+        sqlx::query("SELECT system_id, account_id FROM pvlog_system_identity WHERE singleton = 1")
             .fetch_optional(&mut connection)
             .await?;
     match existing {
-        Some(existing) if existing == account_bytes(account_id) => {}
+        Some(row) if binds(&row, system_id, account_id) => {}
         Some(_) => {
-            return Err(SqliteProvisioningError::AccountBindingMismatch(
-                account_id.to_string(),
+            return Err(SqliteProvisioningError::SystemBindingMismatch(
+                system_id.to_string(),
             ));
         }
         None => {
             sqlx::query(
-                "INSERT INTO pvlog_account_identity (singleton, account_id, bound_at) \
-                 VALUES (1, ?, ?)",
+                "INSERT INTO pvlog_system_identity (singleton, system_id, account_id, bound_at) \
+                 VALUES (1, ?, ?, ?)",
             )
-            .bind(account_bytes(account_id))
+            .bind(id_bytes(system_id.as_uuid()))
+            .bind(id_bytes(account_id.as_uuid()))
             .bind(epoch_millis()?)
             .execute(&mut connection)
             .await?;
@@ -597,8 +579,9 @@ async fn bind_account_database(
     Ok(())
 }
 
-async fn verify_account_database(
+async fn verify_system_database(
     path: &Path,
+    system_id: SystemId,
     account_id: AccountId,
 ) -> Result<(), SqliteProvisioningError> {
     let mut connection = open_sqlite(path, false).await?;
@@ -612,29 +595,48 @@ async fn verify_account_database(
         sqlx::query_scalar("SELECT schema_kind FROM pvlog_schema_identity WHERE singleton = 1")
             .fetch_one(&mut connection)
             .await?;
+    // The data schema began as the account schema and kept its marker.
     if schema_kind != "account" {
         return Err(SqliteProvisioningError::WrongSchemaKind(schema_kind));
     }
-    let bound_account: Vec<u8> =
-        sqlx::query_scalar("SELECT account_id FROM pvlog_account_identity WHERE singleton = 1")
-            .fetch_one(&mut connection)
+    let bound =
+        sqlx::query("SELECT system_id, account_id FROM pvlog_system_identity WHERE singleton = 1")
+            .fetch_optional(&mut connection)
             .await?;
-    if bound_account != account_bytes(account_id) {
-        return Err(SqliteProvisioningError::AccountBindingMismatch(
-            account_id.to_string(),
-        ));
-    }
     connection.close().await?;
-    Ok(())
+    match bound {
+        Some(row) if binds(&row, system_id, account_id) => Ok(()),
+        _ => Err(SqliteProvisioningError::SystemBindingMismatch(
+            system_id.to_string(),
+        )),
+    }
 }
 
-fn active_result(account_id: AccountId, locator: String) -> AccountProvisioningResult {
-    AccountProvisioningResult {
+/// The outcome of a transition: active without a quarantine locator,
+/// quarantined with one.
+fn result(
+    system_id: SystemId,
+    account_id: AccountId,
+    opaque_locator: String,
+    quarantine_locator: Option<String>,
+) -> SystemProvisioningResult {
+    SystemProvisioningResult {
+        system_id: system_id.to_string(),
         account_id: account_id.to_string(),
-        opaque_locator: locator,
-        lifecycle: AccountDatabaseLifecycle::Active,
-        quarantine_locator: None,
+        opaque_locator,
+        lifecycle: if quarantine_locator.is_some() {
+            SystemDatabaseLifecycle::Quarantined
+        } else {
+            SystemDatabaseLifecycle::Active
+        },
+        quarantine_locator,
     }
+}
+
+/// Whether a stored identity row binds the file to this system and account.
+fn binds(row: &sqlx::sqlite::SqliteRow, system_id: SystemId, account_id: AccountId) -> bool {
+    row.get::<Vec<u8>, _>("system_id") == id_bytes(system_id.as_uuid())
+        && row.get::<Vec<u8>, _>("account_id") == id_bytes(account_id.as_uuid())
 }
 
 fn validate_locator(locator: &str) -> Result<String, SqliteProvisioningError> {
@@ -647,13 +649,23 @@ fn validate_locator(locator: &str) -> Result<String, SqliteProvisioningError> {
     }
 }
 
-fn account_bytes(account_id: AccountId) -> Vec<u8> {
-    account_id.as_uuid().as_bytes().to_vec()
+fn id_bytes(id: Uuid) -> Vec<u8> {
+    id.as_bytes().to_vec()
 }
 
-fn parse_account_id(bytes: &[u8]) -> Result<AccountId, SqliteProvisioningError> {
-    let uuid = Uuid::from_slice(bytes).map_err(|_| SqliteProvisioningError::InvalidAccountId)?;
-    AccountId::from_uuid(uuid).map_err(|_| SqliteProvisioningError::InvalidAccountId)
+fn registry_row(row: &sqlx::sqlite::SqliteRow) -> Result<RegistryEntry, SqliteProvisioningError> {
+    let system = Uuid::from_slice(&row.get::<Vec<u8>, _>("system_id"))
+        .map_err(|_| SqliteProvisioningError::InvalidIdentifier)?;
+    let account = Uuid::from_slice(&row.get::<Vec<u8>, _>("account_id"))
+        .map_err(|_| SqliteProvisioningError::InvalidIdentifier)?;
+    Ok(RegistryEntry {
+        system_id: SystemId::from_uuid(system)
+            .map_err(|_| SqliteProvisioningError::InvalidIdentifier)?,
+        account_id: AccountId::from_uuid(account)
+            .map_err(|_| SqliteProvisioningError::InvalidIdentifier)?,
+        opaque_locator: row.get("opaque_locator"),
+        lifecycle: row.get("lifecycle_state"),
+    })
 }
 
 fn epoch_millis() -> Result<i64, SqliteProvisioningError> {
@@ -665,72 +677,76 @@ fn epoch_millis() -> Result<i64, SqliteProvisioningError> {
 }
 
 struct RegistryEntry {
+    system_id: SystemId,
     account_id: AccountId,
     opaque_locator: String,
     lifecycle: String,
 }
 
-/// Failure while provisioning, deprovisioning, or reconciling an account database.
+/// Failure while provisioning, deprovisioning, or reconciling a system database.
 #[derive(Debug, Error)]
 pub enum SqliteProvisioningError {
     /// Filesystem lifecycle operation failed.
-    #[error("account database filesystem operation failed: {0}")]
+    #[error("system database filesystem operation failed: {0}")]
     Io(#[from] std::io::Error),
-    /// Management or account database access failed.
-    #[error("account database operation failed: {0}")]
+    /// Management or system database access failed.
+    #[error("system database operation failed: {0}")]
     Sqlx(#[from] sqlx::Error),
-    /// Account schema migration failed.
+    /// System schema migration failed.
     #[error(transparent)]
     Migration(#[from] MigrationError),
     /// The management catalog does not contain the account.
     #[error("account {0} does not exist in the management catalog")]
     AccountNotFound(String),
-    /// The management catalog has no routing entry for the account.
-    #[error("account {0} has no database registry entry")]
+    /// The system is registered for another account.
+    #[error("system {0} belongs to another account")]
+    AccountMismatch(String),
+    /// The management catalog has no routing entry for the system.
+    #[error("system {0} has no database registry entry")]
     RegistryMissing(String),
     /// Existing routing metadata does not use the deterministic locator.
-    #[error("account database locator mismatch: expected {expected}, found {actual}")]
+    #[error("system database locator mismatch: expected {expected}, found {actual}")]
     LocatorMismatch {
-        /// Deterministic locator derived from account `UUIDv7`.
+        /// Deterministic locator derived from the system `UUIDv7`.
         expected: String,
         /// Stored locator that cannot be trusted for activation.
         actual: String,
     },
     /// A stored locator would escape or traverse the managed root.
-    #[error("unsafe account database locator: {0}")]
+    #[error("unsafe system database locator: {0}")]
     UnsafeLocator(String),
     /// A lifecycle requires explicit operator recovery instead of automatic recreation.
-    #[error("account {account_id} cannot be provisioned from lifecycle {lifecycle}")]
+    #[error("system {system_id} cannot be provisioned from lifecycle {lifecycle}")]
     UnsafeLifecycle {
-        /// Account identifier.
-        account_id: String,
+        /// System identifier.
+        system_id: String,
         /// Durable lifecycle value.
         lifecycle: String,
     },
-    /// Another process owns the non-expired account provisioning lease.
-    #[error("account {0} is currently being provisioned by another process")]
+    /// Another process owns the non-expired provisioning lease.
+    #[error("system {0} is currently being provisioned by another process")]
     ProvisioningLeaseHeld(String),
-    /// An active account has no physical database file.
-    #[error("active account database file is missing for {0}")]
+    /// An active system has no physical database file.
+    #[error("active system database file is missing for {0}")]
     ActiveFileMissing(String),
     /// Another file appeared at the final activation path.
-    #[error("account database activation path already exists: {0}")]
+    #[error("system database activation path already exists: {0}")]
     ActivationCollision(String),
     /// A quarantine file already occupies the deterministic retention path.
-    #[error("account database quarantine path already exists: {0}")]
+    #[error("system database quarantine path already exists: {0}")]
     QuarantineCollision(String),
     /// Integrity verification did not return `ok`.
-    #[error("account database integrity check failed: {0}")]
+    #[error("system database integrity check failed: {0}")]
     IntegrityCheckFailed(String),
-    /// The physical database belongs to another account.
-    #[error("account database identity does not match {0}")]
-    AccountBindingMismatch(String),
+    /// The physical database belongs to another system or account.
+    #[error("system database identity does not match {0}")]
+    SystemBindingMismatch(String),
     /// The database has the wrong schema family marker.
-    #[error("expected account schema but found {0}")]
+    #[error("expected the system schema but found {0}")]
     WrongSchemaKind(String),
-    /// Registry account bytes are not a valid `UUIDv7`.
-    #[error("management registry contains an invalid account identifier")]
-    InvalidAccountId,
+    /// Registry identifiers are not valid `UUIDv7` values.
+    #[error("management registry contains an invalid identifier")]
+    InvalidIdentifier,
     /// The system clock cannot represent lifecycle timestamps.
     #[error("system clock is before the Unix epoch")]
     ClockBeforeUnixEpoch,
@@ -746,17 +762,18 @@ impl SqliteProvisioningError {
             Self::Sqlx(_) => "database_error",
             Self::Migration(_) => "migration_error",
             Self::AccountNotFound(_) => "account_not_found",
+            Self::AccountMismatch(_) => "account_mismatch",
             Self::RegistryMissing(_) => "registry_missing",
             Self::LocatorMismatch { .. } | Self::UnsafeLocator(_) => "unsafe_locator",
             Self::UnsafeLifecycle { .. } => "unsafe_lifecycle",
             Self::ProvisioningLeaseHeld(_) => "provisioning_lease_held",
-            Self::ActiveFileMissing(_) => "account_file_missing",
+            Self::ActiveFileMissing(_) => "system_file_missing",
             Self::ActivationCollision(_) => "activation_collision",
             Self::QuarantineCollision(_) => "quarantine_collision",
             Self::IntegrityCheckFailed(_) => "integrity_check_failed",
-            Self::AccountBindingMismatch(_) => "account_binding_mismatch",
+            Self::SystemBindingMismatch(_) => "system_binding_mismatch",
             Self::WrongSchemaKind(_) => "wrong_schema_kind",
-            Self::InvalidAccountId => "invalid_account_id",
+            Self::InvalidIdentifier => "invalid_identifier",
             Self::ClockBeforeUnixEpoch | Self::ClockOutOfRange => "clock_error",
         }
     }

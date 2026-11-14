@@ -2,7 +2,6 @@
 
 use std::{
     error::Error,
-    fs::File,
     io::{Read as _, Write as _},
     net::{SocketAddr, TcpListener, TcpStream},
     path::Path,
@@ -17,13 +16,11 @@ const SESSION_SECRET: &str = "test-session-secret-with-at-least-32-bytes";
 const ENCRYPTION_KEY: &str = "test-encryption-key-with-at-least-32-bytes";
 
 #[test]
-fn sqlite_server_and_worker_boot_with_isolated_account_databases() -> Result<(), Box<dyn Error>> {
+fn sqlite_server_and_worker_boot_with_an_empty_systems_directory() -> Result<(), Box<dyn Error>> {
     let directory = TempDir::new()?;
     let management_path = directory.path().join("management.sqlite3");
-    let accounts_dir = directory.path().join("accounts");
-    std::fs::create_dir_all(&accounts_dir)?;
-    File::create(accounts_dir.join("account-alpha.sqlite3"))?;
-    File::create(accounts_dir.join("account-beta.sqlite3"))?;
+    let systems_dir = directory.path().join("systems");
+    std::fs::create_dir_all(&systems_dir)?;
 
     let settings = [
         ("PVLOG_DATABASE__BACKEND", "sqlite"),
@@ -32,8 +29,8 @@ fn sqlite_server_and_worker_boot_with_isolated_account_databases() -> Result<(),
             path_text(&management_path)?,
         ),
         (
-            "PVLOG_DATABASE__SQLITE__ACCOUNTS_DIR",
-            path_text(&accounts_dir)?,
+            "PVLOG_DATABASE__SQLITE__SYSTEMS_DIR",
+            path_text(&systems_dir)?,
         ),
     ];
 
@@ -41,9 +38,13 @@ fn sqlite_server_and_worker_boot_with_isolated_account_databases() -> Result<(),
     run_worker(&settings)?;
     run_server(&settings)?;
 
+    // A fresh instance has its management database and no system database yet.
     assert!(management_path.is_file());
-    assert!(std::fs::metadata(accounts_dir.join("account-alpha.sqlite3"))?.len() > 0);
-    assert!(std::fs::metadata(accounts_dir.join("account-beta.sqlite3"))?.len() > 0);
+    let system_files = std::fs::read_dir(&systems_dir)?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "sqlite3"))
+        .count();
+    assert_eq!(system_files, 0);
     Ok(())
 }
 
@@ -67,8 +68,8 @@ fn postgres_server_and_worker_boot_when_test_database_is_available() -> Result<(
 fn dotenv_and_toml_configuration_are_loaded_together() -> Result<(), Box<dyn Error>> {
     let directory = TempDir::new()?;
     let management_path = directory.path().join("from-dotenv.sqlite3");
-    let accounts_dir = directory.path().join("from-toml-accounts");
-    std::fs::create_dir_all(&accounts_dir)?;
+    let systems_dir = directory.path().join("from-toml-systems");
+    std::fs::create_dir_all(&systems_dir)?;
     std::fs::write(
         directory.path().join(".env"),
         format!(
@@ -83,8 +84,8 @@ fn dotenv_and_toml_configuration_are_loaded_together() -> Result<(), Box<dyn Err
         directory.path().join("pvlog.toml"),
         format!(
             "[database]\nbackend = \"sqlite\"\n\
-             [database.sqlite]\naccounts_dir = \"{}\"\n",
-            toml_path(&accounts_dir)
+             [database.sqlite]\nsystems_dir = \"{}\"\n",
+            toml_path(&systems_dir)
         ),
     )?;
 

@@ -1,4 +1,4 @@
-//! Concrete account-storage adapter for the audited system lifecycle service.
+//! Concrete storage adapter for the audited system lifecycle service.
 
 use std::sync::Arc;
 
@@ -10,20 +10,20 @@ use sqlx::Row as _;
 use uuid::Uuid;
 
 #[cfg(feature = "sqlite")]
-use crate::SqliteAccountPoolRouter;
+use crate::SqliteSystemPoolRouter;
 use crate::{AuditRecord, ManagementRepository, SystemRegistryRecord};
 
 #[cfg(feature = "sqlite")]
 #[derive(Clone)]
 pub struct SqliteSystemLifecycleRepository {
-    router: SqliteAccountPoolRouter,
+    router: SqliteSystemPoolRouter,
     management: Arc<dyn ManagementRepository>,
 }
 
 #[cfg(feature = "sqlite")]
 impl SqliteSystemLifecycleRepository {
     #[must_use]
-    pub fn new(router: SqliteAccountPoolRouter, management: Arc<dyn ManagementRepository>) -> Self {
+    pub fn new(router: SqliteSystemPoolRouter, management: Arc<dyn ManagementRepository>) -> Self {
         Self { router, management }
     }
 
@@ -46,8 +46,8 @@ impl SystemLifecycleRepository for SqliteSystemLifecycleRepository {
             Err(PortError::NotFound) => return Ok(None),
             Err(error) => return Err(error),
         };
-        let account = self.router.route(account_id).await.map_err(route_error)?;
-        let mut connection = account.acquire().await.map_err(route_error)?;
+        let system = self.router.route(id).await.map_err(route_error)?;
+        let mut connection = system.acquire().await.map_err(route_error)?;
         let row = sqlx::query(
             "SELECT id,name,description,commissioning_date,timezone,location_label,country_code,\
              latitude_e6,longitude_e6,status_interval_seconds,declared_capacity_watts,visibility,\
@@ -63,19 +63,25 @@ impl SystemLifecycleRepository for SqliteSystemLifecycleRepository {
         row.map(|row| sqlite_record(account_id, &row)).transpose()
     }
 
+    /// Provisions the system's own database first, then stores the system in
+    /// it and finally routes to it. A process stopping in between leaves a
+    /// provisioned database without a registered system, which creating the
+    /// system again completes.
     async fn create(&self, record: SystemLifecycleRecord) -> Result<(), PortError> {
-        let account = self
-            .router
-            .route(record.account_id)
+        let provisioner = self.router.provisioner();
+        provisioner
+            .provision(record.id, record.account_id)
             .await
-            .map_err(route_error)?;
-        let mut writer = account.acquire_writer().await.map_err(route_error)?;
+            .map_err(|_| PortError::Unavailable)?;
+        let system = self.router.route(record.id).await.map_err(route_error)?;
+        let mut writer = system.acquire_writer().await.map_err(route_error)?;
         sqlx::query(
             "INSERT INTO systems \
              (id,name,description,commissioning_date,timezone,location_label,country_code, \
               latitude_e6,longitude_e6,status_interval_seconds,declared_capacity_watts, \
               visibility,lifecycle,power_calculation_mode,net_calculation_mode,created_at, \
-              updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'reported','separate_flows',?,?)",
+              updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'reported','separate_flows',?,?) \
+             ON CONFLICT(id) DO NOTHING",
         )
         .bind(blob(record.id.as_uuid()))
         .bind(&record.name)
@@ -115,8 +121,8 @@ impl SystemLifecycleRepository for SqliteSystemLifecycleRepository {
         if account_id != record.account_id {
             return Err(PortError::Conflict);
         }
-        let account = self.router.route(account_id).await.map_err(route_error)?;
-        let mut writer = account.acquire_writer().await.map_err(route_error)?;
+        let system = self.router.route(record.id).await.map_err(route_error)?;
+        let mut writer = system.acquire_writer().await.map_err(route_error)?;
         let changed = sqlx::query(
             "UPDATE systems SET name=?,description=?,commissioning_date=?,timezone=?,\
              location_label=?,country_code=?,latitude_e6=?,longitude_e6=?,status_interval_seconds=?,\
@@ -157,18 +163,33 @@ impl SystemLifecycleRepository for SqliteSystemLifecycleRepository {
         Ok(changed)
     }
 
+    /// Moves the system's database to quarantine, unchanged, and removes the
+    /// system from routing. The version is checked under the writer lane, so
+    /// no write slips in between.
     async fn delete(&self, id: SystemId, expected_version: u64) -> Result<bool, PortError> {
-        let account_id = self.account_for(id).await?;
-        let account = self.router.route(account_id).await.map_err(route_error)?;
-        let mut writer = account.acquire_writer().await.map_err(route_error)?;
-        Ok(sqlx::query("DELETE FROM systems WHERE id=? AND version=?")
+        self.account_for(id).await?;
+        let system = self.router.route(id).await.map_err(route_error)?;
+        let mut writer = system.acquire_writer().await.map_err(route_error)?;
+        let version: Option<i64> = sqlx::query_scalar("SELECT version FROM systems WHERE id=?")
             .bind(blob(id.as_uuid()))
-            .bind(i64::try_from(expected_version).map_err(|_| PortError::Conflict)?)
-            .execute(writer.connection())
+            .fetch_optional(writer.connection())
             .await
-            .map_err(|_| PortError::Unavailable)?
-            .rows_affected()
-            == 1)
+            .map_err(|_| PortError::Unavailable)?;
+        if version != Some(i64::try_from(expected_version).map_err(|_| PortError::Conflict)?) {
+            return Ok(false);
+        }
+        let provisioner = self.router.provisioner();
+        provisioner
+            .deprovision(id)
+            .await
+            .map_err(|_| PortError::Unavailable)?;
+        drop(writer);
+        self.router.forget(id).await;
+        self.management
+            .delete_system_registry(id)
+            .await
+            .map_err(|_| PortError::Unavailable)?;
+        Ok(true)
     }
 
     async fn audit(
@@ -179,7 +200,32 @@ impl SystemLifecycleRepository for SqliteSystemLifecycleRepository {
         outcome: &'static str,
         now: i64,
     ) -> Result<(), PortError> {
-        append_management_audit(&*self.management, actor, id, action, outcome, now).await
+        // A deleted system has left the registry, but its quarantined database
+        // still names the account the deletion is audited for.
+        let account_id = match self
+            .management
+            .system_registry(id)
+            .await
+            .map_err(|_| PortError::Unavailable)?
+        {
+            Some(record) => record.account_id,
+            None => self
+                .router
+                .provisioner()
+                .account_of(id)
+                .await
+                .map_err(|_| PortError::NotFound)?,
+        };
+        append_management_audit(
+            &*self.management,
+            account_id,
+            actor,
+            id,
+            action,
+            outcome,
+            now,
+        )
+        .await
     }
 }
 
@@ -313,24 +359,29 @@ impl SystemLifecycleRepository for PostgresSystemLifecycleRepository {
         outcome: &'static str,
         now: i64,
     ) -> Result<(), PortError> {
-        append_management_audit(&*self.management, actor, id, action, outcome, now).await
+        let account_id = self.account_for(id).await?;
+        append_management_audit(
+            &*self.management,
+            account_id,
+            actor,
+            id,
+            action,
+            outcome,
+            now,
+        )
+        .await
     }
 }
 
 async fn append_management_audit(
     management: &dyn ManagementRepository,
+    account_id: AccountId,
     actor: UserId,
     system_id: SystemId,
     action: &'static str,
     outcome: &'static str,
     now: i64,
 ) -> Result<(), PortError> {
-    let account_id = management
-        .system_registry(system_id)
-        .await
-        .map_err(|_| PortError::Unavailable)?
-        .map(|record| record.account_id)
-        .ok_or(PortError::NotFound)?;
     let id = AuditEventId::new();
     let mut event_hash = [0; 32];
     event_hash[..16].copy_from_slice(id.as_uuid().as_bytes());

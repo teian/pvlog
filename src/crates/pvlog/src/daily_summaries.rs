@@ -99,20 +99,21 @@ pub struct DailyRepositories {
 pub async fn daily_repositories(
     target: &DatabaseTarget,
     account_id: AccountId,
+    system_id: SystemId,
 ) -> Result<DailyRepositories, DailySummaryApiError> {
     match target {
         DatabaseTarget::Sqlite {
             management_path,
-            accounts_dir,
+            systems_dir,
         } => {
             #[cfg(feature = "sqlite")]
             {
-                let account = pvlog_storage::SqliteAccountPoolRouter::shared(
+                let account = pvlog_storage::SqliteSystemPoolRouter::shared(
                     management_path.clone(),
-                    accounts_dir.clone(),
+                    systems_dir.clone(),
                 )
                 .map_err(|_| DailySummaryApiError::Unavailable)?
-                .route(account_id)
+                .route(system_id)
                 .await
                 .map_err(|_| DailySummaryApiError::Unavailable)?;
                 Ok(DailyRepositories {
@@ -129,7 +130,7 @@ pub async fn daily_repositories(
             }
             #[cfg(not(feature = "sqlite"))]
             {
-                let _ = (management_path, accounts_dir, account_id);
+                let _ = (management_path, systems_dir, account_id);
                 Err(DailySummaryApiError::Unavailable)
             }
         }
@@ -285,7 +286,7 @@ impl DailySummaryApiUseCases for StorageDailySummaryApi {
             .validate()
             .map_err(DailySummaryApiError::InvalidField)?;
         let unavailable = |_| DailySummaryApiError::Unavailable;
-        let repositories = daily_repositories(&self.target, account_id).await?;
+        let repositories = daily_repositories(&self.target, account_id, system_id).await?;
         // The summary belongs to the data source of the credential when it has
         // one, so that regenerating a key does not start a second series.
         let data_source = match source.credential_id {
@@ -344,7 +345,7 @@ impl DailySummaryApiUseCases for StorageDailySummaryApi {
         from: String,
         to: String,
     ) -> Result<Vec<DailyValueResponse>, DailySummaryApiError> {
-        let repositories = daily_repositories(&self.target, account_id).await?;
+        let repositories = daily_repositories(&self.target, account_id, system_id).await?;
         Ok(
             daily_values(repositories.summaries.as_ref(), system_id, &from, &to)
                 .await?

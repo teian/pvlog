@@ -154,9 +154,9 @@ impl AccountSeriesRepository {
         match &self.target {
             DatabaseTarget::Sqlite {
                 management_path,
-                accounts_dir,
+                systems_dir,
             } => {
-                self.sqlite_raw(management_path, accounts_dir, system_id)
+                self.sqlite_raw(management_path, systems_dir, system_id)
                     .await
             }
             DatabaseTarget::Postgres { url } => self.postgres_raw(url, system_id).await,
@@ -172,9 +172,9 @@ impl AccountSeriesRepository {
         match &self.target {
             DatabaseTarget::Sqlite {
                 management_path,
-                accounts_dir,
+                systems_dir,
             } => {
-                self.sqlite_rollups(management_path, accounts_dir, system_id, resolution)
+                self.sqlite_rollups(management_path, systems_dir, system_id, resolution)
                     .await
             }
             DatabaseTarget::Postgres { url } => {
@@ -276,10 +276,12 @@ impl AccountSeriesRepository {
     async fn sqlite_raw(
         &self,
         management_path: &std::path::Path,
-        accounts_dir: &std::path::Path,
+        systems_dir: &std::path::Path,
         system_id: SystemId,
     ) -> Result<Vec<SampleRow>, SeriesQueryRepositoryError> {
-        let account = self.sqlite_account(management_path, accounts_dir).await?;
+        let account = self
+            .sqlite_system(management_path, systems_dir, system_id)
+            .await?;
         let mut connection = account
             .acquire()
             .await
@@ -332,7 +334,7 @@ impl AccountSeriesRepository {
     async fn sqlite_raw(
         &self,
         _management_path: &std::path::Path,
-        _accounts_dir: &std::path::Path,
+        _systems_dir: &std::path::Path,
         _system_id: SystemId,
     ) -> Result<Vec<SampleRow>, SeriesQueryRepositoryError> {
         Err(SeriesQueryRepositoryError::Unavailable)
@@ -397,11 +399,13 @@ impl AccountSeriesRepository {
     async fn sqlite_rollups(
         &self,
         management_path: &std::path::Path,
-        accounts_dir: &std::path::Path,
+        systems_dir: &std::path::Path,
         system_id: SystemId,
         resolution: QueryResolution,
     ) -> Result<Vec<SampleRow>, SeriesQueryRepositoryError> {
-        let account = self.sqlite_account(management_path, accounts_dir).await?;
+        let account = self
+            .sqlite_system(management_path, systems_dir, system_id)
+            .await?;
         let mut connection = account
             .acquire()
             .await
@@ -481,7 +485,7 @@ impl AccountSeriesRepository {
     async fn sqlite_rollups(
         &self,
         _management_path: &std::path::Path,
-        _accounts_dir: &std::path::Path,
+        _systems_dir: &std::path::Path,
         _system_id: SystemId,
         _resolution: QueryResolution,
     ) -> Result<Vec<SampleRow>, SeriesQueryRepositoryError> {
@@ -559,19 +563,20 @@ impl AccountSeriesRepository {
         Err(SeriesQueryRepositoryError::Unavailable)
     }
 
-    /// Routes to the `SQLite` database of the owning account, mapping any routing failure to unavailable.
+    /// Routes to the `SQLite` database of the system, mapping any routing failure to unavailable.
     #[cfg(feature = "sqlite")]
-    async fn sqlite_account(
+    async fn sqlite_system(
         &self,
         management_path: &std::path::Path,
-        accounts_dir: &std::path::Path,
-    ) -> Result<pvlog_storage::RoutedSqliteAccount, SeriesQueryRepositoryError> {
-        pvlog_storage::SqliteAccountPoolRouter::shared(
+        systems_dir: &std::path::Path,
+        system_id: SystemId,
+    ) -> Result<pvlog_storage::RoutedSqliteSystem, SeriesQueryRepositoryError> {
+        pvlog_storage::SqliteSystemPoolRouter::shared(
             management_path.to_path_buf(),
-            accounts_dir.to_path_buf(),
+            systems_dir.to_path_buf(),
         )
         .map_err(|_| SeriesQueryRepositoryError::Unavailable)?
-        .route(self.account_id)
+        .route(system_id)
         .await
         .map_err(|_| SeriesQueryRepositoryError::Unavailable)
     }

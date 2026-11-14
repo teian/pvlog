@@ -11,7 +11,7 @@ use thiserror::Error;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-use crate::{RoutedSqliteAccount, SqliteRoutingError};
+use crate::{RoutedSqliteSystem, SqliteRoutingError};
 
 /// Privacy-filtered system fields permitted in the management database.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -328,7 +328,7 @@ impl SqliteProjectionCoordinator {
     /// database failure. Already-applied events are accepted idempotently.
     pub async fn reconcile_account(
         &self,
-        account: &RoutedSqliteAccount,
+        account: &RoutedSqliteSystem,
         max_events: u32,
     ) -> Result<ProjectionReconciliationReport, ProjectionError> {
         if max_events == 0 {
@@ -469,7 +469,7 @@ impl SqliteProjectionCoordinator {
 
     async fn mark_delivered(
         &self,
-        account: &RoutedSqliteAccount,
+        account: &RoutedSqliteSystem,
         sequence: i64,
     ) -> Result<(), ProjectionError> {
         let mut writer = account.acquire_writer().await?;
@@ -488,7 +488,7 @@ impl SqliteProjectionCoordinator {
 
     async fn mark_delivered_through(
         &self,
-        account: &RoutedSqliteAccount,
+        account: &RoutedSqliteSystem,
         applied_sequence: i64,
     ) -> Result<u64, ProjectionError> {
         if applied_sequence == 0 {

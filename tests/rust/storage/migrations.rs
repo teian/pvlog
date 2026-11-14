@@ -24,7 +24,8 @@ async fn sqlite_management_and_accounts_plan_apply_and_verify_independently()
     assert_eq!(initial.len(), 3);
     assert_eq!(initial[0].kind, MigrationKind::SqliteManagement);
     assert!(initial.iter().all(|status| !status.compatible));
-    assert_eq!(migration_plan(&target).await?.len(), 67);
+    // Eleven management migrations and 29 for each of the two system files.
+    assert_eq!(migration_plan(&target).await?.len(), 69);
     assert!(ensure_schema_compatible(&target).await.is_err());
 
     let applied = apply_migrations(&target).await?;
@@ -555,27 +556,27 @@ async fn sqlite_account_failure_does_not_prevent_later_healthy_account_migration
     let target = sqlite_target(directory.path(), &["account-a.sqlite3"])?;
     apply_migrations(&target).await?;
 
-    let accounts_dir = directory.path().join("accounts");
-    let broken_path = accounts_dir.join("account-a.sqlite3");
+    let systems_dir = directory.path().join("accounts");
+    let broken_path = systems_dir.join("account-a.sqlite3");
     let mut connection = sqlite_connection(&broken_path).await?;
     sqlx::query("UPDATE _sqlx_migrations SET checksum = X'00' WHERE version = 1")
         .execute(&mut connection)
         .await?;
     connection.close().await?;
-    File::create(accounts_dir.join("account-b.sqlite3"))?;
+    File::create(systems_dir.join("account-b.sqlite3"))?;
 
     assert!(matches!(
         apply_migrations(&target).await,
-        Err(MigrationError::AccountFailures(_))
+        Err(MigrationError::SystemFailures(_))
     ));
     let statuses = migration_status(&target).await?;
     let healthy = statuses
         .iter()
-        .find(|status| status.database == "sqlite-account:account-b.sqlite3")
+        .find(|status| status.database == "sqlite-system:account-b.sqlite3")
         .ok_or("healthy account migration status is missing")?;
     let broken = statuses
         .iter()
-        .find(|status| status.database == "sqlite-account:account-a.sqlite3")
+        .find(|status| status.database == "sqlite-system:account-a.sqlite3")
         .ok_or("broken account migration status is missing")?;
     assert!(healthy.compatible);
     assert!(!broken.compatible);
@@ -625,14 +626,14 @@ async fn insert_user(
 }
 
 fn sqlite_target(root: &Path, accounts: &[&str]) -> Result<DatabaseTarget, Box<dyn Error>> {
-    let accounts_dir = root.join("accounts");
-    std::fs::create_dir_all(&accounts_dir)?;
+    let systems_dir = root.join("accounts");
+    std::fs::create_dir_all(&systems_dir)?;
     for account in accounts {
-        File::create(accounts_dir.join(account))?;
+        File::create(systems_dir.join(account))?;
     }
     Ok(DatabaseTarget::Sqlite {
         management_path: root.join("management.sqlite3"),
-        accounts_dir,
+        systems_dir,
     })
 }
 

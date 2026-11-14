@@ -6,7 +6,7 @@ use pvlog::inverters::ManagementInverterApi;
 use pvlog_api::{InverterApiError, InverterApiUseCases as _, InverterInput};
 use pvlog_application::EquipmentCatalog;
 use pvlog_domain::{AccountId, StringId, SystemId, UserId};
-use pvlog_storage::{DatabaseTarget, SqliteAccountProvisioner, apply_migrations};
+use pvlog_storage::{DatabaseTarget, SqliteSystemProvisioner, apply_migrations};
 use sqlx::{ConnectOptions as _, Connection as _, sqlite::SqliteConnectOptions};
 use tempfile::TempDir;
 
@@ -29,10 +29,10 @@ async fn known_strings_keep_their_identifier_and_invented_ones_are_refused()
 -> Result<(), Box<dyn Error>> {
     let directory = TempDir::new()?;
     let management_path = directory.path().join("management.sqlite3");
-    let accounts_dir = directory.path().join("accounts");
+    let systems_dir = directory.path().join("systems");
     let target = DatabaseTarget::Sqlite {
         management_path: management_path.clone(),
-        accounts_dir: accounts_dir.clone(),
+        systems_dir: systems_dir.clone(),
     };
     apply_migrations(&target).await?;
     let account_id = AccountId::new();
@@ -43,18 +43,18 @@ async fn known_strings_keep_their_identifier_and_invented_ones_are_refused()
         .await?;
     sqlx::query(
         "INSERT INTO accounts (id, slug, display_name, status, created_at, updated_at) \
-         VALUES (?, 'identity', 'Identity', 'provisioning', 1, 1)",
+         VALUES (?, 'identity', 'Identity', 'active', 1, 1)",
     )
     .bind(account_id.as_uuid().as_bytes().as_slice())
     .execute(&mut management)
     .await?;
     management.close().await?;
-    let database = SqliteAccountProvisioner::new(management_path, accounts_dir.clone())
-        .provision(account_id)
-        .await?;
     let system_id = SystemId::new();
+    let database = SqliteSystemProvisioner::new(management_path, systems_dir.clone())
+        .provision(system_id, account_id)
+        .await?;
     let mut account = SqliteConnectOptions::new()
-        .filename(accounts_dir.join(database.opaque_locator))
+        .filename(systems_dir.join(database.opaque_locator))
         .create_if_missing(false)
         .connect()
         .await?;

@@ -11,8 +11,8 @@ use pvlog_application::{Clock, SetupFacts, setup_status};
 use pvlog_domain::{AccountId, SystemId};
 use pvlog_storage::{
     DataSourceRepository, DatabaseTarget, PostgresDataSourceRepository, PostgresSetupRepository,
-    SetupFactsRecord, SetupRepository, SqliteAccountPoolRouter, SqliteDataSourceRepository,
-    SqliteSetupRepository,
+    SetupFactsRecord, SetupRepository, SqliteDataSourceRepository, SqliteSetupRepository,
+    SqliteSystemPoolRouter,
 };
 
 /// Production setup use cases.
@@ -46,22 +46,32 @@ impl StorageSetupApi {
         i64::try_from(self.clock.now().epoch_millis()).map_err(|_| SetupApiError::Unavailable)
     }
 
-    async fn repositories(&self, account_id: AccountId) -> Result<Repositories, SetupApiError> {
+    async fn repositories(
+        &self,
+        account_id: AccountId,
+        system_id: SystemId,
+    ) -> Result<Repositories, SetupApiError> {
         match &self.target {
             DatabaseTarget::Sqlite {
                 management_path,
-                accounts_dir,
+                systems_dir,
             } => {
                 #[cfg(feature = "sqlite")]
                 {
-                    let account = SqliteAccountPoolRouter::shared(
+                    let account = SqliteSystemPoolRouter::shared(
                         management_path.clone(),
-                        accounts_dir.clone(),
+                        systems_dir.clone(),
                     )
                     .map_err(|_| SetupApiError::Unavailable)?
-                    .route(account_id)
+                    .route(system_id)
                     .await
-                    .map_err(|_| SetupApiError::Unavailable)?;
+                    .map_err(|error| match error {
+                        // A system without a database does not exist.
+                        pvlog_storage::SqliteRoutingError::RouteNotFound(_) => {
+                            SetupApiError::NotFound
+                        }
+                        _ => SetupApiError::Unavailable,
+                    })?;
                     Ok(Repositories {
                         setup: Box::new(SqliteSetupRepository::new(account.clone())),
                         sources: Box::new(SqliteDataSourceRepository::new(account)),
@@ -69,7 +79,7 @@ impl StorageSetupApi {
                 }
                 #[cfg(not(feature = "sqlite"))]
                 {
-                    let _ = (management_path, accounts_dir, account_id);
+                    let _ = (management_path, systems_dir, account_id);
                     Err(SetupApiError::Unavailable)
                 }
             }
@@ -116,7 +126,7 @@ impl SetupApiUseCases for StorageSetupApi {
         system_id: SystemId,
     ) -> Result<SetupStatusResponse, SetupApiError> {
         let now = self.now()?;
-        let repositories = self.repositories(account_id).await?;
+        let repositories = self.repositories(account_id, system_id).await?;
         let facts = self.facts(&repositories, system_id, now).await?;
         // Readiness that cannot be determined is reported as unknown, never as done.
         let forecast_ready = self
@@ -150,7 +160,7 @@ impl SetupApiUseCases for StorageSetupApi {
         account_id: AccountId,
         system_id: SystemId,
     ) -> Result<FirstDataResponse, SetupApiError> {
-        let repositories = self.repositories(account_id).await?;
+        let repositories = self.repositories(account_id, system_id).await?;
         // Fails with not found for a system that does not exist.
         self.facts(&repositories, system_id, self.now()?).await?;
         let real = repositories

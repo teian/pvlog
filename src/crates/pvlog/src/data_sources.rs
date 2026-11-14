@@ -19,7 +19,7 @@ use pvlog_storage::{
     AccountConfigurationRepository, AuditRecord, DataSourceActivity, DataSourceRecord,
     DataSourceRepository, DatabaseTarget, ManagementRepository,
     PostgresAccountConfigurationRepository, PostgresDataSourceRepository,
-    SqliteAccountConfigurationRepository, SqliteAccountPoolRouter, SqliteDataSourceRepository,
+    SqliteAccountConfigurationRepository, SqliteDataSourceRepository, SqliteSystemPoolRouter,
     TestReadingRecord,
 };
 use secrecy::{ExposeSecret as _, SecretString};
@@ -72,20 +72,21 @@ impl StorageDataSourceApi {
     async fn repositories(
         &self,
         account_id: AccountId,
+        system_id: SystemId,
     ) -> Result<Repositories, DataSourceApiError> {
         match &self.target {
             DatabaseTarget::Sqlite {
                 management_path,
-                accounts_dir,
+                systems_dir,
             } => {
                 #[cfg(feature = "sqlite")]
                 {
-                    let account = SqliteAccountPoolRouter::shared(
+                    let account = SqliteSystemPoolRouter::shared(
                         management_path.clone(),
-                        accounts_dir.clone(),
+                        systems_dir.clone(),
                     )
                     .map_err(|_| DataSourceApiError::Unavailable)?
-                    .route(account_id)
+                    .route(system_id)
                     .await
                     .map_err(|_| DataSourceApiError::Unavailable)?;
                     Ok(Repositories {
@@ -95,7 +96,7 @@ impl StorageDataSourceApi {
                 }
                 #[cfg(not(feature = "sqlite"))]
                 {
-                    let _ = (management_path, accounts_dir, account_id);
+                    let _ = (management_path, systems_dir, account_id);
                     Err(DataSourceApiError::Unavailable)
                 }
             }
@@ -362,7 +363,7 @@ impl DataSourceApiUseCases for StorageDataSourceApi {
         account_id: AccountId,
         system_id: SystemId,
     ) -> Result<Vec<DataSourceResponse>, DataSourceApiError> {
-        let repositories = self.repositories(account_id).await?;
+        let repositories = self.repositories(account_id, system_id).await?;
         let records = repositories
             .sources
             .data_sources(system_id)
@@ -378,7 +379,7 @@ impl DataSourceApiUseCases for StorageDataSourceApi {
         system_id: SystemId,
         id: DataSourceId,
     ) -> Result<DataSourceResponse, DataSourceApiError> {
-        let repositories = self.repositories(account_id).await?;
+        let repositories = self.repositories(account_id, system_id).await?;
         let record = self.load(&repositories, system_id, id).await?;
         self.responses(account_id, system_id, vec![record], &repositories)
             .await?
@@ -396,7 +397,7 @@ impl DataSourceApiUseCases for StorageDataSourceApi {
         let name = valid_name(&input.name)?;
         let profile =
             source_profile(&input.profile).ok_or(DataSourceApiError::InvalidInput("profile"))?;
-        let repositories = self.repositories(account_id).await?;
+        let repositories = self.repositories(account_id, system_id).await?;
         self.name_is_free(&repositories, system_id, &name, None)
             .await?;
         let now = self.now()?;
@@ -461,7 +462,7 @@ impl DataSourceApiUseCases for StorageDataSourceApi {
         input: RenameDataSourceInput,
     ) -> Result<DataSourceResponse, DataSourceApiError> {
         let name = valid_name(&input.name)?;
-        let repositories = self.repositories(account_id).await?;
+        let repositories = self.repositories(account_id, system_id).await?;
         let mut record = self.load(&repositories, system_id, id).await?;
         self.name_is_free(&repositories, system_id, &name, Some(id))
             .await?;
@@ -493,7 +494,7 @@ impl DataSourceApiUseCases for StorageDataSourceApi {
         system_id: SystemId,
         id: DataSourceId,
     ) -> Result<IssuedDataSource, DataSourceApiError> {
-        let repositories = self.repositories(account_id).await?;
+        let repositories = self.repositories(account_id, system_id).await?;
         let mut record = self.load(&repositories, system_id, id).await?;
         let profile = source_profile(&record.profile)
             .filter(|profile| profile.issues_credential)
@@ -544,7 +545,7 @@ impl DataSourceApiUseCases for StorageDataSourceApi {
         system_id: SystemId,
         id: DataSourceId,
     ) -> Result<(), DataSourceApiError> {
-        let repositories = self.repositories(account_id).await?;
+        let repositories = self.repositories(account_id, system_id).await?;
         let mut record = self.load(&repositories, system_id, id).await?;
         let credential = record.credential_id.take();
         let now = self.now()?;
@@ -575,7 +576,7 @@ impl DataSourceApiUseCases for StorageDataSourceApi {
         system_id: SystemId,
         id: DataSourceId,
     ) -> Result<TestReadingResponse, DataSourceApiError> {
-        let repositories = self.repositories(account_id).await?;
+        let repositories = self.repositories(account_id, system_id).await?;
         let record = self.load(&repositories, system_id, id).await?;
         let now = self.now()?;
         let values = serde_json::to_value(MeasurementValues {
@@ -621,7 +622,7 @@ impl DataSourceApiUseCases for StorageDataSourceApi {
         account_id: AccountId,
         system_id: SystemId,
     ) -> Result<(), DataSourceApiError> {
-        self.repositories(account_id)
+        self.repositories(account_id, system_id)
             .await?
             .sources
             .delete_test_readings(system_id)

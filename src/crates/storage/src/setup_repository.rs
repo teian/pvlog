@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::AccountRepositoryError;
 #[cfg(feature = "sqlite")]
-use crate::RoutedSqliteAccount;
+use crate::RoutedSqliteSystem;
 
 /// Stored facts about one system at one instant.
 // Each flag is an independent fact, not a state.
@@ -76,13 +76,13 @@ fn interval(value: i64) -> Result<u32, AccountRepositoryError> {
 #[cfg(feature = "sqlite")]
 #[derive(Clone)]
 pub struct SqliteSetupRepository {
-    account: RoutedSqliteAccount,
+    account: RoutedSqliteSystem,
 }
 
 #[cfg(feature = "sqlite")]
 impl SqliteSetupRepository {
     #[must_use]
-    pub fn new(account: RoutedSqliteAccount) -> Self {
+    pub fn new(account: RoutedSqliteSystem) -> Self {
         Self { account }
     }
 }

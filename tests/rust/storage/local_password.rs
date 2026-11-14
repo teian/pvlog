@@ -30,7 +30,7 @@ async fn sqlite_local_password_contract() -> Result<(), Box<dyn Error>> {
     let management = directory.path().join("management.sqlite3");
     apply_migrations(&DatabaseTarget::Sqlite {
         management_path: management.clone(),
-        accounts_dir: directory.path().join("accounts"),
+        systems_dir: directory.path().join("accounts"),
     })
     .await?;
     verify_contract(Arc::new(SqliteUserLifecycleRepository::new(management))).await
