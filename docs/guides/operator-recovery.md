@@ -80,7 +80,12 @@ compaction, rollup/projection reconciliation, provider-cache refresh, and bounde
 dead-letter retries; `pvlog doctor` owns read-only schema/storage integrity; and
 the system router owns bounded WAL checkpoints and idle-pool eviction. At start
 the worker reconciles the system databases: it completes or rolls back an
-interrupted creation or deletion and moves unknown files to quarantine. Inspect
+interrupted creation or deletion and moves unknown files to quarantine. Deleting a
+system moves its database to `systems_dir/.quarantine`; the worker deletes it
+for good once `database.sqlite.quarantine_retention_hours` (default 48, `0`
+keeps it forever) have passed. Take a backup before that time if the data may
+still be needed. Unknown files moved to quarantine are never deleted
+automatically. Inspect
 dead letters before administrative replay. Rotate API credentials and connector
 secret references through their scoped administration resources, never by
 editing hashes. Capacity maintenance uses the health surfaces and the certified

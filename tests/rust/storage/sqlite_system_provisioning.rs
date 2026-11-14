@@ -170,6 +170,96 @@ async fn deprovisioning_disables_routing_and_quarantines_without_deleting()
     Ok(())
 }
 
+/// A deleted system's database is deleted once its retention has passed; a
+/// system still registered, a fresh quarantine and orphan files stay.
+#[tokio::test]
+async fn purge_deletes_quarantined_databases_of_deleted_systems_after_retention()
+-> Result<(), Box<dyn Error>> {
+    let setup = Setup::new().await?;
+    let account_id = setup.create_account("purged").await?;
+    let expired = SystemId::new();
+    let fresh = SystemId::new();
+    let still_registered = SystemId::new();
+    for system_id in [expired, fresh, still_registered] {
+        setup.provisioner.provision(system_id, account_id).await?;
+        setup.provisioner.deprovision(system_id).await?;
+    }
+    let quarantine = setup.systems_dir.join(".quarantine");
+    let expired_file = quarantine.join(format!("{expired}.sqlite3.quarantine"));
+    let expired_wal = quarantine.join(format!("{expired}.sqlite3.quarantine-wal"));
+    tokio::fs::write(&expired_wal, []).await?;
+    let orphan = quarantine.join("orphan-unknown.sqlite3.quarantine");
+    tokio::fs::write(&orphan, []).await?;
+    let mut management = sqlite_connection(&setup.management_path).await?;
+    sqlx::query(
+        "INSERT INTO system_registry (system_id, account_id, created_at, updated_at) \
+         VALUES (?, ?, 1, 1)",
+    )
+    .bind(still_registered.as_uuid().as_bytes().as_slice())
+    .bind(account_id.as_uuid().as_bytes().as_slice())
+    .execute(&mut management)
+    .await?;
+    for system_id in [expired, still_registered] {
+        sqlx::query("UPDATE system_database_registry SET updated_at = 1 WHERE system_id = ?")
+            .bind(system_id.as_uuid().as_bytes().as_slice())
+            .execute(&mut management)
+            .await?;
+    }
+    management.close().await?;
+
+    let retention = std::time::Duration::from_hours(48);
+    let report = setup.provisioner.purge_quarantine(retention).await?;
+    assert_eq!(report.purged_systems, vec![expired.to_string()]);
+    assert_eq!(report.failures, [] as [std::string::String; 0]);
+    assert!(!expired_file.exists());
+    assert!(!expired_wal.exists());
+    assert!(
+        matches!(
+            setup.provisioner.deprovision(expired).await,
+            Err(SqliteProvisioningError::RegistryMissing(_))
+        ),
+        "the purged system has left the routing registry"
+    );
+    assert_eq!(setup.registry(fresh).await?.0, "quarantined");
+    assert!(
+        quarantine
+            .join(format!("{fresh}.sqlite3.quarantine"))
+            .is_file()
+    );
+    assert_eq!(setup.registry(still_registered).await?.0, "quarantined");
+    assert!(
+        quarantine
+            .join(format!("{still_registered}.sqlite3.quarantine"))
+            .is_file()
+    );
+    assert!(orphan.is_file());
+
+    let again = setup.provisioner.purge_quarantine(retention).await?;
+    assert_eq!(again, pvlog_storage::QuarantinePurgeReport::default());
+    Ok(())
+}
+
+/// A purge that stopped after deleting the file finishes on the next run.
+#[tokio::test]
+async fn purge_finishes_when_the_quarantined_file_is_already_gone() -> Result<(), Box<dyn Error>> {
+    let setup = Setup::new().await?;
+    let account_id = setup.create_account("half-purged").await?;
+    let system_id = SystemId::new();
+    setup.provisioner.provision(system_id, account_id).await?;
+    let quarantined = setup.provisioner.deprovision(system_id).await?;
+    let locator = quarantined
+        .quarantine_locator
+        .ok_or("quarantine locator is missing")?;
+    tokio::fs::remove_file(setup.systems_dir.join(".quarantine").join(locator)).await?;
+
+    let report = setup
+        .provisioner
+        .purge_quarantine(std::time::Duration::ZERO)
+        .await?;
+    assert_eq!(report.purged_systems, vec![system_id.to_string()]);
+    Ok(())
+}
+
 #[tokio::test]
 async fn reconciliation_isolates_missing_systems_and_quarantines_orphans()
 -> Result<(), Box<dyn Error>> {

@@ -2,8 +2,9 @@
 //!
 //! Every system has its own data file. A file is built under `.provisioning`,
 //! migrated, bound to its system and account, verified and only then moved
-//! into place and routed. Deprovisioning moves it to `.quarantine`; nothing
-//! here deletes a file.
+//! into place and routed. Deprovisioning moves it to `.quarantine`, and only
+//! [`SqliteSystemProvisioner::purge_quarantine`] deletes such a file once its
+//! retention has passed.
 
 use std::{
     collections::BTreeSet,
@@ -71,6 +72,16 @@ pub struct ReconciliationReport {
     pub failures: Vec<String>,
 }
 
+/// Outcome of deleting quarantined system databases whose retention passed.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuarantinePurgeReport {
+    /// Deleted systems whose quarantined database was removed for good.
+    pub purged_systems: Vec<String>,
+    /// Safe per-system failures; the system stays in quarantine.
+    pub failures: Vec<String>,
+}
+
 /// Manages the `SQLite` management/system topology through recoverable transitions.
 #[derive(Clone, Debug)]
 pub struct SqliteSystemProvisioner {
@@ -121,8 +132,8 @@ impl SqliteSystemProvisioner {
 
     /// Disables routing and atomically moves a system database into quarantine.
     ///
-    /// This method deliberately does not delete the quarantined file; retention-aware deletion is
-    /// a separate operator action.
+    /// This method deliberately does not delete the quarantined file; [`Self::purge_quarantine`]
+    /// deletes it once its retention has passed.
     ///
     /// # Errors
     ///
@@ -269,6 +280,75 @@ impl SqliteSystemProvisioner {
         report.abandoned_systems.sort();
         report.failures.sort();
         Ok(report)
+    }
+
+    /// Deletes the quarantined databases of deleted systems that have been in
+    /// quarantine for at least `retention`.
+    ///
+    /// Only a system that has left the system registry qualifies, so a
+    /// deletion that stopped part way keeps its data. The file goes first and
+    /// the routing entry after it, so an interrupted purge finishes on the next
+    /// run. Unknown files moved to quarantine by [`Self::reconcile`] stay.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error only when the management registry cannot be read;
+    /// individual system failures are collected in the returned report.
+    pub async fn purge_quarantine(
+        &self,
+        retention: std::time::Duration,
+    ) -> Result<QuarantinePurgeReport, SqliteProvisioningError> {
+        let retention_millis = i64::try_from(retention.as_millis()).unwrap_or(i64::MAX);
+        let quarantined_before = epoch_millis()?.saturating_sub(retention_millis);
+        let mut connection = open_sqlite(&self.management_path, false).await?;
+        let rows = sqlx::query(
+            "SELECT d.system_id, d.account_id, d.opaque_locator, d.lifecycle_state \
+             FROM system_database_registry d \
+             WHERE d.lifecycle_state = 'quarantined' AND d.updated_at <= ? \
+               AND NOT EXISTS (SELECT 1 FROM system_registry r \
+                               WHERE r.system_id = d.system_id) \
+             ORDER BY d.system_id",
+        )
+        .bind(quarantined_before)
+        .fetch_all(&mut connection)
+        .await?;
+        let mut report = QuarantinePurgeReport::default();
+        for row in &rows {
+            let entry = registry_row(row)?;
+            let system_text = entry.system_id.to_string();
+            match self.purge_one(&mut connection, &entry).await {
+                Ok(()) => report.purged_systems.push(system_text),
+                Err(error) => report.failures.push(format!("{system_text}: {error}")),
+            }
+        }
+        connection.close().await?;
+        Ok(report)
+    }
+
+    async fn purge_one(
+        &self,
+        connection: &mut sqlx::SqliteConnection,
+        entry: &RegistryEntry,
+    ) -> Result<(), SqliteProvisioningError> {
+        let locator = validate_locator(&entry.opaque_locator)?;
+        let quarantine_path = self.quarantine_dir().join(format!("{locator}.quarantine"));
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let mut name = quarantine_path.clone().into_os_string();
+            name.push(suffix);
+            match tokio::fs::remove_file(PathBuf::from(name)).await {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        sqlx::query(
+            "DELETE FROM system_database_registry \
+             WHERE system_id = ? AND lifecycle_state = 'quarantined'",
+        )
+        .bind(id_bytes(entry.system_id.as_uuid()))
+        .execute(&mut *connection)
+        .await?;
+        Ok(())
     }
 
     /// Path at which a system's database is built before it is activated.

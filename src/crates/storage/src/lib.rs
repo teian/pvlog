@@ -166,7 +166,7 @@ pub use overlay_folding::{
 pub use postgres_pool::{PostgresConnection, postgres_connection};
 #[cfg(feature = "sqlite")]
 pub use provisioning::{
-    ReconciliationReport, SqliteProvisioningError, SqliteSystemProvisioner,
+    QuarantinePurgeReport, ReconciliationReport, SqliteProvisioningError, SqliteSystemProvisioner,
     SystemDatabaseLifecycle, SystemProvisioningResult,
 };
 #[cfg(feature = "postgres")]

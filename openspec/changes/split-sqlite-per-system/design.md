@@ -82,7 +82,7 @@ Call sites that compute `system_registry(system_id) → account_id → route(acc
 `SqliteAccountProvisioner` becomes `SqliteSystemProvisioner`. It runs the same state machine on `system_database_registry`, the locator is `{system_id}.sqlite3`, and the file lives in `systems_dir` with `.provisioning` and `.quarantine` beneath it.
 
 - **Create:** system creation provisions the database first, then inserts the `systems` row, then saves `system_registry`. If the process stops between those steps, reconciliation finds either a provisioned database without a `systems` row, or a `systems` row without a registry entry. It completes or quarantines it.
-- **Delete:** system deletion deprovisions, which quarantines the file and marks the registry. It also removes the `system_registry` row.
+- **Delete:** system deletion deprovisions, which quarantines the file and marks the registry. It also removes the `system_registry` row. Each worker cycle deletes the quarantined file and then the `system_database_registry` row of every deleted system quarantined longer than `quarantine_retention_hours` (default 48, `0` disables it).
 - **First session:** account provisioning no longer creates a database. `provision_personal_account` only creates the management records.
 
 ### 6. Account-wide operations iterate systems

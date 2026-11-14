@@ -182,6 +182,7 @@ async fn main() -> Result<(), StartupError> {
             interval_seconds: _,
         } => {
             pvlog_worker::run_once(&target).await?;
+            purge_quarantined_systems(&target, quarantine_retention(&config)).await;
             let management = compose_management_repository(&target)?;
             run_aggregation_cycle(&target, management.as_ref()).await;
             run_yield_cycle(&target, management.as_ref()).await;
@@ -190,7 +191,7 @@ async fn main() -> Result<(), StartupError> {
         Command::Worker {
             once: false,
             interval_seconds,
-        } => run_worker(&target, interval_seconds).await,
+        } => run_worker(&target, interval_seconds, quarantine_retention(&config)).await,
         Command::Doctor { json } => run_doctor(&target, json).await,
         Command::Migrate { json, action } => {
             run_migration_command(&target, &config.database.sqlite.accounts_dir, action, json).await
@@ -537,7 +538,11 @@ struct ObservabilityProviders {
     metrics: opentelemetry_sdk::metrics::SdkMeterProvider,
 }
 
-async fn run_worker(target: &DatabaseTarget, interval_seconds: u64) -> Result<(), StartupError> {
+async fn run_worker(
+    target: &DatabaseTarget,
+    interval_seconds: u64,
+    quarantine_retention: Option<Duration>,
+) -> Result<(), StartupError> {
     let interval = Duration::from_secs(interval_seconds.max(1));
     let mut ticker = tokio::time::interval(interval);
     let management = compose_management_repository(target)?;
@@ -560,6 +565,7 @@ async fn run_worker(target: &DatabaseTarget, interval_seconds: u64) -> Result<()
                 if let Err(error) = pvlog_worker::run_once(target).await {
                     tracing::error!(%error, "worker readiness cycle failed");
                 }
+                purge_quarantined_systems(target, quarantine_retention).await;
                 run_aggregation_cycle(target, management.as_ref()).await;
                 run_yield_cycle(target, management.as_ref()).await;
             }
@@ -593,6 +599,42 @@ async fn reconcile_system_databases(target: &DatabaseTarget) {
             );
         }
         Err(error) => tracing::error!(%error, "system database reconciliation failed"),
+    }
+}
+
+/// How long a deleted system's database stays in quarantine; `None` keeps it.
+fn quarantine_retention(config: &RuntimeConfig) -> Option<Duration> {
+    match config.database.sqlite.quarantine_retention_hours {
+        0 => None,
+        hours => Some(Duration::from_hours(u64::from(hours))),
+    }
+}
+
+/// Deletes the quarantined databases of deleted systems whose retention has
+/// passed, logging rather than aborting the worker.
+async fn purge_quarantined_systems(target: &DatabaseTarget, retention: Option<Duration>) {
+    let (
+        DatabaseTarget::Sqlite {
+            management_path,
+            systems_dir,
+        },
+        Some(retention),
+    ) = (target, retention)
+    else {
+        return;
+    };
+    let provisioner =
+        pvlog_storage::SqliteSystemProvisioner::new(management_path.clone(), systems_dir.clone());
+    match provisioner.purge_quarantine(retention).await {
+        Ok(report) => {
+            for system in &report.purged_systems {
+                tracing::info!(%system, "quarantined system database deleted");
+            }
+            for failure in &report.failures {
+                tracing::warn!(%failure, "quarantined system database could not be deleted");
+            }
+        }
+        Err(error) => tracing::error!(%error, "quarantine purge failed"),
     }
 }
 

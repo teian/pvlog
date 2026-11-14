@@ -60,6 +60,11 @@ Operations spanning the SQLite management and system databases SHALL use explici
 - **WHEN** a system is deleted
 - **THEN** its database is moved to quarantine instead of being destroyed, its routing entry is removed, and no further request is routed to it
 
+#### Scenario: Quarantine retention passes
+
+- **WHEN** the database of a deleted system has been in quarantine for `database.sqlite.quarantine_retention_hours` (default 48)
+- **THEN** the worker deletes the file and its routing entry, while a retention of `0`, a system still in the system registry, and unknown quarantined files keep their files
+
 ### Requirement: Database maintenance and portability
 
 The system SHALL provide independent management/system schema migrations, integrity verification, compaction/rebuild, manifest-driven database-native backup guidance, system-scoped restore, and a database-independent checksummed export/import path between supported storage engines.

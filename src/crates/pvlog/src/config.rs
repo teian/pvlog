@@ -294,6 +294,9 @@ pub struct SqliteConfig {
     /// aggregates is faster with more; a process keeps up to four connections
     /// per system database open.
     pub cache_size_mib: u32,
+    /// Hours the worker keeps the database of a deleted system in quarantine
+    /// before deleting it for good; `0` keeps it forever.
+    pub quarantine_retention_hours: u32,
 }
 
 impl Default for SqliteConfig {
@@ -303,6 +306,7 @@ impl Default for SqliteConfig {
             systems_dir: PathBuf::from("data/systems"),
             accounts_dir: PathBuf::from("data/accounts"),
             cache_size_mib: 64,
+            quarantine_retention_hours: 48,
         }
     }
 }

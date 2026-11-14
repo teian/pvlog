@@ -29,7 +29,8 @@ because nearly every read and write already names exactly one system.
   - its transactional projection outbox.
 - A system database is created when the system is created. When the system is
   deleted, its database is quarantined and the system's routing entry is
-  removed. Today the routing entry is left behind.
+  removed. Today the routing entry is left behind. The worker deletes the
+  quarantined database after a configurable retention, 48 hours by default.
 - Requests are routed by system, not by account. A system database is bound to
   its system and account by a durable identity that is checked on every
   connection.

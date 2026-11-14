@@ -220,12 +220,19 @@ fn sqlite_page_cache_defaults_to_64_mib_and_is_bounded() {
     });
     let config = config_from_json(json!({ "security": secrets }));
     assert_eq!(config.database.sqlite.cache_size_mib, 64);
+    assert_eq!(config.database.sqlite.quarantine_retention_hours, 48);
 
     let config = config_from_json(json!({
         "security": secrets,
         "database": { "sqlite": { "cache_size_mib": 16 } }
     }));
     assert_eq!(config.database.sqlite.cache_size_mib, 16);
+
+    let config = config_from_json(json!({
+        "security": secrets,
+        "database": { "sqlite": { "quarantine_retention_hours": 0 } }
+    }));
+    assert_eq!(config.database.sqlite.quarantine_retention_hours, 0);
 
     for invalid in [0, 4_097] {
         let config: RuntimeConfig = Figment::from(Serialized::defaults(json!({
