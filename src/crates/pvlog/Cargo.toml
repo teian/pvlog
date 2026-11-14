@@ -96,6 +96,10 @@ name = "telemetry-fields"
 path = "../../../tests/rust/pvlog/telemetry_fields.rs"
 
 [[test]]
+name = "system-cycles"
+path = "../../../tests/rust/pvlog/system_cycles.rs"
+
+[[test]]
 name = "inverter-validation"
 path = "../../../tests/rust/pvlog/inverter_validation.rs"
 

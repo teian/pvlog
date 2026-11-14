@@ -39,6 +39,80 @@ async fn sqlite_operational_repository_contract() -> Result<(), Box<dyn Error>> 
     verify_contract(system_a, &repository_a, &repository_b, &configuration).await
 }
 
+/// The CLI administers jobs through the account's management records: another
+/// account can neither see nor change them, nor lease them.
+#[tokio::test]
+async fn sqlite_jobs_live_in_management_and_stay_with_their_account() -> Result<(), Box<dyn Error>>
+{
+    let directory = TempDir::new()?;
+    let management = directory.path().join("management.sqlite3");
+    let systems = directory.path().join("systems");
+    apply_migrations(&DatabaseTarget::Sqlite {
+        management_path: management.clone(),
+        systems_dir: systems.clone(),
+    })
+    .await?;
+    let account_a = create_sqlite_account(&management, &systems, "a", SystemId::new()).await?;
+    let account_b = create_sqlite_account(&management, &systems, "b", SystemId::new()).await?;
+    let owner = SqliteOperationalRepository::new(management.clone(), systems.clone(), account_a);
+    let other = SqliteOperationalRepository::new(management.clone(), systems, account_b);
+    let base = epoch_millis()?;
+    let job = JobRecord {
+        id: JobId::new(),
+        job_kind: "yield_rebuild".to_owned(),
+        state: "pending".to_owned(),
+        payload: serde_json::json!({}),
+        idempotency_key: Some("rebuild-1".to_owned()),
+        priority: 0,
+        attempt_count: 0,
+        max_attempts: 3,
+        available_at: base,
+        created_at: base,
+        updated_at: base,
+    };
+    owner.save_job(&job).await?;
+
+    let mut connection = sqlite_connection(&management).await?;
+    let stored: Vec<u8> = sqlx::query_scalar("SELECT account_id FROM account_jobs WHERE id=?")
+        .bind(job.id.as_uuid().as_bytes().as_slice())
+        .fetch_one(&mut connection)
+        .await?;
+    connection.close().await?;
+    assert_eq!(stored, account_a.as_uuid().as_bytes());
+
+    assert!(other.job(job.id).await?.is_none());
+    assert!(!other.cancel_job(job.id, base + 1).await?);
+    assert!(
+        other
+            .lease_job("worker-b", base + 1, base + 100)
+            .await?
+            .is_none()
+    );
+    assert_eq!(other.dead_letter_jobs(10).await?, [] as [JobRecord; 0]);
+    // Saving under the same id from another account changes nothing.
+    other
+        .save_job(&JobRecord {
+            state: "cancelled".to_owned(),
+            ..job.clone()
+        })
+        .await?;
+    assert_eq!(owner.job(job.id).await?, Some(job.clone()));
+
+    assert!(owner.cancel_job(job.id, base + 2).await?);
+    assert!(!other.requeue_job(job.id, base + 3).await?);
+    assert_eq!(
+        owner.job(job.id).await?.map(|job| job.state),
+        Some("cancelled".to_owned())
+    );
+    assert!(owner.requeue_job(job.id, base + 4).await?);
+    let lease = owner
+        .lease_job("worker-a", base + 5, base + 100)
+        .await?
+        .ok_or("the owner leases its own job")?;
+    assert_eq!(lease.job.id, job.id);
+    Ok(())
+}
+
 #[tokio::test]
 async fn postgres_operational_repository_contract_when_configured() -> Result<(), Box<dyn Error>> {
     let Ok(url) = std::env::var("TEST_POSTGRES_URL") else {

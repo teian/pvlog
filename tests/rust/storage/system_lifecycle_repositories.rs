@@ -6,16 +6,18 @@ use pvlog_application::{
     built_in_account_roles,
 };
 use pvlog_domain::{
-    AccountId, BuiltInRole, EquipmentValueProvenance, InverterId, MembershipId, PrincipalId,
-    RoleKind, RoleScope, StringId, SystemId, SystemLifecycle, UserId, UtcTimestamp, Visibility,
+    AccountId, AuditEventId, BuiltInRole, EquipmentValueProvenance, InverterId, JobId,
+    MembershipId, PrincipalId, RoleKind, RoleScope, StringId, SystemId, SystemLifecycle, UserId,
+    UtcTimestamp, Visibility, WebhookSubscriptionId,
 };
 use pvlog_storage::{
-    AccountConfigurationRepository as _, AccountRecord, DatabaseTarget, InverterRecord,
-    ManagementRepository, MembershipRecord, PostgresAccountConfigurationRepository,
-    PostgresManagementRepository, PostgresSystemLifecycleRepository, PvStringRecord,
-    SqliteAccountConfigurationRepository, SqliteManagementRepository, SqliteRbacRepository,
+    AccountAuditRecord, AccountConfigurationRepository as _, AccountRecord, DatabaseTarget,
+    InverterRecord, JobRecord, ManagementRepository, MembershipRecord, OperationalRepository as _,
+    PostgresAccountConfigurationRepository, PostgresManagementRepository,
+    PostgresSystemLifecycleRepository, PvStringRecord, SqliteAccountConfigurationRepository,
+    SqliteManagementRepository, SqliteOperationalRepository, SqliteRbacRepository,
     SqliteSystemLifecycleRepository, SqliteSystemPoolConfig, SqliteSystemPoolRouter, UserRecord,
-    apply_migrations,
+    WebhookSubscriptionRecord, apply_migrations,
 };
 use sqlx::{Connection as _, PgConnection};
 use tempfile::TempDir;
@@ -74,7 +76,7 @@ async fn sqlite_system_lifecycle_uses_registry_and_optimistic_concurrency()
         rbac.save_role(&role).await?;
     }
     let router = SqliteSystemPoolRouter::new(
-        management_path,
+        management_path.clone(),
         systems_dir.clone(),
         SqliteSystemPoolConfig::default(),
     )?;
@@ -196,6 +198,53 @@ async fn sqlite_system_lifecycle_uses_registry_and_optimistic_concurrency()
             .await
             .is_err()
     );
+    // Account-wide state, which must outlive the system.
+    let operations =
+        SqliteOperationalRepository::new(management_path.clone(), systems_dir.clone(), account_id);
+    let webhook = WebhookSubscriptionRecord {
+        id: WebhookSubscriptionId::new(),
+        name: "Operations".to_owned(),
+        endpoint_url: "https://hooks.example.test/pv".to_owned(),
+        state: "active".to_owned(),
+        event_types: serde_json::json!(["alert.triggered"]),
+        encryption_key_id: "key-1".to_owned(),
+        encrypted_signing_secret: vec![1, 2, 3],
+        created_at: NOW,
+        updated_at: NOW,
+    };
+    operations.save_webhook(&webhook).await?;
+    let job = JobRecord {
+        id: JobId::new(),
+        job_kind: "recompute_rollups".to_owned(),
+        state: "pending".to_owned(),
+        payload: serde_json::json!({}),
+        idempotency_key: None,
+        priority: 0,
+        attempt_count: 0,
+        max_attempts: 3,
+        available_at: NOW,
+        created_at: NOW,
+        updated_at: NOW,
+    };
+    operations.save_job(&job).await?;
+    let audit = AccountAuditRecord {
+        id: AuditEventId::new(),
+        occurred_at: NOW,
+        request_id: None,
+        actor_type: "user".to_owned(),
+        actor_id: Some(user_id.as_uuid()),
+        action: "system.configured".to_owned(),
+        target_type: "system".to_owned(),
+        target_id: Some(created.id.as_uuid()),
+        outcome: "succeeded".to_owned(),
+        previous_event_hash: None,
+        event_hash: [7; 32],
+        safe_metadata: serde_json::json!({}),
+    };
+    SqliteAccountConfigurationRepository::new(router.route(created.id).await?)
+        .append_audit(&audit)
+        .await?;
+
     let archived = service
         .archive_system(created.id, user_id, updated.version)
         .await?;
@@ -216,6 +265,20 @@ async fn sqlite_system_lifecycle_uses_registry_and_optimistic_concurrency()
         1,
         "the deleted system's database is kept in quarantine"
     );
+    assert_eq!(operations.webhook(webhook.id).await?, Some(webhook));
+    assert_eq!(operations.job(job.id).await?, Some(job));
+    let mut connection = sqlx::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(&management_path),
+    )
+    .await?;
+    let audit_events: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM account_audit_events WHERE account_id=? AND id=?")
+            .bind(account_id.as_uuid().as_bytes().as_slice())
+            .bind(audit.id.as_uuid().as_bytes().as_slice())
+            .fetch_one(&mut connection)
+            .await?;
+    connection.close().await?;
+    assert_eq!(audit_events, 1, "the account's audit survives the system");
     Ok(())
 }
 

@@ -18,6 +18,7 @@ use tempfile::TempDir;
 const NOW: i64 = 1_780_000_000_000;
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn instance_administrator_receives_every_permission_in_session_bootstrap()
 -> Result<(), Box<dyn Error>> {
     let directory = TempDir::new()?;
@@ -77,6 +78,20 @@ async fn instance_administrator_receives_every_permission_in_session_bootstrap()
 
     let personal_account_id = AccountId::from_uuid(user_id.as_uuid())?;
     assert_eq!(session.account_id, Some(personal_account_id));
+    // The personal account holds no data of its own: it is active at once and
+    // no database is created until its first system is.
+    assert_eq!(
+        management
+            .account(personal_account_id)
+            .await?
+            .map(|account| account.status),
+        Some("active".to_owned())
+    );
+    let systems_dir = directory.path().join("systems");
+    assert!(
+        !systems_dir.exists() || std::fs::read_dir(&systems_dir)?.next().is_none(),
+        "signing in creates no system database"
+    );
     assert!(
         management
             .active_membership(personal_account_id, user_id)

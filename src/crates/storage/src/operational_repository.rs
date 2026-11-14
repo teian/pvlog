@@ -430,7 +430,13 @@ impl OperationalRepository for SqliteOperationalRepository {
         row.map(|r| sqlite_lifetime(&r)).transpose()
     }
     async fn save_alert(&self, r: &AlertRuleRecord) -> Result<(), OperationalRepositoryError> {
-        let mut w = self.system(r.system_id).await?.acquire_writer().await?;
+        // A saved rule keeps its system, as on PostgreSQL: an update is written
+        // to the system that holds the rule, never copied into another one.
+        let system = match self.alert_system(r.id).await? {
+            Some(existing) => existing,
+            None => self.system(r.system_id).await?,
+        };
+        let mut w = system.acquire_writer().await?;
         sqlx::query("INSERT INTO alert_rules (id,system_id,name,alert_kind,enabled,condition_json,schedule_json,debounce_seconds,cooldown_seconds,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,alert_kind=excluded.alert_kind,enabled=excluded.enabled,condition_json=excluded.condition_json,schedule_json=excluded.schedule_json,debounce_seconds=excluded.debounce_seconds,cooldown_seconds=excluded.cooldown_seconds,updated_at=excluded.updated_at,version=version+1").bind(blob(r.id.as_uuid())).bind(blob(r.system_id.as_uuid())).bind(&r.name).bind(&r.alert_kind).bind(r.enabled).bind(serde_json::to_string(&r.condition)?).bind(serde_json::to_string(&r.schedule)?).bind(r.debounce_seconds).bind(r.cooldown_seconds).bind(r.created_at).bind(r.updated_at).execute(w.connection()).await?;
         Ok(())
     }

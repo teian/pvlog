@@ -197,6 +197,59 @@ async fn reconciliation_isolates_missing_systems_and_quarantines_orphans()
     Ok(())
 }
 
+/// A creation that stopped after activating the database but before
+/// registering the system is undone once its lease has passed.
+#[tokio::test]
+async fn reconciliation_quarantines_a_system_whose_creation_never_registered_it()
+-> Result<(), Box<dyn Error>> {
+    let setup = Setup::new().await?;
+    let account_id = setup.create_account("interrupted").await?;
+    let abandoned = SystemId::new();
+    let registered = SystemId::new();
+    let in_progress = SystemId::new();
+    for system_id in [abandoned, registered, in_progress] {
+        setup.provisioner.provision(system_id, account_id).await?;
+    }
+    let mut management = sqlite_connection(&setup.management_path).await?;
+    sqlx::query(
+        "INSERT INTO system_registry (system_id, account_id, created_at, updated_at) \
+         VALUES (?, ?, 1, 1)",
+    )
+    .bind(registered.as_uuid().as_bytes().as_slice())
+    .bind(account_id.as_uuid().as_bytes().as_slice())
+    .execute(&mut management)
+    .await?;
+    // Both earlier creations activated their database long ago.
+    for system_id in [abandoned, registered] {
+        sqlx::query("UPDATE system_database_registry SET updated_at = 1 WHERE system_id = ?")
+            .bind(system_id.as_uuid().as_bytes().as_slice())
+            .execute(&mut management)
+            .await?;
+    }
+    management.close().await?;
+
+    let report = setup.provisioner.reconcile().await?;
+    assert_eq!(report.abandoned_systems, vec![abandoned.to_string()]);
+    assert_eq!(report.failures, [] as [std::string::String; 0]);
+    assert_eq!(setup.registry(abandoned).await?.0, "quarantined");
+    assert!(
+        !setup
+            .systems_dir
+            .join(format!("{abandoned}.sqlite3"))
+            .exists()
+    );
+    assert_eq!(setup.registry(registered).await?.0, "active");
+    assert_eq!(
+        setup.registry(in_progress).await?.0,
+        "active",
+        "a creation within its lease may still register the system"
+    );
+
+    let again = setup.provisioner.reconcile().await?;
+    assert_eq!(again.abandoned_systems, [] as [std::string::String; 0]);
+    Ok(())
+}
+
 #[tokio::test]
 async fn nonexpired_provisioning_lease_blocks_a_second_process() -> Result<(), Box<dyn Error>> {
     let setup = Setup::new().await?;

@@ -64,6 +64,9 @@ pub struct ReconciliationReport {
     pub unavailable_systems: Vec<String>,
     /// Unknown files moved out of the active directory without guessing ownership.
     pub quarantined_orphans: Vec<String>,
+    /// Systems whose creation stopped after their database was activated but
+    /// before the system was registered; their database went to quarantine.
+    pub abandoned_systems: Vec<String>,
     /// Safe per-system failures that require operator action.
     pub failures: Vec<String>,
 }
@@ -199,6 +202,7 @@ impl SqliteSystemProvisioner {
             .map(|entry| entry.opaque_locator.clone())
             .collect::<BTreeSet<_>>();
         let mut report = ReconciliationReport::default();
+        let abandoned_before = epoch_millis()? - PROVISIONING_LEASE_MILLIS;
 
         for entry in entries {
             let system_text = entry.system_id.to_string();
@@ -228,6 +232,15 @@ impl SqliteSystemProvisioner {
                         )
                         .await?;
                         report.unavailable_systems.push(system_text);
+                    } else if !entry.registered && entry.updated_at < abandoned_before {
+                        // A creation that stopped between activating the
+                        // database and registering the system was never
+                        // reported as created. A creation still within its
+                        // lease may yet register the system.
+                        match self.deprovision(entry.system_id).await {
+                            Ok(_) => report.abandoned_systems.push(system_text),
+                            Err(error) => report.failures.push(format!("{system_text}: {error}")),
+                        }
                     }
                 }
                 "unavailable" | "quarantined" => {}
@@ -253,6 +266,7 @@ impl SqliteSystemProvisioner {
         report.resumed_systems.sort();
         report.unavailable_systems.sort();
         report.quarantined_orphans.sort();
+        report.abandoned_systems.sort();
         report.failures.sort();
         Ok(report)
     }
@@ -378,6 +392,8 @@ impl SqliteSystemProvisioner {
             account_id,
             opaque_locator: existing_locator,
             lifecycle,
+            updated_at: 0,
+            registered: true,
         })
     }
 
@@ -409,8 +425,10 @@ impl SqliteSystemProvisioner {
     async fn registry_entries(&self) -> Result<Vec<RegistryEntry>, SqliteProvisioningError> {
         let mut connection = open_sqlite(&self.management_path, false).await?;
         let rows = sqlx::query(
-            "SELECT system_id, account_id, opaque_locator, lifecycle_state \
-             FROM system_database_registry ORDER BY system_id",
+            "SELECT d.system_id, d.account_id, d.opaque_locator, d.lifecycle_state, \
+                    d.updated_at, EXISTS (SELECT 1 FROM system_registry r \
+                        WHERE r.system_id = d.system_id) AS registered \
+             FROM system_database_registry d ORDER BY d.system_id",
         )
         .fetch_all(&mut connection)
         .await?;
@@ -665,6 +683,8 @@ fn registry_row(row: &sqlx::sqlite::SqliteRow) -> Result<RegistryEntry, SqlitePr
             .map_err(|_| SqliteProvisioningError::InvalidIdentifier)?,
         opaque_locator: row.get("opaque_locator"),
         lifecycle: row.get("lifecycle_state"),
+        updated_at: row.try_get("updated_at").unwrap_or_default(),
+        registered: row.try_get("registered").unwrap_or(true),
     })
 }
 
@@ -681,6 +701,10 @@ struct RegistryEntry {
     account_id: AccountId,
     opaque_locator: String,
     lifecycle: String,
+    /// Last change of the entry; only set by [`SqliteSystemProvisioner::reconcile`].
+    updated_at: i64,
+    /// Whether the system was registered; only set by reconciliation.
+    registered: bool,
 }
 
 /// Failure while provisioning, deprovisioning, or reconciling a system database.

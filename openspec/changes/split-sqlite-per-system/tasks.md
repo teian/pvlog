@@ -44,15 +44,15 @@
 
 ## 5. Account-wide flows over several systems
 
-- [ ] 5.1 Aggregation `plant_cycle`, `yield_cycle` and the per-system purges route each registered system. Verify that the aggregation and yield job tests pass with two systems of one account in separate files.
-- [ ] 5.2 Notifications assemble alerts from every system of the account, find an alert by id across them, and read webhooks from management. Verify with a notifications test over two systems.
-- [ ] 5.3 CLI job progress, cancel and retry read `account_jobs` from management. Verify with the worker/job tests.
+- [x] 5.1 Aggregation `plant_cycle` and `yield_cycle` route each registered system and skip one that cannot be routed. The weather and calculation purges have no caller yet; they take a routed system when they get one. Verify that the aggregation and yield job tests pass with two systems of one account in separate files.
+- [x] 5.2 Notifications assemble alerts from every system of the account, find an alert by id across them, and read webhooks from management. Verify with a notifications test over two systems.
+- [x] 5.3 CLI job progress, cancel and retry read `account_jobs` from management. Verify with the worker/job tests.
 
 ## 6. System lifecycle
 
 - [x] 6.1 Creating a system provisions and activates its database before the `systems` row and the `system_registry` entry are written. Verify with a lifecycle test that the file exists, is bound and is routable after creation.
-- [ ] 6.2 Deleting a system deprovisions it into quarantine and removes its `system_registry` entry. Verify with a test that the file is quarantined, the route is gone and the account's webhooks survive.
-- [ ] 6.3 Account provisioning on the first session creates only management records, and reconciliation handles a system interrupted between provisioning and registration. Verify with an authentication bootstrap test and a reconcile test.
+- [x] 6.2 Deleting a system deprovisions it into quarantine and removes its `system_registry` entry. Verify with a test that the file is quarantined, the route is gone and the account's webhooks survive.
+- [x] 6.3 Account provisioning on the first session creates only management records, and reconciliation handles a system interrupted between provisioning and registration. Verify with an authentication bootstrap test and a reconcile test.
 
 ## 7. Split of the legacy layout
 
