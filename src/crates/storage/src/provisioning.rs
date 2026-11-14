@@ -232,9 +232,14 @@ impl SqliteSystemProvisioner {
                     let locator = validate_locator(&entry.opaque_locator)?;
                     let path = self.systems_dir.join(locator);
                     if !path.is_file()
-                        || verify_system_database(&path, entry.system_id, entry.account_id)
-                            .await
-                            .is_err()
+                        || verify_system_database(
+                            &path,
+                            entry.system_id,
+                            entry.account_id,
+                            IntegrityCheck::Quick,
+                        )
+                        .await
+                        .is_err()
                     {
                         self.mark_unavailable(
                             entry.system_id,
@@ -378,7 +383,8 @@ impl SqliteSystemProvisioner {
                     system_id.to_string(),
                 ));
             }
-            verify_system_database(&final_path, system_id, account_id).await?;
+            verify_system_database(&final_path, system_id, account_id, IntegrityCheck::Quick)
+                .await?;
             return Ok(result(system_id, account_id, locator, None));
         }
         if matches!(
@@ -392,7 +398,8 @@ impl SqliteSystemProvisioner {
         }
         self.acquire_provisioning_lease(system_id).await?;
         if final_path.is_file() {
-            verify_system_database(&final_path, system_id, account_id).await?;
+            verify_system_database(&final_path, system_id, account_id, IntegrityCheck::Full)
+                .await?;
             self.activate(system_id).await?;
             return Ok(result(system_id, account_id, locator, None));
         }
@@ -403,7 +410,8 @@ impl SqliteSystemProvisioner {
         apply_sqlite_system_database(&temporary_path).await?;
         bind_system_database(&temporary_path, system_id, account_id).await?;
         self.set_phase(system_id, "verifying", "running").await?;
-        verify_system_database(&temporary_path, system_id, account_id).await?;
+        verify_system_database(&temporary_path, system_id, account_id, IntegrityCheck::Full)
+            .await?;
         if final_path.exists() {
             return Err(SqliteProvisioningError::ActivationCollision(locator));
         }
@@ -677,13 +685,29 @@ async fn bind_system_database(
     Ok(())
 }
 
+/// How thoroughly a system database is checked before it is routed.
+#[derive(Clone, Copy)]
+enum IntegrityCheck {
+    /// `quick_check`, for a database that already passed a full check when it
+    /// was activated. It reads every page but skips the index comparison,
+    /// which takes most of the time on large files.
+    Quick,
+    /// `integrity_check`, before a database is activated.
+    Full,
+}
+
 async fn verify_system_database(
     path: &Path,
     system_id: SystemId,
     account_id: AccountId,
+    check: IntegrityCheck,
 ) -> Result<(), SqliteProvisioningError> {
     let mut connection = open_sqlite(path, false).await?;
-    let integrity: String = sqlx::query_scalar("PRAGMA integrity_check")
+    let pragma = match check {
+        IntegrityCheck::Quick => "PRAGMA quick_check",
+        IntegrityCheck::Full => "PRAGMA integrity_check",
+    };
+    let integrity: String = sqlx::query_scalar(pragma)
         .fetch_one(&mut connection)
         .await?;
     if integrity != "ok" {
