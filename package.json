@@ -41,6 +41,7 @@
     "test:structure": "bun test tests/contract/repository-structure/check.test.mjs && bun tests/contract/repository-structure/check.mjs",
     "test:watch": "vitest",
     "test:e2e": "playwright test --config playwright.config.ts",
+    "test:e2e:setup": "bun scripts/e2e/live-setup.mjs",
     "test:bundle-budget": "bun tests/contract/ui-bundle-budget.mjs",
     "test:docs": "bun tests/contract/docs-conformance.mjs",
     "test:release-artifacts": "bun tests/contract/release-artifacts.mjs",
