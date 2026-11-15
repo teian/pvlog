@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Seeds a deterministic demo system into one account database.
+ * Seeds a deterministic demo system into its system database.
  *
  * The generated data set contains two inverters (one with two PV strings, one
  * with a single string) and a configurable number of years of five-minute
@@ -14,7 +14,7 @@
  *
  * Usage:
  *   bun scripts/seed-demo-system.mjs \
- *     --account-db data/accounts/<account>.sqlite3 \
+ *     --system-db data/systems/<system>.sqlite3 \
  *     --system-id <uuid-v7> \
  *     [--years 2] [--cadence-minutes 5] [--seed 20260828] [--timezone Europe/Berlin]
  */
@@ -49,8 +49,8 @@ function parseArguments(argv) {
     const key = argv[index];
     const value = argv[index + 1];
     switch (key) {
-      case "--account-db":
-        options.accountDb = value;
+      case "--system-db":
+        options.systemDb = value;
         break;
       case "--system-id":
         options.systemId = value;
@@ -74,8 +74,8 @@ function parseArguments(argv) {
         throw new Error(`unknown option ${key}`);
     }
   }
-  if (!options.accountDb || !options.systemId) {
-    throw new Error("--account-db and --system-id are required");
+  if (!options.systemDb || !options.systemId) {
+    throw new Error("--system-db and --system-id are required");
   }
   return options;
 }
@@ -218,7 +218,7 @@ function uuidBlob(value) {
 function main() {
   const options = parseArguments(process.argv.slice(2));
   const formatter = partsFormatter(options.timezone);
-  const database = new Database(options.accountDb, { strict: false });
+  const database = new Database(options.systemDb, { strict: false });
   database.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
 
   const systemBlob = uuidBlob(options.systemId);
@@ -227,7 +227,7 @@ function main() {
     .get(systemBlob);
   if (!systemRow) {
     throw new Error(
-      `system ${options.systemId} not found in ${options.accountDb}`,
+      `system ${options.systemId} not found in ${options.systemDb}`,
     );
   }
 

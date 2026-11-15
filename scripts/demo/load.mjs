@@ -69,6 +69,12 @@ const demo = JSON.parse(
 );
 console.log(`Loaded the demo data built at ${demo.builtAt}.`);
 console.log(`Sign in as ${demo.user.email} / ${demo.user.password}`);
+if (existsSync(path.join(data, "accounts"))) {
+  // A snapshot built before system databases keeps one file per account.
+  console.log(
+    "This snapshot predates system databases: run target/release/pvlog migrate apply once to split it.",
+  );
+}
 console.log(
   "Start the server, then keep the live system running with: bun run demo:simulate",
 );

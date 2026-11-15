@@ -176,9 +176,9 @@ async function adoptProposals(session, systemId, strings) {
 /** Removes the write-ahead logs so that the files can be copied as they are. */
 function checkpoint(directory) {
   const files = [path.join(directory, "management.sqlite3")];
-  const accounts = path.join(directory, "accounts");
-  for (const name of new Bun.Glob("*.sqlite3").scanSync(accounts))
-    files.push(path.join(accounts, name));
+  const systems = path.join(directory, "systems");
+  for (const name of new Bun.Glob("*.sqlite3").scanSync(systems))
+    files.push(path.join(systems, name));
   for (const file of files) {
     const database = new Database(file);
     database.run("PRAGMA wal_checkpoint(TRUNCATE)");
@@ -192,7 +192,7 @@ async function main() {
   const work = path.join(out, ".build");
   const instance = path.join(work, "instance");
   rmSync(work, { recursive: true, force: true });
-  mkdirSync(path.join(instance, "accounts"), { recursive: true });
+  mkdirSync(path.join(instance, "systems"), { recursive: true });
   const now = Math.floor(Date.now() / 1000);
   const baseUrl = `http://127.0.0.1:${settings.port}`;
 
@@ -224,7 +224,7 @@ async function main() {
       instance,
       "management.sqlite3",
     ),
-    PVLOG_DATABASE__SQLITE__ACCOUNTS_DIR: path.join(instance, "accounts"),
+    PVLOG_DATABASE__SQLITE__SYSTEMS_DIR: path.join(instance, "systems"),
     PVLOG_HTTP__BIND: `127.0.0.1:${settings.port}`,
     RUST_LOG: "warn,pvlog=info",
   };
@@ -398,8 +398,10 @@ async function main() {
       path.join(instance, "management.sqlite3"),
       path.join(snapshot, "management.sqlite3"),
     );
-    cpSync(path.join(instance, "accounts"), path.join(snapshot, "accounts"), {
+    cpSync(path.join(instance, "systems"), path.join(snapshot, "systems"), {
       recursive: true,
+      // Only the system databases; the build and quarantine folders are empty.
+      filter: (source) => !path.basename(source).startsWith("."),
     });
     writeFileSync(
       path.join(snapshot, "demo", "demo.json"),
