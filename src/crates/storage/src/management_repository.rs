@@ -1291,15 +1291,21 @@ impl ManagementRepository for PostgresManagementRepository {
         account_id: AccountId,
     ) -> Result<Option<RoutingRecord>, ManagementRepositoryError> {
         let mut connection = self.connection().await?;
-        let row=sqlx::query("SELECT account_id,migration_state,schema_version FROM management.account_storage_registry WHERE account_id=$1").bind(account_id.as_uuid()).fetch_optional(&mut *connection).await?;
+        // All accounts share one schema, which `pvlog migrate apply` keeps
+        // current, so an account is routable as long as its management
+        // record is active. Nothing creates per-account storage entries.
+        let row = sqlx::query("SELECT id, status FROM management.accounts WHERE id = $1")
+            .bind(account_id.as_uuid())
+            .fetch_optional(&mut *connection)
+            .await?;
         connection.close().await?;
         row.map(|row| {
             Ok(RoutingRecord {
-                account_id: pg_id(row.get("account_id"), AccountId::from_uuid)?,
+                account_id: pg_id(row.get("id"), AccountId::from_uuid)?,
                 backend: RoutingBackend::Postgres,
-                state: row.get("migration_state"),
+                state: row.get("status"),
                 opaque_locator: None,
-                schema_version: row.get("schema_version"),
+                schema_version: 0,
             })
         })
         .transpose()

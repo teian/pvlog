@@ -14,7 +14,7 @@ use pvlog_storage::{
     ManagementRepository, MembershipRecord, PostgresManagementRepository, RoutingBackend,
     SessionRecord, SqliteManagementRepository, SystemRegistryRecord, UserRecord, apply_migrations,
 };
-use sqlx::{Connection as _, PgConnection, SqliteConnection, sqlite::SqliteConnectOptions};
+use sqlx::{Connection as _, SqliteConnection, sqlite::SqliteConnectOptions};
 use tempfile::TempDir;
 use uuid::Uuid;
 
@@ -40,17 +40,9 @@ async fn postgres_management_repository_contract_when_configured() -> Result<(),
     };
     apply_migrations(&DatabaseTarget::Postgres { url: url.clone() }).await?;
     let repository = PostgresManagementRepository::new(url.clone());
+    // An active account routes without any per-account storage entry,
+    // as a personal account does right after its first sign-in.
     let fixture = seed_contract(&repository).await?;
-    let mut connection = PgConnection::connect(&url).await?;
-    sqlx::query(
-        "INSERT INTO management.account_storage_registry \
-         (account_id, storage_kind, schema_version, migration_state, created_at, updated_at) \
-         VALUES ($1, 'postgres', 4, 'ready', 1, 1)",
-    )
-    .bind(fixture.account_a.as_uuid())
-    .execute(&mut connection)
-    .await?;
-    connection.close().await?;
     verify_contract(&repository, fixture, RoutingBackend::Postgres).await
 }
 
