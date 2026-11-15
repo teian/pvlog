@@ -70,7 +70,6 @@
 
 - [x] 8.1 Update the operator bundle export/import, `probe_sqlite`, checkpoint/integrity commands and storage capacity reporting to system files. Verify with the operator bundle and runtime smoke tests.
 - [x] 8.2 Update the README, the deploy and Compose documentation, and `.env.example` to the per-system layout. Verify that the SQLite Compose quickstart reaches readiness with an empty `systems` directory.
-
 - [x] 8.3 Delete the quarantined databases of deleted systems after `database.sqlite.quarantine_retention_hours` (default 48, `0` keeps them) in every worker cycle. Verify with provisioning tests that only expired, unregistered systems are purged, sidecars go with them and an interrupted purge finishes.
 - [x] 8.4 Start reconciliation checks only that each active file exists and is bound to its system and schema; the full `integrity_check` runs before activation and on demand with `pvlog doctor --integrity`. Verify with a test that a damaged system file is named while the others pass.
 
