@@ -673,19 +673,3 @@ impl HistoryImportApiUseCases for StorageHistoryImportApi {
             .ok_or(HistoryImportApiError::NotFound)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_time_another_source_holds_wins_over_one_this_source_holds() {
-        let occupied = Occupied {
-            own: BTreeSet::from(["1".to_owned(), "2".to_owned()]),
-            others: BTreeSet::from(["2".to_owned()]),
-        };
-        assert_eq!(occupied.of("1"), Some(true));
-        assert_eq!(occupied.of("2"), Some(false));
-        assert_eq!(occupied.of("3"), None);
-    }
-}

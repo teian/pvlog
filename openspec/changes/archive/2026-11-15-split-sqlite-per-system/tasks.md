@@ -18,6 +18,7 @@
   - rebuilds `weather_data_runs` without the foreign key to `provider_configurations`.
 
   Verify with a schema test that asserts the identity table, that the account-level tables are gone and that the outbox tables remain.
+
 - [x] 2.3 Give the SQLite migration runner an upper version bound (`apply_sqlite_database_to`), used for legacy account files. The test that a legacy file stops at 28 while a system file reaches the newest version lands with the split in 7.1, its first caller.
 
 ## 3. Routing and provisioning by system
@@ -29,6 +30,7 @@
   - pools and writer lanes are keyed by system.
 
   Verify that the routing tests cover a foreign file, an inactive route and pool eviction.
+
 - [x] 3.3 Turn `SqliteAccountProvisioner` into `SqliteSystemProvisioner`, with the locator `{system_id}.sqlite3` and `.provisioning`/`.quarantine` under `systems_dir`. It covers provision, deprovision and reconcile. Verify with the provisioning tests: lease, resume, quarantine and orphan.
 - [x] 3.4 Change every SQLite repository holding an account handle to a `RoutedSqliteSystem` built from `route(system_id)`, and every pvlog call site that derived the account to route by system. Verify that `cargo check` has zero warnings and the ingest, telemetry, channel, discovery, device-event, history-import, inverter, data-source, setup, sharing, dashboard, reporting, analytics, insights and forecasting tests pass.
 
@@ -40,6 +42,7 @@
   - the idempotency methods of `TelemetryRepository`.
 
   Verify that the operational, account configuration and telemetry repository tests pass on SQLite and PostgreSQL.
+
 - [x] 4.2 Check the provider configuration in management before a weather run is stored. Verify with a test that a run for an unknown configuration is rejected.
 
 ## 5. Account-wide flows over several systems
@@ -63,6 +66,7 @@
   - quarantine the legacy file.
 
   Verify with a migrations test on an account file with two systems that counts, hashes, webhooks and jobs match afterwards.
+
 - [x] 7.2 Make the split resumable and refuse it without enough space. Verify with tests that interrupt after the first system and that simulate low free space.
 - [x] 7.3 Document the upgrade in the upgrade and backup documentation: space needs, the split report, rollback through quarantined files, and when the legacy files can be deleted. Verify that the documented commands run as written against the demo data.
 

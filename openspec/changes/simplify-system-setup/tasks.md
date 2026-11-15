@@ -91,7 +91,7 @@ Groups 1–5 fix the setup and navigation and can ship without groups 6–9. Gro
 
 ## 10. Integration checks
 
-- [ ] 10.1 Run the complete backend, frontend, OpenAPI, documentation and bundle-budget checks with zero Rust warnings and no new lint errors; verify all commands exit successfully.
+- [x] 10.1 Run the complete backend, frontend, OpenAPI, documentation and bundle-budget checks with zero Rust warnings and no new lint errors; verify all commands exit successfully.
 - [ ] 10.2 Run a browser test on both databases from first sign-in through setup, submission of the shared ingestion fixture through a generated data-source credential, adoption of discovered equipment and a populated dashboard; verify it passes.
 - [ ] 10.3 Upgrade an instance seeded with the previous schema and existing systems, keys and channels; verify that existing uploads keep working, existing channel values are unchanged and no data source was created automatically.
 

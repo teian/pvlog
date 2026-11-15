@@ -21,11 +21,13 @@ See proposal.md for the motivation. The current state, from an inventory of the 
 ## Goals / Non-Goals
 
 **Goals:**
+
 - One system per SQLite data file. Every system-scoped read and write goes through a route keyed by `system_id`.
 - An automatic, resumable and verifiable upgrade from the per-account layout.
 - Reuse the existing provisioning state machine, quarantine and identity binding, keyed by system instead of account.
 
 **Non-Goals:**
+
 - Changing the PostgreSQL layout.
 - Cross-system SQL inside SQLite. Account-wide views are assembled in the application.
 - Deleting legacy files. They are quarantined, and deleting them is left to the operator.
@@ -42,7 +44,7 @@ See proposal.md for the motivation. The current state, from an inventory of the 
 
 The projection outbox stays.
 
-*Alternative:* a fresh `sqlite-system` baseline. It would need a second set of 28 migrations to stay in sync during the transition, and copied legacy files would not match it. Continuing the history lets a copy of a legacy file become a system database by applying the remaining migrations.
+_Alternative:_ a fresh `sqlite-system` baseline. It would need a second set of 28 migrations to stay in sync during the transition, and copied legacy files would not match it. Continuing the history lets a copy of a legacy file become a system database by applying the remaining migrations.
 
 ### 2. The outbox stays in the system database
 
@@ -65,7 +67,7 @@ New management migrations create these tables with an `account_id` column refere
 
 The SQLite repositories for webhooks, providers, jobs, account audit and idempotency use the shared management pool. This applies to `OperationalRepository`, the account audit part of `AccountConfigurationRepository`, and the idempotency methods of `TelemetryRepository`. The writes that shared a transaction with system tables do not move: `insert_observation_transactional` writes its audit event and is used only in tests. Its audit row becomes a separate management write after the system commit.
 
-*Alternative:* a small account database. The user rejected it, because it keeps three kinds of files.
+_Alternative:_ a small account database. The user rejected it, because it keeps three kinds of files.
 
 ### 4. Router and registry
 
@@ -122,7 +124,7 @@ Call sites that compute `system_registry(system_id) → account_id → route(acc
 
 An interrupted split leaves the legacy file and its active account route in place. Systems whose registry is not active yet are redone. Requests are routed by system only after the split; until then a legacy account still in the registry is served unchanged, because startup rejects an incompatible schema and `migrate apply` must finish first.
 
-*Alternative:* copying table by table through `ATTACH` and `INSERT … SELECT` with system filters. That needs a column list per table and has to follow every schema change. `VACUUM INTO` plus a cascading delete needs no knowledge of the tables.
+_Alternative:_ copying table by table through `ATTACH` and `INSERT … SELECT` with system filters. That needs a column list per table and has to follow every schema change. `VACUUM INTO` plus a cascading delete needs no knowledge of the tables.
 
 ### 9. Tables without a production writer
 

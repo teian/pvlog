@@ -325,6 +325,23 @@ async fn statuses_are_imported_once(fixture: Fixture) -> Result<(), Box<dyn Erro
         listed.iter().map(|import| import.id).collect::<Vec<_>>(),
         vec![again.id, dry_run.id]
     );
+
+    // A time this import and another source both hold counts as the other
+    // source's, because the import skips it.
+    fixture
+        .live(json!({ "measurements": [
+            { "measuredAt": MORNING / 1_000,
+              "system": { "generationPowerW": 130 } },
+        ] }))
+        .await?;
+    let shared = fixture.dry_run("status-export.csv").await?;
+    assert_eq!(
+        shared.report.overlap,
+        ImportOverlap {
+            already_imported: 7,
+            other_sources: 2,
+        }
+    );
     Ok(())
 }
 
