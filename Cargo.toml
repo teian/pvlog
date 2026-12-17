@@ -61,6 +61,11 @@ zstd = "=0.14.5"
 [workspace.dependencies.tempfile]
 version = "=3.27.0"
 
+[patch.crates-io]
+# Unreleased upstream fix for RUSTSEC-2023-0071 (rsa 0.9 -> 0.10); remove once
+# openidconnect 4.1.1 or later is published on crates.io.
+openidconnect = { git = "https://github.com/ramosbugs/openidconnect-rs", rev = "9edc936b331641cf3e4841bd192c9268ad70e004" }
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
