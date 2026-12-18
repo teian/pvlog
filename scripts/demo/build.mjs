@@ -29,13 +29,14 @@ import { localTime, TIMEZONE } from "./lib/localTime.mjs";
 import { signIn } from "./lib/pvlogClient.mjs";
 import { writePvoutputFiles } from "./lib/pvoutputFiles.mjs";
 import { copyDatabase, prepareBase } from "./lib/sbfspotBase.mjs";
+import {
+  createSeedUser,
+  DEMO_USER,
+  DEV_USER,
+  ensureDevUser,
+} from "./lib/seedUsers.mjs";
 
 const ROOT = path.resolve(import.meta.dir, "../..");
-export const DEMO_USER = {
-  email: "demo@pvlog.local",
-  password: "demo-password",
-  displayName: "Demo",
-};
 const HOUSEHOLD_SEED = 1;
 
 function options(argv) {
@@ -101,49 +102,6 @@ async function waitFor(check, what, seconds = 120) {
     await Bun.sleep(500);
   }
   throw new Error(`timed out waiting for ${what}`);
-}
-
-/**
- * Creates the demo user directly in the management database: there is no
- * public way to create the first account. Signing in provisions the user's
- * account; the user also administers the instance.
- */
-async function createUser(managementPath) {
-  const database = new Database(managementPath);
-  const now = Date.now();
-  const id = Bun.randomUUIDv7("buffer");
-  const hash = await Bun.password.hash(DEMO_USER.password, {
-    algorithm: "argon2id",
-    memoryCost: 19_456,
-    timeCost: 2,
-  });
-  database.transaction(() => {
-    database.run(
-      "INSERT INTO users (id, email, display_name, status, email_verified_at, created_at, updated_at) VALUES (?, ?, ?, 'active', ?, ?, ?)",
-      [id, DEMO_USER.email, DEMO_USER.displayName, now, now, now],
-    );
-    database.run(
-      "INSERT INTO local_credentials (user_id, password_hash, password_changed_at) VALUES (?, ?, ?)",
-      [id, hash, now],
-    );
-    let role = database
-      .query(
-        "SELECT id FROM rbac_roles WHERE built_in_key = 'instance_administrator' AND account_id IS NULL",
-      )
-      .values()[0]?.[0];
-    if (!role) {
-      role = Bun.randomUUIDv7("buffer");
-      database.run(
-        "INSERT INTO rbac_roles (id, account_id, name, role_kind, built_in_key, created_by, created_at, updated_at) VALUES (?, NULL, 'instance_administrator', 'built_in', 'instance_administrator', ?, ?, ?)",
-        [role, id, now, now],
-      );
-    }
-    database.run(
-      "INSERT INTO rbac_role_assignments (id, role_id, principal_type, principal_id, scope_type, delegated_by, created_at) VALUES (?, ?, 'user', ?, 'instance', ?, ?)",
-      [Bun.randomUUIDv7("buffer"), role, id, id, now],
-    );
-  })();
-  database.close();
 }
 
 /** Capacity of a string estimated from the largest DC power its tracker delivered. */
@@ -230,7 +188,7 @@ async function main() {
   };
   step("Creating a fresh instance");
   await run(["target/release/pvlog", "migrate", "apply"], env);
-  await createUser(env.PVLOG_DATABASE__SQLITE__MANAGEMENT_PATH);
+  await createSeedUser(env.PVLOG_DATABASE__SQLITE__MANAGEMENT_PATH, DEMO_USER);
   const server = start(["target/release/pvlog", "server"], env);
   try {
     await waitFor(
@@ -376,6 +334,7 @@ async function main() {
       builtAt: new Date(now * 1000).toISOString(),
       movedByYears: base.years,
       user: DEMO_USER,
+      devUser: DEV_USER,
       systems: {
         sbfspot: { id: sbfspotSystem.id, name: sbfspotSystem.name },
         live: {
@@ -390,6 +349,7 @@ async function main() {
     };
     server.child.kill("SIGINT");
     await server.child.exited;
+    await ensureDevUser(env.PVLOG_DATABASE__SQLITE__MANAGEMENT_PATH);
     checkpoint(instance);
     const snapshot = path.join(out, "snapshot");
     rmSync(snapshot, { recursive: true, force: true });
@@ -419,6 +379,7 @@ async function main() {
     console.log(`\n✔ Demo data written to ${path.relative(ROOT, snapshot)}`);
     console.log(`  Load it with: bun run demo:load`);
     console.log(`  Sign in as ${DEMO_USER.email} / ${DEMO_USER.password}`);
+    console.log(`  Sign in as ${DEV_USER.email} / ${DEV_USER.password}`);
   } finally {
     server.child.kill("SIGINT");
   }

@@ -12,6 +12,8 @@
 import { cpSync, existsSync, readFileSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";
 
+import { DEMO_USER, DEV_USER, ensureDevUser } from "./lib/seedUsers.mjs";
+
 const ROOT = path.resolve(import.meta.dir, "../..");
 
 function options(argv) {
@@ -67,8 +69,10 @@ cpSync(snapshot, data, { recursive: true });
 const demo = JSON.parse(
   readFileSync(path.join(data, "demo", "demo.json"), "utf8"),
 );
+await ensureDevUser(path.join(data, "management.sqlite3"));
 console.log(`Loaded the demo data built at ${demo.builtAt}.`);
-console.log(`Sign in as ${demo.user.email} / ${demo.user.password}`);
+console.log(`Sign in as ${DEMO_USER.email} / ${DEMO_USER.password}`);
+console.log(`Sign in as ${DEV_USER.email} / ${DEV_USER.password}`);
 if (existsSync(path.join(data, "accounts"))) {
   // A snapshot built before system databases keeps one file per account.
   console.log(

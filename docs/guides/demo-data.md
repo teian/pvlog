@@ -31,7 +31,9 @@ keeps one of its systems live.
 
 Everything is derived deterministically, so building twice from the same
 database on the same day gives the same values. The demo user is
-`demo@pvlog.local` with the password `demo-password`; use it locally only.
+`demo@pvlog.local` with the password `demo-password`; the development user
+`dev@pvlog.local` with the password `PvlogDev2026!` also administers the
+instance and owns the demo account and systems. Use both locally only.
 
 ## Building
 
@@ -61,8 +63,9 @@ bun run demo:load
 
 `data/` is replaced by the snapshot. Data in `data/` that did not come from
 the demo is moved aside to `data.bak-<time>` first; an earlier demo is simply
-replaced. The snapshot itself stays unchanged, so it can be loaded as often
-as needed.
+replaced. The loader also ensures the development user exists in snapshots
+that were built before it became part of the seed. The snapshot itself stays
+unchanged, so it can be loaded as often as needed.
 
 The snapshot uses the secrets of `.env` it was built with: the keys of its
 data sources only work with the same `PVLOG_SECURITY__*` values.
