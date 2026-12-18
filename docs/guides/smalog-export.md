@@ -178,6 +178,14 @@ smalog's diagnostics (`poll_transmissions`, `inverter_query_support`), its
 application log and its migration bookkeeping describe the logger, not the
 plant, and are not delivered.
 
+## Importing an existing smalog database
+
+For local development, `bun run smalog:import --database /path/to/smalog.db`
+reads a smalog schema-version-1 SQLite database and delivers it through the
+ingestion API. Without `--system-id` and `--api-key`, it signs in with the
+given local user and creates a system and a `smalog` data source. The importer
+is idempotent, so an interrupted run can be repeated.
+
 ## Testing an export
 
 PVLog and smalog test against one file,

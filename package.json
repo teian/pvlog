@@ -20,6 +20,7 @@
     "demo:build": "bun scripts/demo/build.mjs",
     "demo:load": "bun scripts/demo/load.mjs",
     "demo:simulate": "bun scripts/demo/simulate.mjs",
+    "smalog:import": "bun scripts/import-smalog.mjs",
     "lint": "oxlint src/ui && stylelint 'src/ui/**/*.css'",
     "lint:oxlint": "oxlint src/ui",
     "lint:styles": "stylelint 'src/ui/**/*.css'",
