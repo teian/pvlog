@@ -48,12 +48,26 @@ pub enum EmailEncryption {
     Tls,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackupFrequency {
+    Daily,
+    Weekly,
+    Monthly,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RetentionBackupSettings {
     pub reading_retention_days: u32,
     pub automatic_backups_enabled: bool,
-    pub backup_schedule: String,
+    pub backup_frequency: BackupFrequency,
+    /// Local time of day in `HH:MM` format.
+    pub backup_time: String,
+    /// ISO weekday (1 = Monday … 7 = Sunday) used by weekly schedules.
+    pub backup_weekday: u8,
+    /// Day of month (1–28) used by monthly schedules.
+    pub backup_day_of_month: u8,
     pub last_backup_at_epoch_millis: Option<i64>,
     pub last_backup_bytes: Option<u64>,
     pub updated_at_epoch_millis: Option<i64>,

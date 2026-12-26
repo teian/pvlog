@@ -4,11 +4,6 @@ import {
   AlertDescription,
   AlertTitle,
   Button,
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
   Field,
   FieldGroup,
   FieldLabel,
@@ -23,16 +18,29 @@ export interface CorrectionFormProps {
   /** System that owns the observation being corrected. */ systemId: string;
   /** Called after a correction/deletion is accepted, to start the reconciliation-progress indicator. */
   onSubmitted: () => void;
+  initial?:
+    | { id: string; version: number; generationPowerWatts: number | null }
+    | undefined;
 }
 
 /** Lets an authorized user correct or delete one observation by ID, with optimistic concurrency and audited reasons. @param props - Target system and a post-submit callback. @returns The correction form card. */
-export function CorrectionForm({ systemId, onSubmitted }: CorrectionFormProps) {
+export function CorrectionForm({
+  systemId,
+  onSubmitted,
+  initial,
+}: CorrectionFormProps) {
   const { t } = useTranslation();
   const mutation = useCorrectObservation();
-  const [observationId, setObservationId] = useState("");
-  const [expectedVersion, setExpectedVersion] = useState("");
+  const [observationId, setObservationId] = useState(initial?.id ?? "");
+  const [expectedVersion, setExpectedVersion] = useState(
+    initial ? String(initial.version) : "",
+  );
   const [reason, setReason] = useState("");
-  const [generationPowerWatts, setGenerationPowerWatts] = useState("");
+  const [generationPowerWatts, setGenerationPowerWatts] = useState(
+    initial?.generationPowerWatts == null
+      ? ""
+      : String(initial.generationPowerWatts),
+  );
   const [deleteMode, setDeleteMode] = useState(false);
 
   const submitCorrection = () => {
@@ -47,116 +55,109 @@ export function CorrectionForm({ systemId, onSubmitted }: CorrectionFormProps) {
           ? {}
           : { generationPowerWatts: Number(generationPowerWatts) }),
       },
-      { onSuccess: onSubmitted },
+      {
+        onSuccess: (saved) => {
+          setExpectedVersion(String(saved.version));
+          onSubmitted();
+        },
+      },
     );
   };
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>{t("dataQuality.correction.title")}</CardTitle>
-        <CardDescription>
-          {t("dataQuality.correction.description")}
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        <form
-          className="flex flex-col gap-4"
-          onSubmit={(event) => {
-            event.preventDefault();
-            submitCorrection();
-          }}
-        >
-          <FieldGroup>
-            <Field>
-              <FieldLabel htmlFor="observation-id">
-                {t("dataQuality.correction.observationId")}
-              </FieldLabel>
-              <Input
-                id="observation-id"
-                onChange={(event) => {
-                  setObservationId(event.target.value);
-                }}
-                required
-                value={observationId}
-              />
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="expected-version">
-                {t("dataQuality.correction.expectedVersion")}
-              </FieldLabel>
-              <Input
-                id="expected-version"
-                min={1}
-                onChange={(event) => {
-                  setExpectedVersion(event.target.value);
-                }}
-                required
-                type="number"
-                value={expectedVersion}
-              />
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="correction-reason">
-                {t("dataQuality.correction.reason")}
-              </FieldLabel>
-              <Input
-                id="correction-reason"
-                onChange={(event) => {
-                  setReason(event.target.value);
-                }}
-                required
-                value={reason}
-              />
-            </Field>
-            {deleteMode ? null : (
-              <Field>
-                <FieldLabel htmlFor="generation-power-watts">
-                  {t("dataQuality.correction.generationPowerWatts")}
-                </FieldLabel>
-                <Input
-                  id="generation-power-watts"
-                  onChange={(event) => {
-                    setGenerationPowerWatts(event.target.value);
-                  }}
-                  type="number"
-                  value={generationPowerWatts}
-                />
-              </Field>
-            )}
-          </FieldGroup>
-          <Toggle
-            onPressedChange={setDeleteMode}
-            pressed={deleteMode}
-            variant="outline"
-          >
-            {t("dataQuality.correction.deleteToggle")}
-          </Toggle>
-          <Button disabled={mutation.isPending} type="submit">
-            {t("dataQuality.correction.submit")}
-          </Button>
-          {mutation.isSuccess ? (
-            <Alert>
-              <AlertTitle>
-                {t("dataQuality.correction.successTitle")}
-              </AlertTitle>
-              <AlertDescription>
-                {t("dataQuality.correction.successDescription")}
-              </AlertDescription>
-            </Alert>
-          ) : null}
-          {mutation.isError ? (
-            <Alert variant="destructive">
-              <AlertTitle>{t("dataQuality.correction.errorTitle")}</AlertTitle>
-              <AlertDescription>
-                {mutation.error.message === "correction_conflict"
-                  ? t("dataQuality.correction.conflictDescription")
-                  : t("dataQuality.correction.errorDescription")}
-              </AlertDescription>
-            </Alert>
-          ) : null}
-        </form>
-      </CardContent>
-    </Card>
+    <form
+      className="mt-3 flex flex-col gap-4"
+      onSubmit={(event) => {
+        event.preventDefault();
+        submitCorrection();
+      }}
+    >
+      <FieldGroup className="grid gap-3 sm:grid-cols-2">
+        <Field>
+          <FieldLabel htmlFor="observation-id">
+            {t("dataQuality.correction.observationId")}
+          </FieldLabel>
+          <Input
+            id="observation-id"
+            onChange={(event) => {
+              setObservationId(event.target.value);
+            }}
+            required
+            value={observationId}
+          />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor="expected-version">
+            {t("dataQuality.correction.expectedVersion")}
+          </FieldLabel>
+          <Input
+            id="expected-version"
+            min={1}
+            onChange={(event) => {
+              setExpectedVersion(event.target.value);
+            }}
+            required
+            type="number"
+            value={expectedVersion}
+          />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor="correction-reason">
+            {t("dataQuality.correction.reason")}
+          </FieldLabel>
+          <Input
+            id="correction-reason"
+            onChange={(event) => {
+              setReason(event.target.value);
+            }}
+            required
+            value={reason}
+          />
+        </Field>
+        {deleteMode ? null : (
+          <Field>
+            <FieldLabel htmlFor="generation-power-watts">
+              {t("dataQuality.correction.generationPowerWatts")}
+            </FieldLabel>
+            <Input
+              id="generation-power-watts"
+              onChange={(event) => {
+                setGenerationPowerWatts(event.target.value);
+              }}
+              type="number"
+              value={generationPowerWatts}
+            />
+          </Field>
+        )}
+      </FieldGroup>
+      <Toggle
+        onPressedChange={setDeleteMode}
+        pressed={deleteMode}
+        variant="outline"
+      >
+        {t("dataQuality.correction.deleteToggle")}
+      </Toggle>
+      <Button disabled={mutation.isPending} type="submit">
+        {t("dataQuality.correction.submit")}
+      </Button>
+      {mutation.isSuccess ? (
+        <Alert>
+          <AlertTitle>{t("dataQuality.correction.successTitle")}</AlertTitle>
+          <AlertDescription>
+            {t("dataQuality.correction.successDescription")}
+          </AlertDescription>
+        </Alert>
+      ) : null}
+      {mutation.isError ? (
+        <Alert variant="destructive">
+          <AlertTitle>{t("dataQuality.correction.errorTitle")}</AlertTitle>
+          <AlertDescription>
+            {mutation.error.message === "correction_conflict"
+              ? t("dataQuality.correction.conflictDescription")
+              : t("dataQuality.correction.errorDescription")}
+          </AlertDescription>
+        </Alert>
+      ) : null}
+    </form>
   );
 }

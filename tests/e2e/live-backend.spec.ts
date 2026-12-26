@@ -55,7 +55,7 @@ async function signIn(page: Page): Promise<void> {
   await page.goto("/login");
   await page.getByLabel("Email address").fill(email);
   await page.getByLabel("Password", { exact: true }).fill(password);
-  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.getByRole("button", { exact: true, name: "Sign in" }).click();
   await page.waitForURL((url) => !url.pathname.startsWith("/login"), {
     timeout: 15_000,
   });
@@ -89,14 +89,13 @@ test.describe("live backend", () => {
       "the signed-in account needs at least one system",
     ).toBeTruthy();
 
-    // Administration renders in its own frame and deliberately drops the shell navigation.
     const routes = [
       { path: "/", shell: true },
       { path: "/systems", shell: true },
       { path: "/statistics", shell: true },
       { path: "/seasonal", shell: true },
       { path: "/weather", shell: true },
-      { path: "/administration", shell: false },
+      { path: "/administration", shell: true },
       { path: "/account", shell: true },
       { path: `/systems/${systemId}`, shell: true },
       { path: `/systems/${systemId}/forecast`, shell: true },

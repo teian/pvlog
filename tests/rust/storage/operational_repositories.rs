@@ -7,8 +7,8 @@ use pvlog_storage::{
     AccountConfigurationRepository, AlertRuleRecord, DailySummaryRecord, DatabaseTarget, JobRecord,
     JobRetryDisposition, LifetimeSummaryRecord, OperationalRepository, OperationalRepositoryError,
     PostgresAccountConfigurationRepository, PostgresOperationalRepository, ProviderRecord,
-    RollupRecord, SqliteAccountConfigurationRepository, SqliteAccountPoolConfig,
-    SqliteAccountPoolRouter, SqliteAccountProvisioner, SqliteOperationalRepository,
+    RollupRecord, SqliteAccountConfigurationRepository, SqliteOperationalRepository,
+    SqliteSystemPoolConfig, SqliteSystemPoolRouter, SqliteSystemProvisioner,
     SystemConfigurationRecord, WebhookSubscriptionRecord, apply_migrations,
 };
 use sqlx::{Connection as _, PgConnection, SqliteConnection, sqlite::SqliteConnectOptions};
@@ -21,21 +21,96 @@ async fn sqlite_operational_repository_contract() -> Result<(), Box<dyn Error>> 
     let accounts = directory.path().join("accounts");
     apply_migrations(&DatabaseTarget::Sqlite {
         management_path: management.clone(),
-        accounts_dir: accounts.clone(),
+        systems_dir: accounts.clone(),
     })
     .await?;
-    let account_a = create_sqlite_account(&management, &accounts, "a").await?;
-    let account_b = create_sqlite_account(&management, &accounts, "b").await?;
-    let router = SqliteAccountPoolRouter::new(
+    let system_a = SystemId::new();
+    let account_a = create_sqlite_account(&management, &accounts, "a", system_a).await?;
+    let account_b = create_sqlite_account(&management, &accounts, "b", SystemId::new()).await?;
+    let router = SqliteSystemPoolRouter::new(
         management.clone(),
-        accounts,
-        SqliteAccountPoolConfig::default(),
+        accounts.clone(),
+        SqliteSystemPoolConfig::default(),
     )?;
-    let routed_a = router.route(account_a).await?;
-    let repository_a = SqliteOperationalRepository::new(management.clone(), routed_a.clone());
-    let repository_b = SqliteOperationalRepository::new(management, router.route(account_b).await?);
-    let configuration = SqliteAccountConfigurationRepository::new(routed_a);
-    verify_contract(&repository_a, &repository_b, &configuration).await
+    let repository_a =
+        SqliteOperationalRepository::new(management.clone(), accounts.clone(), account_a);
+    let repository_b = SqliteOperationalRepository::new(management, accounts, account_b);
+    let configuration = SqliteAccountConfigurationRepository::new(router.route(system_a).await?);
+    verify_contract(system_a, &repository_a, &repository_b, &configuration).await
+}
+
+/// The CLI administers jobs through the account's management records: another
+/// account can neither see nor change them, nor lease them.
+#[tokio::test]
+async fn sqlite_jobs_live_in_management_and_stay_with_their_account() -> Result<(), Box<dyn Error>>
+{
+    let directory = TempDir::new()?;
+    let management = directory.path().join("management.sqlite3");
+    let systems = directory.path().join("systems");
+    apply_migrations(&DatabaseTarget::Sqlite {
+        management_path: management.clone(),
+        systems_dir: systems.clone(),
+    })
+    .await?;
+    let account_a = create_sqlite_account(&management, &systems, "a", SystemId::new()).await?;
+    let account_b = create_sqlite_account(&management, &systems, "b", SystemId::new()).await?;
+    let owner = SqliteOperationalRepository::new(management.clone(), systems.clone(), account_a);
+    let other = SqliteOperationalRepository::new(management.clone(), systems, account_b);
+    let base = epoch_millis()?;
+    let job = JobRecord {
+        id: JobId::new(),
+        job_kind: "yield_rebuild".to_owned(),
+        state: "pending".to_owned(),
+        payload: serde_json::json!({}),
+        idempotency_key: Some("rebuild-1".to_owned()),
+        priority: 0,
+        attempt_count: 0,
+        max_attempts: 3,
+        available_at: base,
+        created_at: base,
+        updated_at: base,
+    };
+    owner.save_job(&job).await?;
+
+    let mut connection = sqlite_connection(&management).await?;
+    let stored: Vec<u8> = sqlx::query_scalar("SELECT account_id FROM account_jobs WHERE id=?")
+        .bind(job.id.as_uuid().as_bytes().as_slice())
+        .fetch_one(&mut connection)
+        .await?;
+    connection.close().await?;
+    assert_eq!(stored, account_a.as_uuid().as_bytes());
+
+    assert!(other.job(job.id).await?.is_none());
+    assert!(!other.cancel_job(job.id, base + 1).await?);
+    assert!(
+        other
+            .lease_job("worker-b", base + 1, base + 100)
+            .await?
+            .is_none()
+    );
+    assert_eq!(other.dead_letter_jobs(10).await?, [] as [JobRecord; 0]);
+    // Saving under the same id from another account changes nothing.
+    other
+        .save_job(&JobRecord {
+            state: "cancelled".to_owned(),
+            ..job.clone()
+        })
+        .await?;
+    assert_eq!(owner.job(job.id).await?, Some(job.clone()));
+
+    assert!(owner.cancel_job(job.id, base + 2).await?);
+    assert!(!other.requeue_job(job.id, base + 3).await?);
+    assert_eq!(
+        owner.job(job.id).await?.map(|job| job.state),
+        Some("cancelled".to_owned())
+    );
+    assert!(owner.requeue_job(job.id, base + 4).await?);
+    let lease = owner
+        .lease_job("worker-a", base + 5, base + 100)
+        .await?
+        .ok_or("the owner leases its own job")?;
+    assert_eq!(lease.job.id, job.id);
+    Ok(())
 }
 
 #[tokio::test]
@@ -49,17 +124,23 @@ async fn postgres_operational_repository_contract_when_configured() -> Result<()
     let repository_a = PostgresOperationalRepository::new(url.clone(), account_a);
     let repository_b = PostgresOperationalRepository::new(url.clone(), account_b);
     let configuration = PostgresAccountConfigurationRepository::new(url, account_a);
-    verify_contract(&repository_a, &repository_b, &configuration).await
+    verify_contract(
+        SystemId::new(),
+        &repository_a,
+        &repository_b,
+        &configuration,
+    )
+    .await
 }
 
 #[allow(clippy::too_many_lines)]
 async fn verify_contract(
+    system_id: SystemId,
     repository: &dyn OperationalRepository,
     other_account: &dyn OperationalRepository,
     configuration: &dyn AccountConfigurationRepository,
 ) -> Result<(), Box<dyn Error>> {
     assert_ne!(repository.account_id(), other_account.account_id());
-    let system_id = SystemId::new();
     configuration.save_system(&system(system_id)).await?;
     let base = epoch_millis()?;
 
@@ -89,11 +170,9 @@ async fn verify_contract(
         repository.rollups(system_id, base, base + 1).await?,
         vec![rollup]
     );
-    assert!(
-        other_account
-            .rollups(system_id, base, base + 1)
-            .await?
-            .is_empty()
+    assert_eq!(
+        other_account.rollups(system_id, base, base + 1).await?,
+        [] as [pvlog_storage::RollupRecord; 0]
     );
 
     let daily = DailySummaryRecord {
@@ -163,6 +242,7 @@ async fn verify_contract(
         event_types: serde_json::json!(["alert.triggered"]),
         encryption_key_id: "key-1".to_owned(),
         encrypted_signing_secret: vec![1, 2, 3, 4],
+        verification_digest: None,
         created_at: base,
         updated_at: base,
     };
@@ -350,6 +430,7 @@ async fn create_sqlite_account(
     management: &std::path::Path,
     accounts: &std::path::Path,
     label: &str,
+    system_id: SystemId,
 ) -> Result<AccountId, Box<dyn Error>> {
     let id = AccountId::new();
     let mut connection = sqlite_connection(management).await?;
@@ -360,8 +441,8 @@ async fn create_sqlite_account(
         .execute(&mut connection)
         .await?;
     connection.close().await?;
-    SqliteAccountProvisioner::new(management.to_owned(), accounts.to_owned())
-        .provision(id)
+    SqliteSystemProvisioner::new(management.to_owned(), accounts.to_owned())
+        .provision(system_id, id)
         .await?;
     Ok(id)
 }

@@ -12,7 +12,7 @@ test.beforeEach(async ({ page }) => {
         user: { id: accountId, displayName: "Frank Gehann" },
         accountId,
         systemIds: [],
-        permissions: [],
+        permissions: ["instance_manage"],
         connectors: [],
       },
     }),
@@ -55,7 +55,7 @@ test.beforeEach(async ({ page }) => {
           id: "019505c8-7c85-7f0b-9bc3-2a3c4d5e6f72",
           name: "Administrator",
           kind: "built_in",
-          permissions: [],
+          permissions: ["instance_manage"],
           parentRoleIds: [],
           version: 1,
           createdAt: 1_720_000_000_000,
@@ -183,7 +183,7 @@ test("matches the dedicated administration frame at desktop and mobile widths", 
     "aria-current",
     "page",
   );
-  expect((await page.locator("aside").boundingBox())?.width).toBe(252);
+  expect((await page.locator("aside").boundingBox())?.width).toBe(224);
   await expect(page.getByText("Low yield vs. forecast")).toBeVisible();
   const accessibility = await new AxeBuilder({ page }).analyze();
   expect(accessibility.violations).toEqual([]);
@@ -191,7 +191,7 @@ test("matches the dedicated administration frame at desktop and mobile widths", 
   await page.setViewportSize({ width: 375, height: 812 });
   await expect(
     page.getByRole("navigation", { name: "Administration" }),
-  ).toBeHidden();
+  ).toBeVisible();
   await page.getByRole("button", { name: "Open navigation" }).click();
   await expect(
     page.getByRole("navigation", { name: "Administration" }),

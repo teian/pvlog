@@ -14,6 +14,8 @@ describe("DashboardPage", () => {
         async () =>
           new Response(
             JSON.stringify({
+              dataState: "stale",
+              systemCount: 1,
               observedAtEpochMillis: Date.now() - 120_000,
               ageSeconds: 120,
               freshnessThresholdSeconds: 60,
@@ -43,9 +45,7 @@ describe("DashboardPage", () => {
     );
     expect(await screen.findByText("Live data is stale")).toBeVisible();
     expect(
-      screen.getByText(
-        "Last data arrived 120 seconds ago; live values are withheld.",
-      ),
+      screen.getByText("Last reading 2 minutes ago; live values are withheld."),
     ).toBeVisible();
     expect(screen.getByText("Low generation")).toBeVisible();
   });

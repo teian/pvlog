@@ -13,6 +13,7 @@ export interface UseCategorySeriesDataParams {
   /** System whose telemetry is queried. */ systemId: string;
   /** Single field to query. */ field: SeriesField;
   /** Range length ending now, in milliseconds. */ durationMillis: number;
+  /** Offset of range end from now. */ endOffsetMillis?: number;
   /** Requested resolution; the server may return a coarser one. */
   resolution: ResolutionParam;
   /** IANA timezone used for calendar bucket boundaries. */ timezone: string;
@@ -26,6 +27,7 @@ export function useCategorySeriesData({
   systemId,
   field,
   durationMillis,
+  endOffsetMillis = 0,
   resolution,
   timezone,
   maximumPoints,
@@ -34,6 +36,7 @@ export function useCategorySeriesData({
   const query = useSeries({
     systemId,
     durationMillis,
+    endOffsetMillis,
     field,
     resolution,
     timezone,
@@ -42,7 +45,7 @@ export function useCategorySeriesData({
   const previousQuery = useSeries({
     systemId,
     durationMillis,
-    endOffsetMillis: durationMillis,
+    endOffsetMillis: endOffsetMillis + durationMillis,
     field,
     resolution,
     timezone,
@@ -70,6 +73,8 @@ export function useCategorySeriesData({
     values,
     summary,
     previousQuery,
+    previousSeries,
+    previousValues,
     previousSummary,
   };
 }

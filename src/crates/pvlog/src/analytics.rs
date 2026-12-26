@@ -11,22 +11,22 @@ use async_trait::async_trait;
 use pvlog_application::{
     AnalysisExportFormat, AnalysisExportRequest, AnalysisExportResult, Clock, DataQualityIssue,
     DataQualityPolicy, EnergyStatistics, ModernAnalyticsError, ModernAnalyticsUseCases,
-    QualitySample, QueryPlanRequest, RejectedIngestion, SeriesField, SeriesQueryError,
-    SeriesQueryService, StatisticsBucket, StatisticsPeriod, calculate_statistics,
-    detect_data_quality,
+    QualityReview, QualityReviewObservation, QualitySample, QueryPlanRequest, RejectedIngestion,
+    SeriesField, SeriesQueryError, SeriesQueryService, StatisticsBucket, StatisticsPeriod,
+    calculate_statistics, detect_data_quality, read_generation_counter,
 };
-use pvlog_domain::{AccountId, SystemId, UserId};
+use pvlog_domain::{AccountId, QualityFlags, SystemId, UserId};
 use pvlog_storage::{DatabaseTarget, ManagementRepository};
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 use sqlx::Row;
-#[cfg(feature = "postgres")]
-use sqlx::{Connection as _, PgConnection};
 
 use crate::analytics_series::{AccountSeriesRepository, SeriesScope};
 
 const MILLIS_PER_DAY: u64 = 86_400_000;
-const DEFAULT_EXPECTED_INTERVAL_MILLIS: u64 = 300_000;
-const SUSPECT_QUALITY_MASK: u32 = 0xFFFF;
+/// Only an explicit suspect mark makes a reading suspect. The other marks state
+/// where a value came from, such as energy derived from a lifetime counter, or
+/// have findings of their own, such as gaps and counter resets.
+const SUSPECT_QUALITY_MASK: u32 = QualityFlags::SUSPECT.bits() as u32;
 const AGGREGATE_LAG_THRESHOLD_MILLIS: u64 = 3_600_000;
 
 /// Serves the modern analytics endpoints from account telemetry storage.
@@ -123,6 +123,8 @@ impl ModernAnalyticsUseCases for StorageAnalyticsApi {
         end_epoch_millis: i64,
     ) -> Result<Vec<DataQualityIssue>, ModernAnalyticsError> {
         let account_id = self.authorize(actor, system_id).await?;
+        let interval = u64::try_from(self.quality_interval(account_id, system_id).await?)
+            .map_err(|_| ModernAnalyticsError::Unavailable)?;
         let samples = self
             .quality_samples(account_id, system_id, start_epoch_millis, end_epoch_millis)
             .await?;
@@ -140,13 +142,105 @@ impl ModernAnalyticsUseCases for StorageAnalyticsApi {
             watermark,
             now,
             DataQualityPolicy {
-                expected_interval_millis: DEFAULT_EXPECTED_INTERVAL_MILLIS,
-                interval_tolerance_millis: DEFAULT_EXPECTED_INTERVAL_MILLIS / 2,
+                expected_interval_millis: interval,
+                interval_tolerance_millis: interval / 2,
                 suspect_quality_mask: SUSPECT_QUALITY_MASK,
                 aggregate_lag_threshold_millis: AGGREGATE_LAG_THRESHOLD_MILLIS,
             },
         )
         .map_err(|_| ModernAnalyticsError::Invalid)
+    }
+
+    /// Counts received reporting intervals and returns up to 100 editable hot observations.
+    async fn quality_review(
+        &self,
+        actor: UserId,
+        system_id: SystemId,
+        start: i64,
+        end: i64,
+    ) -> Result<QualityReview, ModernAnalyticsError> {
+        let account_id = self.authorize(actor, system_id).await?;
+        let duration = end
+            .checked_sub(start)
+            .filter(|length| *length > 0 && *length <= 31 * 86_400_000)
+            .ok_or(ModernAnalyticsError::Invalid)?;
+        let interval = self.quality_interval(account_id, system_id).await?;
+        let (count, observations) = match &self.target {
+            DatabaseTarget::Sqlite {
+                management_path,
+                systems_dir,
+            } => {
+                #[cfg(feature = "sqlite")]
+                {
+                    let database = self
+                        .sqlite_system(management_path, systems_dir, system_id)
+                        .await?;
+                    let mut connection = database
+                        .acquire()
+                        .await
+                        .map_err(|_| ModernAnalyticsError::Unavailable)?;
+                    let count: i64 = sqlx::query_scalar("SELECT COUNT(DISTINCT ((measured_at-?)/?)) FROM telemetry_hot WHERE system_id=? AND measured_at>=? AND measured_at<?").bind(start).bind(interval).bind(id_blob(system_id)).bind(start).bind(end).fetch_one(&mut *connection).await.map_err(|_| ModernAnalyticsError::Unavailable)?;
+                    let rows = sqlx::query("SELECT observation_id,version,measured_at,source_identity,generation_power_watts FROM telemetry_hot WHERE system_id=? AND measured_at>=? AND measured_at<? ORDER BY measured_at DESC,observation_id LIMIT 100").bind(id_blob(system_id)).bind(start).bind(end).fetch_all(&mut *connection).await.map_err(|_| ModernAnalyticsError::Unavailable)?;
+                    let observations = rows
+                        .iter()
+                        .map(|row| {
+                            let raw: Vec<u8> = row.get("observation_id");
+                            Ok(QualityReviewObservation {
+                                id: uuid::Uuid::from_slice(&raw)
+                                    .map_err(|_| ModernAnalyticsError::Unavailable)?,
+                                version: row.get("version"),
+                                measured_at_epoch_millis: row.get("measured_at"),
+                                source_reference: row.get("source_identity"),
+                                generation_power_watts: row.get("generation_power_watts"),
+                            })
+                        })
+                        .collect::<Result<Vec<_>, ModernAnalyticsError>>()?;
+                    (count, observations)
+                }
+                #[cfg(not(feature = "sqlite"))]
+                {
+                    let _ = (management_path, systems_dir);
+                    return Err(ModernAnalyticsError::Unavailable);
+                }
+            }
+            DatabaseTarget::Postgres { url } => {
+                #[cfg(feature = "postgres")]
+                {
+                    let mut connection = pvlog_storage::postgres_connection(url)
+                        .await
+                        .map_err(|_| ModernAnalyticsError::Unavailable)?;
+                    let count: i64 = sqlx::query_scalar("SELECT COUNT(DISTINCT ((measured_at-$3)/$5)) FROM telemetry.hot_observations WHERE account_id=$1 AND system_id=$2 AND measured_at>=$3 AND measured_at<$4").bind(account_id.as_uuid()).bind(system_id.as_uuid()).bind(start).bind(end).bind(interval).fetch_one(&mut *connection).await.map_err(|_| ModernAnalyticsError::Unavailable)?;
+                    let rows = sqlx::query("SELECT observation_id,version::BIGINT AS version,measured_at,source_identity,generation_power_watts FROM telemetry.hot_observations WHERE account_id=$1 AND system_id=$2 AND measured_at>=$3 AND measured_at<$4 ORDER BY measured_at DESC,observation_id LIMIT 100").bind(account_id.as_uuid()).bind(system_id.as_uuid()).bind(start).bind(end).fetch_all(&mut *connection).await.map_err(|_| ModernAnalyticsError::Unavailable)?;
+                    connection
+                        .close()
+                        .await
+                        .map_err(|_| ModernAnalyticsError::Unavailable)?;
+                    let observations = rows
+                        .iter()
+                        .map(|row| QualityReviewObservation {
+                            id: row.get("observation_id"),
+                            version: row.get("version"),
+                            measured_at_epoch_millis: row.get("measured_at"),
+                            source_reference: row.get("source_identity"),
+                            generation_power_watts: row.get("generation_power_watts"),
+                        })
+                        .collect();
+                    (count, observations)
+                }
+                #[cfg(not(feature = "postgres"))]
+                {
+                    let _ = (url, account_id);
+                    return Err(ModernAnalyticsError::Unavailable);
+                }
+            }
+        };
+        let expected_intervals = (duration + interval - 1) / interval;
+        Ok(QualityReview {
+            expected_interval_millis: interval,
+            expected_intervals,
+            measured_intervals: count.min(expected_intervals),
+            observations,
+        })
     }
 
     /// Runs the series query and renders the result as CSV or JSON for download.
@@ -254,23 +348,28 @@ fn summary_bucket(
 }
 
 impl StorageAnalyticsApi {
-    /// Routes to the `SQLite` database of the given account, mapping any routing failure to unavailable.
+    /// Routes to the `SQLite` database of the given system, mapping any routing failure to unavailable.
     #[cfg(feature = "sqlite")]
-    async fn sqlite_account(
+    async fn sqlite_system(
         &self,
         management_path: &std::path::Path,
-        accounts_dir: &std::path::Path,
-        account_id: AccountId,
-    ) -> Result<pvlog_storage::RoutedSqliteAccount, ModernAnalyticsError> {
-        pvlog_storage::SqliteAccountPoolRouter::new(
+        systems_dir: &std::path::Path,
+        system_id: SystemId,
+    ) -> Result<pvlog_storage::RoutedSqliteSystem, ModernAnalyticsError> {
+        pvlog_storage::SqliteSystemPoolRouter::shared(
             management_path.to_path_buf(),
-            accounts_dir.to_path_buf(),
-            pvlog_storage::SqliteAccountPoolConfig::default(),
+            systems_dir.to_path_buf(),
         )
         .map_err(|_| ModernAnalyticsError::Unavailable)?
-        .route(account_id)
+        .route(system_id)
         .await
-        .map_err(|_| ModernAnalyticsError::Unavailable)
+        .map_err(|error| {
+            if error.is_missing_system() {
+                ModernAnalyticsError::NotFound
+            } else {
+                ModernAnalyticsError::Unavailable
+            }
+        })
     }
 
     /// Returns the statistics buckets of the summaries that fall within the period ending at the latest summary date.
@@ -303,12 +402,12 @@ impl StorageAnalyticsApi {
         match &self.target {
             DatabaseTarget::Sqlite {
                 management_path,
-                accounts_dir,
+                systems_dir,
             } => {
                 #[cfg(feature = "sqlite")]
                 {
                     let account = self
-                        .sqlite_account(management_path, accounts_dir, account_id)
+                        .sqlite_system(management_path, systems_dir, system_id)
                         .await?;
                     let mut connection = account
                         .acquire()
@@ -330,8 +429,8 @@ impl StorageAnalyticsApi {
                         .map(|row| {
                             (
                                 row.get::<String, _>("local_date"),
-                                row.try_get("generation_energy_wh").ok(),
-                                row.try_get("consumption_energy_wh").ok(),
+                                row.try_get("generation_energy_wh").ok().flatten(),
+                                row.try_get("consumption_energy_wh").ok().flatten(),
                                 row.try_get("coverage_basis_points").unwrap_or_default(),
                             )
                         })
@@ -339,14 +438,14 @@ impl StorageAnalyticsApi {
                 }
                 #[cfg(not(feature = "sqlite"))]
                 {
-                    let _ = (management_path, accounts_dir, account_id, system_id);
+                    let _ = (management_path, systems_dir, account_id, system_id);
                     Err(ModernAnalyticsError::Unavailable)
                 }
             }
             DatabaseTarget::Postgres { url } => {
                 #[cfg(feature = "postgres")]
                 {
-                    let mut connection = PgConnection::connect(url)
+                    let mut connection = pvlog_storage::postgres_connection(url)
                         .await
                         .map_err(|_| ModernAnalyticsError::Unavailable)?;
                     let rows = sqlx::query(
@@ -359,7 +458,7 @@ impl StorageAnalyticsApi {
                     )
                     .bind(account_id.as_uuid())
                     .bind(system_id.as_uuid())
-                    .fetch_all(&mut connection)
+                    .fetch_all(&mut *connection)
                     .await
                     .map_err(|_| ModernAnalyticsError::Unavailable)?;
                     connection
@@ -371,8 +470,8 @@ impl StorageAnalyticsApi {
                         .map(|row| {
                             (
                                 row.get::<String, _>("local_date"),
-                                row.try_get("generation_energy_wh").ok(),
-                                row.try_get("consumption_energy_wh").ok(),
+                                row.try_get("generation_energy_wh").ok().flatten(),
+                                row.try_get("consumption_energy_wh").ok().flatten(),
                                 row.try_get("coverage_basis_points").unwrap_or_default(),
                             )
                         })
@@ -396,12 +495,12 @@ impl StorageAnalyticsApi {
         match &self.target {
             DatabaseTarget::Sqlite {
                 management_path,
-                accounts_dir,
+                systems_dir,
             } => {
                 #[cfg(feature = "sqlite")]
                 {
                     let account = self
-                        .sqlite_account(management_path, accounts_dir, account_id)
+                        .sqlite_system(management_path, systems_dir, system_id)
                         .await?;
                     let mut connection = account
                         .acquire()
@@ -421,14 +520,14 @@ impl StorageAnalyticsApi {
                 }
                 #[cfg(not(feature = "sqlite"))]
                 {
-                    let _ = (management_path, accounts_dir, account_id, system_id);
+                    let _ = (management_path, systems_dir, account_id, system_id);
                     Ok(None)
                 }
             }
             DatabaseTarget::Postgres { url } => {
                 #[cfg(feature = "postgres")]
                 {
-                    let mut connection = PgConnection::connect(url)
+                    let mut connection = pvlog_storage::postgres_connection(url)
                         .await
                         .map_err(|_| ModernAnalyticsError::Unavailable)?;
                     let total: Option<i64> = sqlx::query_scalar(
@@ -438,7 +537,7 @@ impl StorageAnalyticsApi {
                     )
                     .bind(account_id.as_uuid())
                     .bind(system_id.as_uuid())
-                    .fetch_one(&mut connection)
+                    .fetch_one(&mut *connection)
                     .await
                     .map_err(|_| ModernAnalyticsError::Unavailable)?;
                     connection
@@ -458,7 +557,60 @@ impl StorageAnalyticsApi {
         }
     }
 
-    /// Loads hot samples in the range as quality samples; yields none for `PostgreSQL`.
+    /// Reads the configured reporting interval shared by issue detection and coverage.
+    async fn quality_interval(
+        &self,
+        account_id: AccountId,
+        system_id: SystemId,
+    ) -> Result<i64, ModernAnalyticsError> {
+        use pvlog_storage::AccountConfigurationRepository as _;
+        let record = match &self.target {
+            DatabaseTarget::Sqlite {
+                management_path,
+                systems_dir,
+            } => {
+                #[cfg(feature = "sqlite")]
+                {
+                    let database = self
+                        .sqlite_system(management_path, systems_dir, system_id)
+                        .await?;
+                    pvlog_storage::SqliteAccountConfigurationRepository::new(database)
+                        .system(system_id)
+                        .await
+                }
+                #[cfg(not(feature = "sqlite"))]
+                {
+                    let _ = (management_path, systems_dir);
+                    return Err(ModernAnalyticsError::Unavailable);
+                }
+            }
+            DatabaseTarget::Postgres { url } => {
+                #[cfg(feature = "postgres")]
+                {
+                    pvlog_storage::PostgresAccountConfigurationRepository::new(
+                        url.clone(),
+                        account_id,
+                    )
+                    .system(system_id)
+                    .await
+                }
+                #[cfg(not(feature = "postgres"))]
+                {
+                    let _ = (url, account_id);
+                    return Err(ModernAnalyticsError::Unavailable);
+                }
+            }
+        }
+        .map_err(|_| ModernAnalyticsError::Unavailable)?
+        .ok_or(ModernAnalyticsError::NotFound)?;
+        record
+            .status_interval_seconds
+            .checked_mul(1000)
+            .filter(|interval| *interval > 0)
+            .ok_or(ModernAnalyticsError::Unavailable)
+    }
+
+    /// Loads hot samples in the range as quality samples.
     async fn quality_samples(
         &self,
         account_id: AccountId,
@@ -469,21 +621,21 @@ impl StorageAnalyticsApi {
         match &self.target {
             DatabaseTarget::Sqlite {
                 management_path,
-                accounts_dir,
+                systems_dir,
             } => {
                 #[cfg(feature = "sqlite")]
                 {
                     let account = self
-                        .sqlite_account(management_path, accounts_dir, account_id)
+                        .sqlite_system(management_path, systems_dir, system_id)
                         .await?;
                     let mut connection = account
                         .acquire()
                         .await
                         .map_err(|_| ModernAnalyticsError::Unavailable)?;
                     let rows = sqlx::query(
-                        "SELECT measured_at,source_identity,quality_flags,generation_lifetime_wh,\
+                        "SELECT measured_at,source_identity,quality_flags,generation_lifetime_wh,generation_power_watts,\
                          canonical_hash FROM telemetry_hot WHERE system_id=? \
-                         AND measured_at>=? AND measured_at<? ORDER BY measured_at,observation_id",
+                         AND measured_at>=? AND measured_at<? ORDER BY measured_at,source_identity,observation_id",
                     )
                     .bind(id_blob(system_id))
                     .bind(start_epoch_millis)
@@ -504,25 +656,67 @@ impl StorageAnalyticsApi {
                                 .ok()
                                 .and_then(|flags| u32::try_from(flags).ok())
                                 .unwrap_or_default(),
-                            cumulative_energy_wh: row
-                                .try_get::<i64, _>("generation_lifetime_wh")
-                                .ok()
-                                .and_then(|value| u64::try_from(value).ok()),
+                            cumulative_energy_wh: read_generation_counter(
+                                row.try_get("generation_lifetime_wh").ok().flatten(),
+                            )
+                            .and_then(|value| u64::try_from(value).ok()),
+                            generation_power_watts: row.get("generation_power_watts"),
                             counter_reset_sequence: None,
                         })
                         .collect())
                 }
                 #[cfg(not(feature = "sqlite"))]
                 {
-                    let _ = (management_path, accounts_dir, account_id, system_id);
+                    let _ = (management_path, systems_dir, account_id, system_id);
                     Ok(Vec::new())
                 }
             }
-            DatabaseTarget::Postgres { .. } => Ok(Vec::new()),
+            DatabaseTarget::Postgres { url } => {
+                #[cfg(feature = "postgres")]
+                {
+                    let mut connection = pvlog_storage::postgres_connection(url)
+                        .await
+                        .map_err(|_| ModernAnalyticsError::Unavailable)?;
+                    let rows = sqlx::query(
+                        "SELECT measured_at, source_identity, quality_flags, generation_lifetime_wh, generation_power_watts, canonical_hash
+                         FROM telemetry.hot_observations WHERE account_id=$1 AND system_id=$2
+                         AND measured_at >= $3 AND measured_at < $4 ORDER BY measured_at, source_identity, observation_id",
+                    )
+                    .bind(account_id.as_uuid()).bind(system_id.as_uuid())
+                    .bind(start_epoch_millis).bind(end_epoch_millis)
+                    .fetch_all(&mut *connection).await.map_err(|_| ModernAnalyticsError::Unavailable)?;
+                    Ok(rows
+                        .iter()
+                        .map(|row| QualitySample {
+                            timestamp_epoch_millis: row.get("measured_at"),
+                            source_reference: row.get("source_identity"),
+                            value_fingerprint: fingerprint(
+                                row.try_get::<Vec<u8>, _>("canonical_hash").ok().as_deref(),
+                            ),
+                            quality_flags: row
+                                .try_get::<i32, _>("quality_flags")
+                                .ok()
+                                .and_then(|flags| u32::try_from(flags).ok())
+                                .unwrap_or_default(),
+                            cumulative_energy_wh: read_generation_counter(
+                                row.try_get("generation_lifetime_wh").ok().flatten(),
+                            )
+                            .and_then(|value| u64::try_from(value).ok()),
+                            generation_power_watts: row.get("generation_power_watts"),
+                            counter_reset_sequence: None,
+                        })
+                        .collect())
+                }
+                #[cfg(not(feature = "postgres"))]
+                {
+                    let _ = (url, account_id);
+                    Ok(Vec::new())
+                }
+            }
         }
     }
 
-    /// Loads rejected-ingestion quality events in the range; yields none for `PostgreSQL`.
+    /// Loads rejected-ingestion quality events in the range.
     async fn rejected_ingestions(
         &self,
         account_id: AccountId,
@@ -533,12 +727,12 @@ impl StorageAnalyticsApi {
         match &self.target {
             DatabaseTarget::Sqlite {
                 management_path,
-                accounts_dir,
+                systems_dir,
             } => {
                 #[cfg(feature = "sqlite")]
                 {
                     let account = self
-                        .sqlite_account(management_path, accounts_dir, account_id)
+                        .sqlite_system(management_path, systems_dir, system_id)
                         .await?;
                     let mut connection = account
                         .acquire()
@@ -566,11 +760,43 @@ impl StorageAnalyticsApi {
                 }
                 #[cfg(not(feature = "sqlite"))]
                 {
-                    let _ = (management_path, accounts_dir, account_id, system_id);
+                    let _ = (management_path, systems_dir, account_id, system_id);
                     Ok(Vec::new())
                 }
             }
-            DatabaseTarget::Postgres { .. } => Ok(Vec::new()),
+            DatabaseTarget::Postgres { url } => {
+                #[cfg(feature = "postgres")]
+                {
+                    let mut connection = pvlog_storage::postgres_connection(url)
+                        .await
+                        .map_err(|_| ModernAnalyticsError::Unavailable)?;
+                    let rows = sqlx::query(
+                        "SELECT range_start, quality_kind FROM telemetry.data_quality_events
+                         WHERE account_id=$1 AND system_id=$2 AND quality_kind='rejected_ingestion'
+                         AND range_start >= $3 AND range_start < $4 ORDER BY range_start",
+                    )
+                    .bind(account_id.as_uuid())
+                    .bind(system_id.as_uuid())
+                    .bind(start_epoch_millis)
+                    .bind(end_epoch_millis)
+                    .fetch_all(&mut *connection)
+                    .await
+                    .map_err(|_| ModernAnalyticsError::Unavailable)?;
+                    Ok(rows
+                        .iter()
+                        .map(|row| RejectedIngestion {
+                            timestamp_epoch_millis: row.get("range_start"),
+                            source_reference: String::new(),
+                            reason_code: row.get("quality_kind"),
+                        })
+                        .collect())
+                }
+                #[cfg(not(feature = "postgres"))]
+                {
+                    let _ = (url, account_id);
+                    Ok(Vec::new())
+                }
+            }
         }
     }
 
@@ -583,12 +809,12 @@ impl StorageAnalyticsApi {
         match &self.target {
             DatabaseTarget::Sqlite {
                 management_path,
-                accounts_dir,
+                systems_dir,
             } => {
                 #[cfg(feature = "sqlite")]
                 {
                     let account = self
-                        .sqlite_account(management_path, accounts_dir, account_id)
+                        .sqlite_system(management_path, systems_dir, system_id)
                         .await?;
                     let mut connection = account
                         .acquire()
@@ -604,11 +830,26 @@ impl StorageAnalyticsApi {
                 }
                 #[cfg(not(feature = "sqlite"))]
                 {
-                    let _ = (management_path, accounts_dir, account_id, system_id);
+                    let _ = (management_path, systems_dir, account_id, system_id);
                     Ok(None)
                 }
             }
-            DatabaseTarget::Postgres { .. } => Ok(None),
+            DatabaseTarget::Postgres { url } => {
+                #[cfg(feature = "postgres")]
+                {
+                    let mut connection = pvlog_storage::postgres_connection(url)
+                        .await
+                        .map_err(|_| ModernAnalyticsError::Unavailable)?;
+                    sqlx::query_scalar("SELECT MAX(bucket_end) FROM telemetry.rollups WHERE account_id=$1 AND system_id=$2")
+                        .bind(account_id.as_uuid()).bind(system_id.as_uuid())
+                        .fetch_one(&mut *connection).await.map_err(|_| ModernAnalyticsError::Unavailable)
+                }
+                #[cfg(not(feature = "postgres"))]
+                {
+                    let _ = (url, account_id);
+                    Ok(None)
+                }
+            }
         }
     }
 }

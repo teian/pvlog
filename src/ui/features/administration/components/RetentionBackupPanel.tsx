@@ -1,36 +1,50 @@
 import { useRetentionBackupSettings } from "@/features/administration/hooks/useAdministration";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-  Skeleton,
-} from "@/shared/components";
+import { scheduleSummary } from "@/features/administration/utils/backupSchedule";
+import { ViewerPanel } from "@/shared/components";
 import { useTranslation } from "react-i18next";
+import { AdministrationQueryState } from "./AdministrationQueryState";
+import { OperationsPanel } from "./OperationsPanel";
 import { RetentionBackupSettingsForm } from "./RetentionBackupSettingsForm";
+import { RetentionOperationalPanel } from "./RetentionOperationalPanel";
 
-/** Displays persisted retention and backup controls. */
-export function RetentionBackupPanel() {
+/**
+ * Displays retention and backup settings, followed by the operational state
+ * with the saved schedule.
+ *
+ * @param props - Component properties.
+ * @param props.accountId - Active account identifier.
+ * @returns The panels of the retention and backup section.
+ */
+export function RetentionBackupPanel({
+  accountId,
+}: {
+  accountId: string | null | undefined;
+}) {
   const { t } = useTranslation();
   const query = useRetentionBackupSettings();
   return (
-    <Card>
-      <CardHeader className="border-b">
-        <CardTitle>{t("administration.retention.title")}</CardTitle>
-        <CardDescription>
-          {t("administration.retention.description")}
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        {query.isLoading ? <Skeleton className="h-28" /> : null}
+    <>
+      <ViewerPanel
+        description={t("administration.retention.description")}
+        title={t("administration.retention.title")}
+      >
+        <AdministrationQueryState query={query} />
         {query.data ? (
           <RetentionBackupSettingsForm
             initial={query.data}
             key={query.data.updatedAtEpochMillis}
           />
         ) : null}
-      </CardContent>
-    </Card>
+      </ViewerPanel>
+      {query.data ? (
+        <RetentionOperationalPanel
+          accountId={accountId}
+          automaticBackupsEnabled={query.data.automaticBackupsEnabled}
+          summary={scheduleSummary(query.data, t)}
+        />
+      ) : (
+        <OperationsPanel accountId={accountId} />
+      )}
+    </>
   );
 }

@@ -8,9 +8,9 @@ use pvlog_domain::{
 use pvlog_storage::{
     AccountConfigurationRepository, CorrectionRecord, DatabaseTarget, IdempotencyOutcome,
     IdempotencyRecord, ObservationInsertOutcome, PostgresAccountConfigurationRepository,
-    PostgresTelemetryRepository, SqliteAccountConfigurationRepository, SqliteAccountPoolConfig,
-    SqliteAccountPoolRouter, SqliteAccountProvisioner, SqliteTelemetryRepository,
-    StoredObservation, SystemConfigurationRecord, TelemetryRepository, TelemetryRepositoryError,
+    PostgresTelemetryRepository, SqliteAccountConfigurationRepository, SqliteSystemPoolConfig,
+    SqliteSystemPoolRouter, SqliteSystemProvisioner, SqliteTelemetryRepository, StoredObservation,
+    SystemConfigurationRecord, TelemetryRepository, TelemetryRepositoryError,
     TransactionalObservation, apply_migrations,
 };
 use sqlx::{Connection as _, PgConnection, SqliteConnection, sqlite::SqliteConnectOptions};
@@ -24,15 +24,15 @@ async fn sqlite_telemetry_repository_contract() -> Result<(), Box<dyn Error>> {
     let accounts = directory.path().join("accounts");
     apply_migrations(&DatabaseTarget::Sqlite {
         management_path: management.clone(),
-        accounts_dir: accounts.clone(),
+        systems_dir: accounts.clone(),
     })
     .await?;
-    let account_a = create_sqlite_account(&management, &accounts, "a").await?;
-    let account_b = create_sqlite_account(&management, &accounts, "b").await?;
+    let system_a = create_sqlite_account(&management, &accounts, "a").await?;
+    let system_b = create_sqlite_account(&management, &accounts, "b").await?;
     let router =
-        SqliteAccountPoolRouter::new(management, accounts, SqliteAccountPoolConfig::default())?;
-    let routed_a = router.route(account_a).await?;
-    let routed_b = router.route(account_b).await?;
+        SqliteSystemPoolRouter::new(management, accounts, SqliteSystemPoolConfig::default())?;
+    let routed_a = router.route(system_a).await?;
+    let routed_b = router.route(system_b).await?;
     let telemetry_a = SqliteTelemetryRepository::new(routed_a.clone());
     let telemetry_b = SqliteTelemetryRepository::new(routed_b.clone());
     let configuration_a = SqliteAccountConfigurationRepository::new(routed_a);
@@ -116,11 +116,11 @@ async fn verify_contract(
         repository.observations(system_id, base, base + 10).await?,
         vec![first.clone()]
     );
-    assert!(
+    assert_eq!(
         other_account
             .observations(system_id, base, base + 20)
-            .await?
-            .is_empty()
+            .await?,
+        [] as [pvlog_storage::StoredObservation; 0]
     );
 
     let idempotency = IdempotencyRecord {
@@ -240,6 +240,58 @@ async fn verify_contract(
         repository.observations(system_id, base, base).await,
         Err(TelemetryRepositoryError::InvalidRange)
     ));
+    accepts_any_month(repository, system_id).await
+}
+
+/// Readings are stored whatever month they were measured in, also in months
+/// the database was not prepared for when it was set up.
+async fn accepts_any_month(
+    repository: &dyn TelemetryRepository,
+    system_id: SystemId,
+) -> Result<(), Box<dyn Error>> {
+    // Noon of 1 June of 2009, 2011 and 2012, and of 2041.
+    let [single, first, second, future] = [
+        1_243_857_600_000,
+        1_306_929_600_000,
+        1_338_552_000_000,
+        2_253_700_800_000,
+    ];
+    assert_eq!(
+        repository
+            .insert_observation(&observation(system_id, single, "source-old", [11_u8; 32]))
+            .await?,
+        ObservationInsertOutcome::Inserted
+    );
+    let batch = [
+        observation(system_id, first, "source-old-1", [12_u8; 32]),
+        observation(system_id, second, "source-old-2", [13_u8; 32]),
+    ];
+    assert_eq!(
+        repository.insert_observations_atomic(&batch).await?,
+        [ObservationInsertOutcome::Inserted; 2]
+    );
+    assert_eq!(
+        repository
+            .insert_observation_transactional(&TransactionalObservation {
+                observation: observation(system_id, future, "source-future", [14_u8; 32]),
+                invalidation_id: Uuid::now_v7(),
+                audit_id: AuditEventId::new(),
+                actor_id: UserId::new(),
+                request_id: RequestId::new(),
+                event_hash: [15_u8; 32],
+            })
+            .await?,
+        ObservationInsertOutcome::Inserted
+    );
+    for measured_at in [single, first, second, future] {
+        assert_eq!(
+            repository
+                .observations(system_id, measured_at, measured_at + 1)
+                .await?
+                .len(),
+            1
+        );
+    }
     Ok(())
 }
 
@@ -265,6 +317,8 @@ fn observation(
         provenance: serde_json::json!({"source": "contract"}),
         canonical_hash,
         version: 1,
+        data_source_id: None,
+        measurements: pvlog_storage::StoredMeasurements::default(),
     }
 }
 
@@ -278,10 +332,11 @@ fn epoch_millis() -> Result<i64, Box<dyn Error>> {
 
 async fn create_sqlite_account(
     management_path: &std::path::Path,
-    accounts_dir: &std::path::Path,
+    systems_dir: &std::path::Path,
     label: &str,
-) -> Result<AccountId, Box<dyn Error>> {
+) -> Result<SystemId, Box<dyn Error>> {
     let account_id = AccountId::new();
+    let system_id = SystemId::new();
     let mut management = SqliteConnection::connect_with(
         &SqliteConnectOptions::new()
             .filename(management_path)
@@ -299,10 +354,10 @@ async fn create_sqlite_account(
     .execute(&mut management)
     .await?;
     management.close().await?;
-    SqliteAccountProvisioner::new(management_path.to_owned(), accounts_dir.to_owned())
-        .provision(account_id)
+    SqliteSystemProvisioner::new(management_path.to_owned(), systems_dir.to_owned())
+        .provision(system_id, account_id)
         .await?;
-    Ok(account_id)
+    Ok(system_id)
 }
 
 async fn create_postgres_account(url: &str, label: &str) -> Result<AccountId, Box<dyn Error>> {

@@ -6,7 +6,7 @@
 
 use axum::{
     Extension, Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
@@ -22,22 +22,29 @@ use crate::{
     authorization::principal_identity, problem::Problem,
 };
 
-/// One measurement channel and the equipment it is bound to.
+/// One measurement channel, what its values mean and the equipment it is bound to.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChannelResponse {
     pub id: Uuid,
     pub channel_key: String,
     pub display_name: String,
+    /// `integer`, `decimal`, `boolean`, or `counter`.
+    pub data_type: String,
     pub unit: String,
-    /// `unassigned`, `plant`, `inverter`, or `string`.
+    /// Decimal places of `last_value`: a value of 1234 at scale 2 is 12.34.
+    pub scale: i32,
+    /// `mean`, `sum`, `min`, `max`, `last`, or `counter_delta`.
+    pub aggregation: String,
+    /// `unassigned`, `plant`, `inverter`, `tracker`, `meter`, `battery`, `sensor` or `string`.
     pub target_kind: String,
-    /// Equipment identifier for the `inverter` and `string` targets.
+    /// Equipment identifier for the bound target.
     pub target_id: Option<Uuid>,
-    pub tracks_power: bool,
-    pub tracks_energy: bool,
+    /// Source profile that delivered the key; labels status codes.
+    pub source_profile: Option<String>,
     pub discovered_at_epoch_millis: Option<i64>,
     pub last_value_at_epoch_millis: Option<i64>,
+    /// Newest value as a scaled integer.
     pub last_value: Option<i64>,
 }
 
@@ -47,13 +54,62 @@ pub struct ChannelResponse {
 pub struct ChannelBindingInput {
     pub target_kind: String,
     pub target_id: Option<Uuid>,
-    pub tracks_power: bool,
-    pub tracks_energy: bool,
     pub display_name: Option<String>,
+    /// How a period of values is reduced; the stored kind is kept when absent.
+    pub aggregation: Option<String>,
+}
+
+/// Which aggregates of bound channels to read.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelAggregateQuery {
+    /// `plant`, `inverter`, `tracker`, `meter`, `battery`, `sensor` or `string`.
+    pub target_kind: String,
+    /// Equipment identifier for non-plant targets.
+    pub target_id: Option<Uuid>,
+    /// `fifteen_minute`, `hour`, `day`, `month`, or `year`.
+    pub resolution: String,
+    /// Start of the range in epoch milliseconds, inclusive.
+    pub from: i64,
+    /// End of the range in epoch milliseconds, exclusive.
+    pub to: i64,
+}
+
+/// The aggregates of one channel bound to the requested target.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelAggregateResponse {
+    pub channel_key: String,
+    pub display_name: String,
+    pub unit: String,
+    /// Decimal places of every value in `buckets`.
+    pub scale: i32,
+    pub aggregation: String,
+    pub buckets: Vec<ChannelAggregateBucket>,
+}
+
+/// What a channel reports for one local-calendar bucket.
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelAggregateBucket {
+    pub start_epoch_millis: i64,
+    pub end_epoch_millis: i64,
+    /// The bucket reduced by the channel's aggregation kind. Absent for a
+    /// counter whose first value in the bucket has no predecessor.
+    pub value: Option<i64>,
+    pub minimum: i64,
+    pub maximum: i64,
+    pub point_count: i64,
 }
 
 #[async_trait::async_trait]
 pub trait ChannelApiUseCases: Send + Sync {
+    /// Reads the aggregates of the channels bound to one target, per channel.
+    async fn aggregates(
+        &self,
+        system_id: SystemId,
+        query: ChannelAggregateQuery,
+    ) -> Result<Vec<ChannelAggregateResponse>, ChannelApiError>;
     /// Lists the active channels of a system.
     async fn list(&self, system_id: SystemId) -> Result<Vec<ChannelResponse>, ChannelApiError>;
     /// Binds a channel to a target (plant, inverter, string, or unassigned) and returns the updated channel.
@@ -82,6 +138,10 @@ pub fn channels_router(
     Router::new()
         .route("/api/v1/systems/{system_id}/channels", get(list))
         .route(
+            "/api/v1/systems/{system_id}/channel-aggregates",
+            get(aggregates),
+        )
+        .route(
             "/api/v1/systems/{system_id}/channels/{channel_key}",
             axum::routing::put(bind).delete(remove),
         )
@@ -99,6 +159,43 @@ async fn list(
 ) -> Result<Json<Vec<ChannelResponse>>, ChannelApiError> {
     authorize(&state, principal, system_id, false, "system.channel.list").await?;
     Ok(Json(state.service.list(system_id).await?))
+}
+
+/// Handles the aggregate route after a read authorization check, refusing an
+/// unknown resolution, a target without its identifier and an empty range.
+async fn aggregates(
+    State(state): State<ChannelState>,
+    principal: Option<Extension<RequestPrincipal>>,
+    Path(system_id): Path<SystemId>,
+    Query(query): Query<ChannelAggregateQuery>,
+) -> Result<Json<Vec<ChannelAggregateResponse>>, ChannelApiError> {
+    authorize(
+        &state,
+        principal,
+        system_id,
+        false,
+        "system.channel.aggregates",
+    )
+    .await?;
+    if !matches!(
+        query.resolution.as_str(),
+        "fifteen_minute" | "hour" | "day" | "month" | "year"
+    ) {
+        return Err(ChannelApiError::InvalidInput("unknown_resolution"));
+    }
+    match (query.target_kind.as_str(), query.target_id) {
+        ("plant", None)
+        | ("inverter" | "tracker" | "meter" | "battery" | "sensor" | "string", Some(_)) => {}
+        ("plant", Some(_)) => return Err(ChannelApiError::InvalidInput("target_id_not_allowed")),
+        ("inverter" | "tracker" | "meter" | "battery" | "sensor" | "string", None) => {
+            return Err(ChannelApiError::InvalidInput("target_id_required"));
+        }
+        _ => return Err(ChannelApiError::InvalidInput("unknown_target_kind")),
+    }
+    if query.to <= query.from {
+        return Err(ChannelApiError::InvalidInput("empty_range"));
+    }
+    Ok(Json(state.service.aggregates(system_id, query).await?))
 }
 
 /// Handles the channel binding route: authorizes the write, validates the target, then stores it.
@@ -129,16 +226,28 @@ async fn remove(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Rejects a binding whose target kind and identifier contradict each other.
+/// Rejects a binding whose target kind and identifier contradict each other
+/// or whose aggregation kind is unknown.
 fn validate(input: &ChannelBindingInput) -> Result<(), ChannelApiError> {
+    if input.aggregation.as_deref().is_some_and(|kind| {
+        !matches!(
+            kind,
+            "mean" | "sum" | "min" | "max" | "last" | "counter_delta"
+        )
+    }) {
+        return Err(ChannelApiError::InvalidInput("unknown_aggregation"));
+    }
     match input.target_kind.as_str() {
-        "inverter" | "string" if input.target_id.is_none() => {
+        "inverter" | "tracker" | "meter" | "battery" | "sensor" | "string"
+            if input.target_id.is_none() =>
+        {
             Err(ChannelApiError::InvalidInput("target_id_required"))
         }
         "unassigned" | "plant" if input.target_id.is_some() => {
             Err(ChannelApiError::InvalidInput("target_id_not_allowed"))
         }
-        "unassigned" | "plant" | "inverter" | "string" => Ok(()),
+        "unassigned" | "plant" | "inverter" | "tracker" | "meter" | "battery" | "sensor"
+        | "string" => Ok(()),
         _ => Err(ChannelApiError::InvalidInput("unknown_target_kind")),
     }
 }

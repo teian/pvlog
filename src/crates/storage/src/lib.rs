@@ -17,20 +17,36 @@ use thiserror::Error;
 mod account_repository;
 mod administration_repository;
 mod browser_session_repository;
+mod channel_repository;
 mod compaction;
+mod daily_summary_repository;
+mod data_source_repository;
+mod device_event_repository;
+mod device_schema_repository;
+mod discovery_repository;
 mod external_identity_repository;
+mod history_import_repository;
+mod ingest_repository;
 mod integrity_planner;
 mod job_dispatch;
+#[cfg(feature = "sqlite")]
+mod legacy_split;
+#[cfg(feature = "sqlite")]
+mod management_pool;
 mod management_repository;
 mod merged_reader;
 mod migrations;
 mod operational_repository;
 mod overlay_folding;
+mod passkey_repository;
+#[cfg(feature = "postgres")]
+mod postgres_pool;
 #[cfg(feature = "sqlite")]
 mod provisioning;
 mod rbac_repository;
 mod rollup_builder;
 mod segment_codec;
+mod setup_repository;
 #[cfg(feature = "sqlite")]
 mod sqlite_projection;
 #[cfg(feature = "sqlite")]
@@ -48,8 +64,8 @@ pub use account_repository::PostgresAccountConfigurationRepository;
 pub use account_repository::SqliteAccountConfigurationRepository;
 pub use account_repository::{
     AccountAuditRecord, AccountConfigurationRepository, AccountRepositoryError,
-    ChannelDefinitionRecord, EquipmentRecord, InverterRecord, PvStringRecord,
-    SystemConfigurationRecord, TariffRecord,
+    ChannelDefinitionRecord, EquipmentRecord, InverterRecord, InverterTrackerRecord,
+    PvStringRecord, SystemConfigurationRecord, TariffRecord,
 };
 #[cfg(feature = "postgres")]
 pub use administration_repository::PostgresAdministrationRepository;
@@ -58,17 +74,74 @@ pub use administration_repository::SqliteAdministrationRepository;
 pub use administration_repository::{
     AdministrationRepository, AdministrationRepositoryError, GlobalConfigurationRecord,
 };
+#[cfg(feature = "postgres")]
+pub use channel_repository::PostgresChannelRepository;
+#[cfg(feature = "sqlite")]
+pub use channel_repository::SqliteChannelRepository;
+pub use channel_repository::{
+    ChannelBindingRecord, ChannelRecord, ChannelRegistration, ChannelRepository,
+    ChannelRollupRecord, ChannelValueRecord, PendingChannelRollup, ReadingChannelValues,
+};
 pub use compaction::{
     CompactionError, CompactionKey, CompactionPhase, CompactionRepository, CompactionService,
+};
+#[cfg(feature = "postgres")]
+pub use daily_summary_repository::PostgresDailySummaryRepository;
+#[cfg(feature = "sqlite")]
+pub use daily_summary_repository::SqliteDailySummaryRepository;
+pub use daily_summary_repository::{
+    ComputedDailySummaryRecord, DailySummaryRepository, SourceDailySummaryRecord,
+};
+#[cfg(feature = "postgres")]
+pub use data_source_repository::PostgresDataSourceRepository;
+#[cfg(feature = "sqlite")]
+pub use data_source_repository::SqliteDataSourceRepository;
+pub use data_source_repository::{
+    DataSourceActivity, DataSourceRecord, DataSourceRepository, TestReadingRecord,
+};
+#[cfg(feature = "postgres")]
+pub use device_event_repository::PostgresDeviceEventRepository;
+#[cfg(feature = "sqlite")]
+pub use device_event_repository::SqliteDeviceEventRepository;
+pub use device_event_repository::{
+    DeviceEventDetails, DeviceEventFilter, DeviceEventRecord, DeviceEventRepository,
+};
+#[cfg(feature = "postgres")]
+pub use device_schema_repository::PostgresDeviceSchemaRepository;
+#[cfg(feature = "sqlite")]
+pub use device_schema_repository::SqliteDeviceSchemaRepository;
+pub use device_schema_repository::{DeviceSchemaRecord, DeviceSchemaRepository};
+pub use discovery_repository::PostgresDiscoveryRepository;
+#[cfg(feature = "sqlite")]
+pub use discovery_repository::SqliteDiscoveryRepository;
+pub use discovery_repository::{
+    DiscoveredDeviceRecord, DiscoveryProposalRecord, DiscoveryRepository, ReportedDeviceRecord,
+    StoredReportedDevice,
 };
 #[cfg(feature = "postgres")]
 pub use external_identity_repository::PostgresExternalIdentityRepository;
 #[cfg(feature = "sqlite")]
 pub use external_identity_repository::SqliteExternalIdentityRepository;
+#[cfg(feature = "postgres")]
+pub use history_import_repository::PostgresHistoryImportRepository;
+#[cfg(feature = "sqlite")]
+pub use history_import_repository::SqliteHistoryImportRepository;
+pub use history_import_repository::{HistoryImportRecord, HistoryImportRepository};
+#[cfg(feature = "postgres")]
+pub use ingest_repository::PostgresIngestRepository;
+#[cfg(feature = "sqlite")]
+pub use ingest_repository::SqliteIngestRepository;
+pub use ingest_repository::{
+    DeviceCounters, ENERGY_SAMPLE_ORIGIN, EnergySampleFilter, EnergySampleRecord,
+    IMPORT_SOURCE_KIND, INGESTION_SOURCE_KIND, IngestRepository, IngestionMarkRecord,
+    ObservationUpsert, StoredReading, UpsertOutcome,
+};
 pub use integrity_planner::{
     IntegrityIssue, IntegrityReport, IntegritySnapshot, RepairAction, plan_integrity_repairs,
 };
 pub use job_dispatch::ManagementJobDispatcher;
+#[cfg(feature = "sqlite")]
+pub use legacy_split::LegacySplitReport;
 pub use management_repository::{
     AccountRecord, ApiCredentialRecord, AuditRecord, AuthorizationGrant, ManagementRepository,
     ManagementRepositoryError, MembershipRecord, PostgresManagementRepository, RoutingBackend,
@@ -77,9 +150,14 @@ pub use management_repository::{
 pub use merged_reader::{
     MergedReadError, RawObservation, RawObservationOrigin, merge_raw_observations,
 };
+#[cfg(feature = "sqlite")]
+#[doc(hidden)]
+pub use migrations::apply_pre_unify_system_migrations;
 pub use migrations::{
-    DatabaseMigrationStatus, MigrationError, MigrationKind, MigrationPlanItem, MigrationState,
-    apply_migrations, ensure_schema_compatible, migration_plan, migration_status,
+    DatabaseMigrationStatus, IncompatibleDatabase, IncompatibleSchemaDetails, MigrationError,
+    MigrationKind, MigrationPlanItem, MigrationState, MigrationStatusEntry, apply_migrations,
+    ensure_schema_compatible, migration_plan, migration_status, split_legacy_databases,
+    split_legacy_databases_assuming_free_space,
 };
 #[cfg(feature = "postgres")]
 pub use operational_repository::PostgresOperationalRepository;
@@ -94,10 +172,16 @@ pub use overlay_folding::{
     OverlayFoldError, OverlayFoldKey, OverlayFoldPhase, OverlayFoldRepository, OverlayFoldService,
     OverlayFoldState,
 };
+#[cfg(feature = "postgres")]
+pub use passkey_repository::PostgresPasskeyRepository;
+#[cfg(feature = "sqlite")]
+pub use passkey_repository::SqlitePasskeyRepository;
+#[cfg(feature = "postgres")]
+pub use postgres_pool::{PostgresConnection, postgres_connection};
 #[cfg(feature = "sqlite")]
 pub use provisioning::{
-    AccountDatabaseLifecycle, AccountProvisioningResult, ReconciliationReport,
-    SqliteAccountProvisioner, SqliteProvisioningError,
+    QuarantinePurgeReport, ReconciliationReport, SqliteProvisioningError, SqliteSystemProvisioner,
+    SystemDatabaseLifecycle, SystemProvisioningResult,
 };
 #[cfg(feature = "postgres")]
 pub use rbac_repository::PostgresRbacRepository;
@@ -109,6 +193,11 @@ pub use rollup_builder::{
 pub use segment_codec::{
     ArchivedSegmentBytes, SegmentCodecError, SegmentPoint, decode_segment_v1, encode_segment_v1,
 };
+#[cfg(feature = "postgres")]
+pub use setup_repository::PostgresSetupRepository;
+#[cfg(feature = "sqlite")]
+pub use setup_repository::SqliteSetupRepository;
+pub use setup_repository::{LatestReadingRecord, SetupFactsRecord, SetupRepository};
 #[cfg(feature = "sqlite")]
 pub use sqlite_projection::{
     ProjectionActivityState, ProjectionError, ProjectionInvalidationReason,
@@ -118,8 +207,8 @@ pub use sqlite_projection::{
 };
 #[cfg(feature = "sqlite")]
 pub use sqlite_router::{
-    RoutedSqliteAccount, SerializedSqliteWriter, SqliteAccountPoolConfig, SqliteAccountPoolRouter,
-    SqliteCheckpointMode, SqliteCheckpointReport, SqliteRoutingError,
+    RoutedSqliteSystem, SerializedSqliteWriter, SqliteCheckpointMode, SqliteCheckpointReport,
+    SqliteRoutingError, SqliteSystemPoolConfig, SqliteSystemPoolRouter,
 };
 pub use summary_rebuild::{
     DailyAggregate, LifetimeAggregate, ModeledSummary, ModeledYieldAggregate, SummaryDay,
@@ -134,8 +223,9 @@ pub use telemetry_repository::PostgresTelemetryRepository;
 #[cfg(feature = "sqlite")]
 pub use telemetry_repository::SqliteTelemetryRepository;
 pub use telemetry_repository::{
-    CorrectionRecord, IdempotencyOutcome, IdempotencyRecord, ObservationInsertOutcome,
-    StoredObservation, TelemetryRepository, TelemetryRepositoryError, TransactionalObservation,
+    CorrectionRecord, IdempotencyOutcome, IdempotencyRecord, LatestCounters,
+    ObservationInsertOutcome, StoredMeasurements, StoredObservation, TelemetryRepository,
+    TelemetryRepositoryError, TransactionalObservation,
 };
 #[cfg(feature = "postgres")]
 pub use user_lifecycle_repository::PostgresUserLifecycleRepository;
@@ -162,12 +252,12 @@ pub use yield_result_repository::{
 /// Database topology selected for the current process.
 #[derive(Clone)]
 pub enum DatabaseTarget {
-    /// Instance management database and directory of account-owned databases.
+    /// Instance management database and directory of system databases.
     Sqlite {
         /// Instance-wide management database file.
         management_path: PathBuf,
-        /// Directory holding one database per account.
-        accounts_dir: PathBuf,
+        /// Directory holding one database per system.
+        systems_dir: PathBuf,
     },
     /// Shared `PostgreSQL` database.
     Postgres {
@@ -181,11 +271,11 @@ impl fmt::Debug for DatabaseTarget {
         match self {
             Self::Sqlite {
                 management_path,
-                accounts_dir,
+                systems_dir,
             } => formatter
                 .debug_struct("Sqlite")
                 .field("management_path", management_path)
-                .field("accounts_dir", accounts_dir)
+                .field("systems_dir", systems_dir)
                 .finish(),
             Self::Postgres { .. } => formatter
                 .debug_struct("Postgres")
@@ -208,8 +298,8 @@ pub async fn probe_database(target: &DatabaseTarget) -> Result<(), ProbeError> {
     match target {
         DatabaseTarget::Sqlite {
             management_path,
-            accounts_dir,
-        } => probe_sqlite(management_path, accounts_dir).await,
+            systems_dir,
+        } => probe_sqlite(management_path, systems_dir).await,
         DatabaseTarget::Postgres { url } => probe_postgres(url).await,
     }?;
     ensure_schema_compatible(target).await?;
@@ -217,25 +307,25 @@ pub async fn probe_database(target: &DatabaseTarget) -> Result<(), ProbeError> {
 }
 
 #[cfg(feature = "sqlite")]
-async fn probe_sqlite(management_path: &PathBuf, accounts_dir: &PathBuf) -> Result<(), ProbeError> {
+async fn probe_sqlite(management_path: &PathBuf, systems_dir: &PathBuf) -> Result<(), ProbeError> {
     if let Some(parent) = management_path.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
-    tokio::fs::create_dir_all(accounts_dir).await?;
+    tokio::fs::create_dir_all(systems_dir).await?;
 
     probe_sqlite_file(management_path).await?;
 
-    let mut account_paths = Vec::new();
-    let mut entries = tokio::fs::read_dir(accounts_dir).await?;
+    let mut system_paths = Vec::new();
+    let mut entries = tokio::fs::read_dir(systems_dir).await?;
     while let Some(entry) = entries.next_entry().await? {
         if entry.file_type().await?.is_file() && migrations::is_sqlite_database(&entry.path()) {
-            account_paths.push(entry.path());
+            system_paths.push(entry.path());
         }
     }
-    account_paths.sort();
+    system_paths.sort();
 
-    for account_path in account_paths {
-        probe_sqlite_file(&account_path).await?;
+    for system_path in system_paths {
+        probe_sqlite_file(&system_path).await?;
     }
 
     Ok(())
@@ -244,7 +334,7 @@ async fn probe_sqlite(management_path: &PathBuf, accounts_dir: &PathBuf) -> Resu
 #[cfg(not(feature = "sqlite"))]
 async fn probe_sqlite(
     _management_path: &PathBuf,
-    _accounts_dir: &PathBuf,
+    _systems_dir: &PathBuf,
 ) -> Result<(), ProbeError> {
     Err(ProbeError::AdapterDisabled("sqlite"))
 }
@@ -260,6 +350,91 @@ async fn probe_sqlite_file(path: &PathBuf) -> Result<(), ProbeError> {
     sqlx::query("SELECT 1").execute(&mut connection).await?;
     connection.close().await?;
     Ok(())
+}
+
+/// Result of checking every page of one `SQLite` database file.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SqliteFileIntegrity {
+    /// File name beneath its directory, without the directory.
+    pub file: String,
+    /// Whether `PRAGMA integrity_check` reported `ok`.
+    pub ok: bool,
+    /// The first findings when the check failed.
+    pub findings: Vec<String>,
+}
+
+/// Runs `PRAGMA integrity_check`, read-only, on the management database and
+/// every system database. It reads every page, so it takes seconds per
+/// gigabyte; `PostgreSQL` targets have no files to check and report none.
+///
+/// # Errors
+///
+/// Returns an error when a directory cannot be listed. A file that cannot be
+/// opened or read is reported as failed instead.
+#[cfg(feature = "sqlite")]
+pub async fn check_sqlite_integrity(
+    target: &DatabaseTarget,
+) -> Result<Vec<SqliteFileIntegrity>, ProbeError> {
+    let DatabaseTarget::Sqlite {
+        management_path,
+        systems_dir,
+    } = target
+    else {
+        return Ok(Vec::new());
+    };
+    let mut paths = vec![management_path.clone()];
+    let mut system_paths = Vec::new();
+    if systems_dir.is_dir() {
+        let mut entries = tokio::fs::read_dir(systems_dir).await?;
+        while let Some(entry) = entries.next_entry().await? {
+            if entry.file_type().await?.is_file() && migrations::is_sqlite_database(&entry.path()) {
+                system_paths.push(entry.path());
+            }
+        }
+    }
+    system_paths.sort();
+    paths.extend(system_paths);
+    let mut results = Vec::with_capacity(paths.len());
+    for path in paths {
+        let file = path
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        let findings = match integrity_findings(&path).await {
+            Ok(findings) => findings,
+            Err(error) => vec![error.to_string()],
+        };
+        let ok = findings.len() == 1 && findings[0] == "ok";
+        results.push(SqliteFileIntegrity {
+            file,
+            ok,
+            findings: if ok { Vec::new() } else { findings },
+        });
+    }
+    Ok(results)
+}
+
+/// Without the `SQLite` adapter there are no files to check.
+///
+/// # Errors
+///
+/// Never fails.
+#[cfg(not(feature = "sqlite"))]
+pub async fn check_sqlite_integrity(
+    _target: &DatabaseTarget,
+) -> Result<Vec<SqliteFileIntegrity>, ProbeError> {
+    Ok(Vec::new())
+}
+
+#[cfg(feature = "sqlite")]
+async fn integrity_findings(path: &std::path::Path) -> Result<Vec<String>, sqlx::Error> {
+    let options = SqliteConnectOptions::new().filename(path).read_only(true);
+    let mut connection = SqliteConnection::connect_with(&options).await?;
+    let findings = sqlx::query_scalar("PRAGMA integrity_check(20)")
+        .fetch_all(&mut connection)
+        .await?;
+    connection.close().await?;
+    Ok(findings)
 }
 
 #[cfg(feature = "postgres")]

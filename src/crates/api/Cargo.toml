@@ -9,8 +9,9 @@ repository.workspace = true
 [dependencies]
 async-trait.workspace = true
 axum.workspace = true
+base64.workspace = true
+flate2.workspace = true
 opentelemetry.workspace = true
-garde.workspace = true
 pvlog-application = { version = "0.1.0", path = "../application" }
 pvlog-domain = { version = "0.1.0", path = "../domain" }
 secrecy.workspace = true
@@ -24,11 +25,13 @@ tower-http.workspace = true
 tracing.workspace = true
 url.workspace = true
 utoipa.workspace = true
-utoipa-axum.workspace = true
 uuid.workspace = true
+zstd.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true
+flate2.workspace = true
+zstd.workspace = true
 
 [lib]
 path = "src/lib.rs"
@@ -82,6 +85,26 @@ name = "system-endpoints"
 path = "../../../tests/rust/api/system_endpoints.rs"
 
 [[test]]
+name = "setup-endpoints"
+path = "../../../tests/rust/api/setup_endpoints.rs"
+
+[[test]]
+name = "ingest-endpoints"
+path = "../../../tests/rust/api/ingest_endpoints.rs"
+
+[[test]]
+name = "device-event-endpoints"
+path = "../../../tests/rust/api/device_event_endpoints.rs"
+
+[[test]]
+name = "daily-summary-endpoints"
+path = "../../../tests/rust/api/daily_summary_endpoints.rs"
+
+[[test]]
+name = "data-source-endpoints"
+path = "../../../tests/rust/api/data_source_endpoints.rs"
+
+[[test]]
 name = "managed-resource-endpoints"
 path = "../../../tests/rust/api/managed_resource_endpoints.rs"
 
@@ -115,3 +138,11 @@ path = "../../../tests/rust/api/administration_endpoints.rs"
 
 [lints]
 workspace = true
+
+[[test]]
+name = "history-import-endpoints"
+path = "../../../tests/rust/api/history_import_endpoints.rs"
+
+[[test]]
+name = "device-schema-endpoints"
+path = "../../../tests/rust/api/device_schema_endpoints.rs"

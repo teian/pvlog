@@ -7,17 +7,38 @@ export const managedStringSchema = z.object({
   id,
   inverterId: id,
   name: z.string(),
-  panelCount: z.number().int().positive(),
+  tracker: z.number().int().positive().nullable().default(null),
+  panelCount: z.number().int().positive().nullable().default(null),
   panelManufacturer: z.string().nullable(),
   panelModel: z.string().nullable(),
-  ratedPowerWatts: z.number().int().positive(),
-  moduleSpecificationSnapshot: z.unknown().nullable(),
-  modulePeakPowerWatts: z.number().int().nullable(),
-  totalPeakPowerWatts: z.number().int().nullable(),
+  ratedPowerWatts: z.number().int().positive().nullable().default(null),
+  moduleSpecificationSnapshot: z.unknown().nullable().default(null),
+  modulePeakPowerWatts: z.number().int().positive().nullable().default(null),
+  totalPeakPowerWatts: z.number().int().positive().nullable().default(null),
   orientationDegrees: z.number().int().nullable(),
   tiltDegrees: z.number().int().nullable(),
+  temperatureCoefficientPpmPerCelsius: z
+    .number()
+    .int()
+    .nullable()
+    .default(null),
+  shading: z
+    .array(
+      z.object({
+        fromMinuteOfDay: z.number().int(),
+        toMinuteOfDay: z.number().int(),
+        label: z.string().default(""),
+        lossBasisPoints: z.number().int(),
+      }),
+    )
+    .default([]),
   effectiveFrom: z.number().int(),
   effectiveTo: z.number().int().nullable(),
+});
+
+export const managedTrackerSchema = z.object({
+  id,
+  number: z.number().int().min(1).max(255),
 });
 
 /** Persisted inverter aggregate returned by the nested inverter API. */
@@ -28,45 +49,50 @@ export const managedInverterSchema = z.object({
   manufacturer: z.string().nullable(),
   model: z.string().nullable(),
   ratedPowerWatts: z.number().int().nullable(),
+  serialReference: z.string().nullable().default(null),
+  firmwareVersion: z.string().nullable().default(null),
+  firmwareChangedAt: z.number().int().nullable().default(null),
   specificationSnapshot: z.unknown().nullable(),
   effectiveFrom: z.number().int(),
   effectiveTo: z.number().int().nullable(),
   version: z.number().int().positive(),
-  strings: z.array(managedStringSchema),
+  trackers: z.array(managedTrackerSchema).default([]),
+  strings: z.array(managedStringSchema).default([]),
 });
 
-/** Mutable system lifecycle representation used by management actions. */
-export const managedSystemRecordSchema = z.object({
+/** Persisted meter, battery or sensor device of a system. */
+export const managedEquipmentSchema = z.object({
   id,
-  accountId: id,
+  systemId: id,
+  kind: z.enum(["meter", "battery", "sensor"]),
   name: z.string(),
-  timezone: z.string(),
-  visibility: z.enum(["private", "account", "unlisted", "public"]),
-  lifecycle: z.enum(["active", "archived", "pending_deletion"]),
+  manufacturer: z.string().nullable().default(null),
+  model: z.string().nullable().default(null),
+  serialReference: z.string().nullable().default(null),
+  meterRole: z
+    .enum(["grid", "consumption", "production", "submeter"])
+    .nullable()
+    .default(null),
+  capacityWh: z.number().int().nonnegative().nullable().default(null),
+  effectiveFrom: z.number().int(),
+  effectiveTo: z.number().int().nullable(),
   version: z.number().int().positive(),
-  createdAt: z.number().int(),
-  updatedAt: z.number().int(),
 });
 
-/** Complete system-management card model. */
-export interface ManagedSystem {
-  record: z.infer<typeof managedSystemRecordSchema>;
-  inverters: z.infer<typeof managedInverterSchema>[];
-}
-
-/** Editable string values held locally until the wizard is submitted. */
+/** Editable string values held locally until the equipment is saved. */
 export interface SystemStringDraft {
   id?: string;
   effectiveFrom: number;
   effectiveTo: number | null;
   name: string;
-  panelCount: number;
+  tracker: number | null;
+  panelCount: number | null;
   panelManufacturer: string;
   panelModel: string;
-  modulePeakPowerWatts: number;
-  orientationDegrees: number;
-  tiltDegrees: number;
-  temperatureCoefficient: number;
+  modulePeakPowerWatts: number | null;
+  orientationDegrees: number | null;
+  tiltDegrees: number | null;
+  temperatureCoefficient: number | null;
   shading: {
     id: string;
     from: string;
@@ -77,7 +103,13 @@ export interface SystemStringDraft {
   moduleSpecificationSnapshot: unknown;
 }
 
-/** Editable inverter aggregate held locally until submission. */
+/** One tracker of an inverter draft. */
+export interface SystemTrackerDraft {
+  id?: string;
+  number: number;
+}
+
+/** Editable inverter with its trackers and strings, held locally until the equipment is saved. */
 export interface SystemInverterDraft {
   id?: string;
   effectiveFrom: number;
@@ -87,18 +119,32 @@ export interface SystemInverterDraft {
   model: string;
   ratedPowerWatts: number;
   specificationSnapshot: unknown;
+  /** Serial the device reports under; kept as stored, so the inverter stays linked to its data. */
+  serialReference?: string | null;
+  /** Firmware the device last reported; read-only. */
+  firmwareVersion?: string | null;
+  /** Epoch milliseconds of the last firmware change; read-only. */
+  firmwareChangedAt?: number | null;
+  trackers: SystemTrackerDraft[];
   strings: SystemStringDraft[];
 }
 
-/** Complete single-page wizard draft. */
-export interface SystemWizardDraft {
+/** Editable meter, battery or sensor held locally until the equipment is saved. */
+export interface SystemEquipmentDraft {
+  id?: string;
+  kind: "meter" | "battery" | "sensor";
   name: string;
-  location: string;
-  timezone: string;
-  active: boolean;
-  inverters: SystemInverterDraft[];
+  manufacturer: string;
+  model: string;
+  serialReference: string;
+  meterRole: "grid" | "consumption" | "production" | "submeter" | "";
+  capacityWh: number | null;
+  effectiveFrom: number;
+  effectiveTo: number | null;
 }
 
-export type ManagedSystemRecord = z.infer<typeof managedSystemRecordSchema>;
 export type ManagedInverter = z.infer<typeof managedInverterSchema>;
 export type ManagedString = z.infer<typeof managedStringSchema>;
+export type ManagedTracker = z.infer<typeof managedTrackerSchema>;
+export type ManagedEquipment = z.infer<typeof managedEquipmentSchema>;
+export type MeterRole = "grid" | "consumption" | "production" | "submeter";

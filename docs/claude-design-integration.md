@@ -48,7 +48,7 @@ PVLog is a Vite SPA using React Router, Feature-Sliced Design, TanStack Query, n
 | Export control            | Existing analysis/forecast export mutations   | Reuse         | Unlike the prototype, production exports stay functional.                                    |
 | Status labels             | `Badge`                                       | Reuse         | Preserve semantic status and translated accessible text.                                     |
 | Administration switches   | `Switch`                                      | Add/reuse     | Radix-backed controls update real alert rules with keyboard and focus support.               |
-| Administration sidebar    | `AdministrationSidebar`                       | Compose       | Query-backed sections mirror the mocks while retaining a mobile drawer and exit route.       |
+| Administration sections   | `SectionNavigation`                           | Compose       | Query-backed sections share the navigation of the system settings and keep an exit route.    |
 | Expandable system cards   | `SystemManagementCard`                        | Add/compose   | Uses `Card`, `Badge`, `Button`, and `AlertDialog` with real lifecycle and equipment data.    |
 | Create/edit wizard        | `SystemWizard`                                | Add/compose   | Uses `FieldGroup`, catalog fields, toggles, nested editors, validation, and a success state. |
 | Inverter editor           | `InverterDraftEditor`, `InverterCatalogField` | Add/compose   | Catalog snapshots remain editable and persist through the aggregate API.                     |

@@ -15,7 +15,8 @@ use serde::Serialize;
 use thiserror::Error;
 
 use crate::{
-    ModernRequestAuthorizer, RequestAuthorizationError, RequestPrincipal, principal_identity,
+    DataState, ModernRequestAuthorizer, RequestAuthorizationError, RequestPrincipal,
+    principal_identity,
 };
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -34,7 +35,18 @@ pub struct SystemOverviewResponse {
     /// Share of the expected reporting intervals that actually arrived.
     pub availability_basis_points: Option<u16>,
     pub last_seen_epoch_millis: Option<i64>,
+    /// Expected seconds between readings.
+    pub status_interval_seconds: u32,
+    /// Whether readings are absent, current or stale, by the status interval.
+    pub data_state: DataState,
     pub visibility: String,
+    pub location_label: Option<String>,
+    /// ISO 3166-1 alpha-2 code of the country the system stands in.
+    pub country_code: Option<String>,
+    /// Trackers of all inverters.
+    pub tracker_count: u64,
+    /// Names of the connected data sources in alphabetical order.
+    pub data_source_names: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -47,7 +59,26 @@ pub struct StatisticsResponse {
     pub first_observation_at_epoch_millis: Option<i64>,
     pub last_observation_at_epoch_millis: Option<i64>,
     pub coverage_basis_points: u16,
+    /// First local date that reports a value.
+    pub first_measured_date: Option<String>,
+    /// Last local date that reports a value.
+    pub last_measured_date: Option<String>,
     pub monthly: Vec<MonthlyProductionResponse>,
+    /// The months summed per local calendar year.
+    pub yearly: Vec<YearlyProductionResponse>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct YearlyProductionResponse {
+    pub year: i32,
+    pub generation_energy_wh: Option<i64>,
+    pub consumption_energy_wh: Option<i64>,
+    /// Days of the year whose value is a summary the source supplied.
+    pub supplied_days: u32,
+    /// Days of the year that report a value, computed or supplied.
+    pub measured_days: u32,
+    pub peak_generation_power_watts: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -57,13 +88,37 @@ pub struct MonthlyProductionResponse {
     pub generation_energy_wh: Option<i64>,
     pub consumption_energy_wh: Option<i64>,
     pub coverage_basis_points: u16,
+    /// Days of the month whose value is a summary the source supplied rather
+    /// than computed from interval readings.
+    pub supplied_days: u32,
+    /// Days of the month that report a value, computed or supplied.
+    pub measured_days: u32,
+    pub peak_generation_power_watts: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SeasonalResponse {
     pub system_id: SystemId,
+    /// The seasons summed over all years.
     pub seasons: Vec<SeasonProductionResponse>,
+    /// First local date that reports generated energy.
+    pub first_measured_date: Option<String>,
+    /// Last local date that reports generated energy.
+    pub last_measured_date: Option<String>,
+    /// Every measured calendar month in chronological order.
+    pub months: Vec<SeasonalMonthResponse>,
+}
+
+/// Generated energy of one calendar month and the days it was measured on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeasonalMonthResponse {
+    pub year: i32,
+    /// Month of the year, 1 to 12.
+    pub month: u8,
+    pub generation_energy_wh: i64,
+    pub measured_days: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

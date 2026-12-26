@@ -1,9 +1,12 @@
+import type { DataState } from "@/entities/system";
 import {
   Alert,
   AlertDescription,
   AlertTitle,
   Badge,
+  PageHeader,
 } from "@/shared/components";
+import { formatAge } from "@/shared/lib/format";
 import { cn } from "@/shared/lib/utils";
 import { TriangleAlertIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -16,9 +19,9 @@ export interface DashboardHeaderProps {
   alertTitle?: string | undefined;
   /** Localized current date. */
   date: string;
-  /** Whether the latest telemetry is fresh enough to present as live. */
-  fresh: boolean;
-  /** Number of systems in the current account scope. */
+  /** Whether readings exist and are current; only current data is presented as live. */
+  dataState: DataState;
+  /** Number of active systems in the current account scope. */
   systemCount: number;
 }
 
@@ -27,38 +30,36 @@ export function DashboardHeader({
   ageSeconds,
   alertTitle,
   date,
-  fresh,
+  dataState,
   systemCount,
 }: DashboardHeaderProps) {
-  const { t } = useTranslation();
+  const { i18n, t } = useTranslation();
+  const age = formatAge(ageSeconds, i18n.language);
+  const fresh = dataState === "current";
 
   return (
     <>
-      <header className="flex flex-col gap-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <h1 className="text-2xl font-extrabold tracking-tight">
-            {t("dashboard.title")}
-          </h1>
-          {alertTitle ? (
+      <PageHeader
+        title={t("dashboard.title")}
+        description={t("dashboard.systemSummary", { count: systemCount, date })}
+        badge={
+          alertTitle ? (
             <Badge variant="fault">{t("dashboard.fault")}</Badge>
-          ) : null}
-        </div>
-        <p className="text-xs text-muted-foreground">
-          {t("dashboard.systemSummary", { count: systemCount, date })}
+          ) : undefined
+        }
+      />
+      {dataState === "none" ? null : (
+        <p className="flex items-center gap-2 text-xs text-muted-foreground">
+          <span
+            aria-hidden="true"
+            className={cn(
+              "size-2 rounded-full",
+              fresh ? "bg-success motion-safe:animate-pulse" : "bg-warning",
+            )}
+          />
+          {fresh ? t("dashboard.live", { age }) : t("dashboard.stale", { age })}
         </p>
-      </header>
-      <p className="flex items-center gap-2 text-xs text-muted-foreground">
-        <span
-          aria-hidden="true"
-          className={cn(
-            "size-2 rounded-full",
-            fresh ? "bg-success motion-safe:animate-pulse" : "bg-destructive",
-          )}
-        />
-        {fresh
-          ? t("dashboard.live", { age: ageSeconds })
-          : t("dashboard.stale", { age: ageSeconds })}
-      </p>
+      )}
       {fresh && alertTitle ? (
         <Alert variant="destructive">
           <TriangleAlertIcon aria-hidden="true" />

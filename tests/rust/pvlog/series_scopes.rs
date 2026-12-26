@@ -14,7 +14,7 @@ use pvlog_application::{
     plan_query,
 };
 use pvlog_domain::{AccountId, SystemId};
-use pvlog_storage::{DatabaseTarget, SqliteAccountProvisioner, apply_migrations};
+use pvlog_storage::{DatabaseTarget, SqliteSystemProvisioner, apply_migrations};
 use sqlx::{ConnectOptions as _, Connection as _, SqliteConnection, sqlite::SqliteConnectOptions};
 use tempfile::TempDir;
 use uuid::Uuid;
@@ -53,6 +53,37 @@ async fn an_aggregate_series_equals_the_sum_of_its_strings() -> Result<(), Box<d
     Ok(())
 }
 
+/// Quarter-hours are worked out from the readings when they are read, per
+/// scope in the same way as the stored rollups: the energy of each power
+/// reading held for one reporting interval.
+#[tokio::test]
+async fn quarter_hours_are_worked_out_per_scope_from_the_readings() -> Result<(), Box<dyn Error>> {
+    let fixture = Fixture::new().await?;
+    let energy = |watts: &[i64; 3]| -> i64 {
+        watts
+            .iter()
+            .map(|watts| watts * STEP_MILLIS / 3_600_000)
+            .sum()
+    };
+    let read = |scope| {
+        fixture.read_at(
+            scope,
+            RequestedResolution::FifteenMinutes,
+            SeriesField::GenerationEnergy,
+        )
+    };
+
+    let east = read(SeriesScope::String(fixture.east_string)).await?;
+    let west = read(SeriesScope::String(fixture.west_string)).await?;
+    let inverter = read(SeriesScope::Inverter(fixture.inverter)).await?;
+
+    // All three readings fall into the first quarter-hour.
+    assert_eq!(east, vec![energy(&EAST)]);
+    assert_eq!(west, vec![energy(&WEST)]);
+    assert_eq!(inverter, vec![energy(&EAST) + energy(&WEST)]);
+    Ok(())
+}
+
 #[tokio::test]
 async fn an_unbound_channel_contributes_to_no_scope() -> Result<(), Box<dyn Error>> {
     let mut fixture = Fixture::new().await?;
@@ -69,6 +100,98 @@ async fn an_unbound_channel_contributes_to_no_scope() -> Result<(), Box<dyn Erro
     Ok(())
 }
 
+/// Channels bound directly to a tracker (without a configured string) are
+/// metered generation too: the inverter and system scopes sum them.
+#[tokio::test]
+async fn tracker_bound_channels_contribute_to_system_and_inverter_scopes()
+-> Result<(), Box<dyn Error>> {
+    let mut fixture = Fixture::new().await?;
+    let bare = fixture
+        .add_system_without_equipment(&[100, 100, 100])
+        .await?;
+    fixture.system_id = bare;
+    let inverter = Uuid::now_v7();
+    let tracker = Uuid::now_v7();
+    let channel = Uuid::now_v7();
+    let mut account = connect(&fixture.systems_dir.join(format!("{bare}.sqlite3"))).await?;
+    sqlx::query(
+        "INSERT INTO inverters (id, system_id, name, effective_from, created_at, updated_at) \
+         VALUES (?, ?, 'Tracker inverter', 0, 1, 1)",
+    )
+    .bind(inverter.as_bytes().as_slice())
+    .bind(bare.as_uuid().as_bytes().as_slice())
+    .execute(&mut account)
+    .await?;
+    sqlx::query("INSERT INTO inverter_trackers (id, inverter_id, tracker_number) VALUES (?, ?, 1)")
+        .bind(tracker.as_bytes().as_slice())
+        .bind(inverter.as_bytes().as_slice())
+        .execute(&mut account)
+        .await?;
+    sqlx::query(
+        "INSERT INTO channel_definitions (id, system_id, channel_key, display_name, data_type, \
+         unit, scale, effective_from, created_at, updated_at, target_kind, target_id) \
+         VALUES (?, ?, 'inv.T1.mppt.1.power', 'MPPT 1 power', 'integer', 'W', 0, 0, 1, 1, \
+         'tracker', ?)",
+    )
+    .bind(channel.as_bytes().as_slice())
+    .bind(bare.as_uuid().as_bytes().as_slice())
+    .bind(tracker.as_bytes().to_vec())
+    .execute(&mut account)
+    .await?;
+    for (index, value) in [700_i64, 800, 900].iter().enumerate() {
+        let observation = observation_id(index + 100);
+        let measured_at = FIRST_INSTANT + STEP_MILLIS * i64::try_from(index).unwrap_or_default();
+        sqlx::query(
+            "INSERT INTO telemetry_hot (observation_id, system_id, measured_at, received_at, \
+             source_kind, source_identity, quality_flags, generation_power_watts, \
+             canonical_hash) VALUES (?, ?, ?, ?, 'modern_api', 'tracker-test', 0, 100, zeroblob(32))",
+        )
+        .bind(observation.as_bytes().as_slice())
+        .bind(bare.as_uuid().as_bytes().as_slice())
+        .bind(measured_at)
+        .bind(measured_at)
+        .execute(&mut account)
+        .await?;
+        insert_value(&mut account, observation, channel, *value).await?;
+    }
+    account.close().await?;
+    let system = fixture.read(SeriesScope::System).await?;
+    let scope = SeriesScope::Inverter(inverter);
+    let inverter = fixture.read(scope).await?;
+    assert_eq!(system, vec![700, 800, 900]);
+    assert_eq!(inverter, vec![700, 800, 900]);
+
+    // The energy comes from the aggregates and has to know trackers as well.
+    let energy = fixture
+        .read_at(
+            scope,
+            RequestedResolution::FifteenMinutes,
+            SeriesField::GenerationEnergy,
+        )
+        .await?;
+    let expected: i64 = [700, 800, 900]
+        .iter()
+        .map(|watts| watts * STEP_MILLIS / 3_600_000)
+        .sum();
+    assert_eq!(energy, vec![expected]);
+    Ok(())
+}
+
+/// A system created from a name alone has no strings to sum, so its series is
+/// what the uploader reported for the plant.
+#[tokio::test]
+async fn a_system_without_equipment_reports_its_plant_readings() -> Result<(), Box<dyn Error>> {
+    let mut fixture = Fixture::new().await?;
+    let bare = fixture
+        .add_system_without_equipment(&[1_500, 1_600])
+        .await?;
+    fixture.system_id = bare;
+
+    let system = fixture.read(SeriesScope::System).await?;
+    assert_eq!(system, vec![1_500, 1_600]);
+    Ok(())
+}
+
 struct Fixture {
     _directory: TempDir,
     target: DatabaseTarget,
@@ -78,16 +201,18 @@ struct Fixture {
     east_string: Uuid,
     west_string: Uuid,
     account_path: std::path::PathBuf,
+    provisioner: SqliteSystemProvisioner,
+    systems_dir: std::path::PathBuf,
 }
 
 impl Fixture {
     async fn new() -> Result<Self, Box<dyn Error>> {
         let directory = TempDir::new()?;
         let management_path = directory.path().join("management.sqlite3");
-        let accounts_dir = directory.path().join("accounts");
+        let systems_dir = directory.path().join("systems");
         let target = DatabaseTarget::Sqlite {
             management_path: management_path.clone(),
-            accounts_dir: accounts_dir.clone(),
+            systems_dir: systems_dir.clone(),
         };
         apply_migrations(&target).await?;
 
@@ -95,18 +220,18 @@ impl Fixture {
         let mut management = connect(&management_path).await?;
         sqlx::query(
             "INSERT INTO accounts (id, slug, display_name, status, created_at, updated_at) \
-             VALUES (?, 'scope-test', 'Scope Test', 'provisioning', 1, 1)",
+             VALUES (?, 'scope-test', 'Scope Test', 'active', 1, 1)",
         )
         .bind(account_id.as_uuid().as_bytes().as_slice())
         .execute(&mut management)
         .await?;
         management.close().await?;
 
-        let provisioner = SqliteAccountProvisioner::new(management_path, accounts_dir.clone());
-        let database = provisioner.provision(account_id).await?;
-        let account_path = accounts_dir.join(database.opaque_locator);
-
+        let provisioner = SqliteSystemProvisioner::new(management_path, systems_dir.clone());
         let system_id = SystemId::new();
+        let database = provisioner.provision(system_id, account_id).await?;
+        let account_path = systems_dir.join(database.opaque_locator);
+
         let inverter = Uuid::now_v7();
         let east_string = Uuid::now_v7();
         let west_string = Uuid::now_v7();
@@ -124,6 +249,8 @@ impl Fixture {
             east_string,
             west_string,
             account_path,
+            provisioner,
+            systems_dir,
         })
     }
 
@@ -140,7 +267,60 @@ impl Fixture {
         Ok(())
     }
 
+    /// Adds a second system, in its own database, that has plant readings but no inverter or string.
+    async fn add_system_without_equipment(
+        &mut self,
+        generation_watts: &[i64],
+    ) -> Result<SystemId, Box<dyn Error>> {
+        let system_id = SystemId::new();
+        let database = self
+            .provisioner
+            .provision(system_id, self.account_id)
+            .await?;
+        let mut account = connect(&self.systems_dir.join(database.opaque_locator)).await?;
+        sqlx::query(
+            "INSERT INTO systems (id, name, timezone, status_interval_seconds, \
+             power_calculation_mode, net_calculation_mode, created_at, updated_at) \
+             VALUES (?, 'Name only', 'Europe/Berlin', 300, 'reported', 'separate_flows', 1, 1)",
+        )
+        .bind(system_id.as_uuid().as_bytes().as_slice())
+        .execute(&mut account)
+        .await?;
+        for (index, watts) in generation_watts.iter().enumerate() {
+            let measured_at =
+                FIRST_INSTANT + STEP_MILLIS * i64::try_from(index).unwrap_or_default();
+            sqlx::query(
+                "INSERT INTO telemetry_hot (observation_id, system_id, measured_at, received_at, \
+                 source_kind, source_identity, quality_flags, generation_power_watts, \
+                 canonical_hash) VALUES (?, ?, ?, ?, 'modern_api', 'bare', 0, ?, zeroblob(32))",
+            )
+            .bind(Uuid::now_v7().as_bytes().as_slice())
+            .bind(system_id.as_uuid().as_bytes().as_slice())
+            .bind(measured_at)
+            .bind(measured_at)
+            .bind(watts)
+            .execute(&mut account)
+            .await?;
+        }
+        account.close().await?;
+        Ok(system_id)
+    }
+
     async fn read(&self, scope: SeriesScope) -> Result<Vec<i64>, Box<dyn Error>> {
+        self.read_at(
+            scope,
+            RequestedResolution::Raw,
+            SeriesField::GenerationPower,
+        )
+        .await
+    }
+
+    async fn read_at(
+        &self,
+        scope: SeriesScope,
+        resolution: RequestedResolution,
+        field: SeriesField,
+    ) -> Result<Vec<i64>, Box<dyn Error>> {
         let end = FIRST_INSTANT + STEP_MILLIS * 10;
         let repository = AccountSeriesRepository::new(
             self.target.clone(),
@@ -152,21 +332,23 @@ impl Fixture {
         let plan = plan_query(QueryPlanRequest {
             start_epoch_millis: FIRST_INSTANT,
             end_epoch_millis: end,
-            requested_resolution: RequestedResolution::Raw,
-            fields: BTreeSet::from([SeriesField::GenerationPower]),
+            requested_resolution: resolution,
+            fields: BTreeSet::from([field]),
             timezone: "Europe/Berlin".to_owned(),
             maximum_points: 1_000,
             expected_raw_interval_millis: STEP_MILLIS.unsigned_abs(),
             hot_data_start_epoch_millis: i64::MIN,
-            available_rollups: BTreeSet::from([QueryResolution::Hourly]),
+            available_rollups: BTreeSet::from([
+                QueryResolution::FifteenMinutes,
+                QueryResolution::Hourly,
+            ]),
             scope: None,
             scope_id: None,
         })?;
         let series = repository.execute_plan(self.system_id, &plan).await?;
         Ok(series
             .first()
-            .map(|entry| entry.points.iter().map(|point| point.value).collect())
-            .unwrap_or_default())
+            .map_or_default(|entry| entry.points.iter().map(|point| point.value).collect()))
     }
 }
 

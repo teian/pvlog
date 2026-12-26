@@ -1,68 +1,51 @@
 import {
+  managedEquipmentSchema,
   managedInverterSchema,
-  managedSystemRecordSchema,
-  type ManagedSystem,
+  type ManagedEquipment,
+  type ManagedInverter,
+  type SystemEquipmentDraft,
   type SystemInverterDraft,
-  type SystemWizardDraft,
 } from "@/features/systemManagement/types/systemManagement.types";
+import { timeToMinutes } from "@/features/systemManagement/utils/systemManagementDraft";
 import { sessionJsonRequest } from "@/shared/api/sessionRequest";
 import { z } from "zod";
 
-const geocodingResultSchema = z.object({
-  displayName: z.string().min(1),
-  latitude: z.number().min(-90).max(90),
-  longitude: z.number().min(-180).max(180),
-  attribution: z.string().min(1),
-});
+const collection = (systemId: string) =>
+  `/api/v1/systems/${systemId}/inverters`;
+const equipmentCollection = (systemId: string) =>
+  `/api/v1/systems/${systemId}/equipment`;
 
-export type GeocodingResult = z.infer<typeof geocodingResultSchema>;
-
-/** Searches address suggestions through the authenticated server-side provider. @param query - Partial free-form address. @param language - Preferred result language. @param limit - Maximum suggestions. @param signal - Optional cancellation signal. @returns Validated OpenStreetMap matches. */
-export async function searchAddresses(
-  query: string,
-  language: string,
-  limit = 5,
-  signal?: AbortSignal,
-): Promise<GeocodingResult[]> {
-  const parameters = new URLSearchParams({
-    q: query,
-    language,
-    limit: String(limit),
-  });
-  const response = await fetch(
-    `/api/v1/geocoding/search?${parameters.toString()}`,
-    {
-      credentials: "same-origin",
-      ...(signal ? { signal } : {}),
-    },
-  );
-  if (!response.ok)
-    throw new Error(
-      `system_management_request_failed:${String(response.status)}`,
-    );
-  return z.array(geocodingResultSchema).parse(await response.json());
-}
-
-/** Loads mutable system metadata and its effective inverter/string tree. @param systemId - System to load. @returns Complete management card model. */
-export async function fetchManagedSystem(
+/** Loads the inverters of a system with their trackers and strings. @param systemId - System whose equipment to load. @returns Validated inverters. */
+export async function fetchInverters(
   systemId: string,
-): Promise<ManagedSystem> {
-  const [record, inverters] = await Promise.all([
-    sessionJsonRequest(`/api/v1/systems/${systemId}`),
-    sessionJsonRequest(`/api/v1/systems/${systemId}/inverters`),
-  ]);
-  return {
-    record: managedSystemRecordSchema.parse(record),
-    inverters: z.array(managedInverterSchema).parse(inverters),
-  };
+): Promise<ManagedInverter[]> {
+  return z
+    .array(managedInverterSchema)
+    .parse(await sessionJsonRequest(collection(systemId)));
 }
 
+/** Loads the meter, battery and sensor devices of a system. @param systemId - System whose equipment to load. @returns Validated devices. */
+export async function fetchEquipment(
+  systemId: string,
+): Promise<ManagedEquipment[]> {
+  return z
+    .array(managedEquipmentSchema)
+    .parse(await sessionJsonRequest(equipmentCollection(systemId)));
+}
+
+/**
+ * Converts an inverter draft into the request the API expects.
+ *
+ * A string keeps its identifier, so measurement channels bound to it stay
+ * bound; a string without one is created. Module count and peak power are
+ * independently optional.
+ */
 function inverterInput(inverter: SystemInverterDraft) {
   return {
-    name: inverter.name,
+    name: inverter.name.trim(),
     manufacturer: inverter.manufacturer || null,
     model: inverter.model || null,
-    serialReference: null,
+    serialReference: inverter.serialReference ?? null,
     ratedPowerWatts: inverter.ratedPowerWatts || null,
     valueProvenance: inverter.specificationSnapshot
       ? "catalog_copied"
@@ -70,8 +53,14 @@ function inverterInput(inverter: SystemInverterDraft) {
     specificationSnapshot: inverter.specificationSnapshot,
     effectiveFrom: inverter.effectiveFrom,
     effectiveTo: inverter.effectiveTo,
+    trackers: inverter.trackers.map((tracker) => ({
+      ...(tracker.id ? { id: tracker.id } : {}),
+      number: tracker.number,
+    })),
     strings: inverter.strings.map((string) => ({
-      name: string.name,
+      ...(string.id ? { id: string.id } : {}),
+      name: string.name.trim(),
+      tracker: string.tracker,
       panelCount: string.panelCount,
       panelManufacturer: string.panelManufacturer || null,
       panelModel: string.panelModel || null,
@@ -82,28 +71,55 @@ function inverterInput(inverter: SystemInverterDraft) {
       modulePeakPowerWatts: string.modulePeakPowerWatts,
       orientationDegrees: string.orientationDegrees,
       tiltDegrees: string.tiltDegrees,
+      temperatureCoefficientPpmPerCelsius:
+        string.temperatureCoefficient === null
+          ? null
+          : Math.round(string.temperatureCoefficient * 10_000),
+      shading: string.shading.map((entry) => ({
+        fromMinuteOfDay: timeToMinutes(entry.from),
+        toMinuteOfDay: timeToMinutes(entry.to),
+        label: entry.label.trim(),
+        lossBasisPoints: Math.round(entry.degree * 100),
+      })),
       effectiveFrom: string.effectiveFrom,
       effectiveTo: string.effectiveTo,
     })),
   };
 }
 
-async function saveInverters(
+function equipmentInput(device: SystemEquipmentDraft) {
+  return {
+    kind: device.kind,
+    name: device.name.trim(),
+    manufacturer: device.manufacturer || null,
+    model: device.model || null,
+    serialReference: device.serialReference || null,
+    meterRole:
+      device.kind === "meter" && device.meterRole !== ""
+        ? device.meterRole
+        : null,
+    capacityWh: device.kind === "battery" ? device.capacityWh : null,
+    effectiveFrom: device.effectiveFrom,
+    effectiveTo: device.effectiveTo,
+  };
+}
+
+/** Saves a system's equipment: updates kept inverters, creates new ones and removes those left out. @param systemId - System whose equipment to save. @param drafts - Complete equipment as edited. @param current - Inverters as last loaded. @returns Completion after every change was stored. */
+export async function saveInverters(
   systemId: string,
-  inverters: SystemInverterDraft[],
-  current: ManagedSystem | undefined,
-) {
+  drafts: SystemInverterDraft[],
+  current: ManagedInverter[],
+): Promise<void> {
   const retained = new Set(
-    inverters.flatMap((inverter) => (inverter.id ? [inverter.id] : [])),
+    drafts.flatMap((inverter) => (inverter.id ? [inverter.id] : [])),
   );
-  const removed =
-    current?.inverters.filter(({ id }) => !retained.has(id)) ?? [];
+  const removed = current.filter(({ id }) => !retained.has(id));
   await Promise.all([
-    ...inverters.map((inverter) =>
+    ...drafts.map((inverter) =>
       sessionJsonRequest(
         inverter.id
-          ? `/api/v1/systems/${systemId}/inverters/${inverter.id}`
-          : `/api/v1/systems/${systemId}/inverters`,
+          ? `${collection(systemId)}/${inverter.id}`
+          : collection(systemId),
         {
           method: inverter.id ? "PUT" : "POST",
           body: JSON.stringify(inverterInput(inverter)),
@@ -111,63 +127,39 @@ async function saveInverters(
       ),
     ),
     ...removed.map((inverter) =>
-      sessionJsonRequest(
-        `/api/v1/systems/${systemId}/inverters/${inverter.id}`,
-        {
-          method: "DELETE",
-        },
-      ),
+      sessionJsonRequest(`${collection(systemId)}/${inverter.id}`, {
+        method: "DELETE",
+      }),
     ),
   ]);
 }
 
-/** Creates or updates a system and persists its complete editable inverter aggregates. @param draft - Validated wizard values. @param current - Existing system in edit mode. @returns Saved system record. */
-export async function saveManagedSystem(
-  draft: SystemWizardDraft,
-  current?: ManagedSystem,
-) {
-  const body = current
-    ? {
-        name: draft.name,
-        timezone: draft.timezone,
-        visibility: current.record.visibility,
-      }
-    : { name: draft.name, timezone: draft.timezone };
-  const value = await sessionJsonRequest(
-    current ? `/api/v1/systems/${current.record.id}` : "/api/v1/systems",
-    {
-      method: current ? "PUT" : "POST",
-      ...(current
-        ? { headers: { "if-match": `"${String(current.record.version)}"` } }
-        : {}),
-      body: JSON.stringify(body),
-    },
+/** Saves the meter, battery and sensor devices of a system, removing those left out. @param systemId - System whose devices to save. @param drafts - Complete devices as edited. @param current - Devices as last loaded. @returns Completion after every change was stored. */
+export async function saveEquipment(
+  systemId: string,
+  drafts: SystemEquipmentDraft[],
+  current: ManagedEquipment[],
+): Promise<void> {
+  const retained = new Set(
+    drafts.flatMap((device) => (device.id ? [device.id] : [])),
   );
-  let record = managedSystemRecordSchema.parse(value);
-  if (draft.active !== (record.lifecycle === "active")) {
-    record = managedSystemRecordSchema.parse(
-      await sessionJsonRequest(
-        `/api/v1/systems/${record.id}/${draft.active ? "restore" : "archive"}`,
+  const removed = current.filter(({ id }) => !retained.has(id));
+  await Promise.all([
+    ...drafts.map((device) =>
+      sessionJsonRequest(
+        device.id
+          ? `${equipmentCollection(systemId)}/${device.id}`
+          : equipmentCollection(systemId),
         {
-          method: "POST",
-          headers: { "if-match": `"${String(record.version)}"` },
+          method: device.id ? "PUT" : "POST",
+          body: JSON.stringify(equipmentInput(device)),
         },
       ),
-    );
-  }
-  await saveInverters(record.id, draft.inverters, current);
-  return record;
-}
-
-/** Permanently deletes a confirmed system using optimistic concurrency. @param system - System to delete. @returns Completion after deletion. */
-export async function deleteManagedSystem(
-  system: ManagedSystem,
-): Promise<void> {
-  await sessionJsonRequest(`/api/v1/systems/${system.record.id}`, {
-    method: "DELETE",
-    headers: {
-      "if-match": `"${String(system.record.version)}"`,
-      "x-confirm-delete": "true",
-    },
-  });
+    ),
+    ...removed.map((device) =>
+      sessionJsonRequest(`${equipmentCollection(systemId)}/${device.id}`, {
+        method: "DELETE",
+      }),
+    ),
+  ]);
 }

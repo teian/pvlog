@@ -7,10 +7,7 @@ targets = [
 [advisories]
 version = 2
 yanked = "deny"
-ignore = [
-    { id = "RUSTSEC-2023-0071", reason = "openidconnect uses rsa for public-key token verification; the advisory concerns private-key timing and has no fixed release" },
-    { id = "RUSTSEC-2026-0459", reason = "sqlx-sqlite 0.9.0 requires libsqlite3-sys <0.38 and no release allows the fixed 0.39; only exposed when opening untrusted database/WAL file pairs locally; remove once sqlx supports libsqlite3-sys >=0.39" },
-]
+ignore = []
 
 [licenses]
 version = 2
@@ -34,3 +31,4 @@ wildcards = "deny"
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = ["https://github.com/ramosbugs/openidconnect-rs"]

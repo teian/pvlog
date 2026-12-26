@@ -13,7 +13,7 @@ async fn sqlite_external_identity_repository_enforces_connector_subject_identity
     let management_path = directory.path().join("management.sqlite3");
     apply_migrations(&DatabaseTarget::Sqlite {
         management_path: management_path.clone(),
-        accounts_dir: directory.path().join("accounts"),
+        systems_dir: directory.path().join("accounts"),
     })
     .await?;
     let user_id = UserId::new();

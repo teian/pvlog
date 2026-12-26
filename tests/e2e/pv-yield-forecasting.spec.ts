@@ -48,12 +48,18 @@ test("reviews a stale partial forecast, table alternatives, underperformance, an
     page.getByRole("heading", { name: "PV yield forecasting" }),
   ).toBeVisible();
   await expect(page.getByText("Stale forecast")).toBeVisible();
+  await page.getByText("Model and forecast settings").click();
   await expect(
     page.getByText("A PV string is missing its orientation."),
   ).toBeVisible();
   await expect(page.getByText("75%")).toBeVisible();
+  await page
+    .locator("summary")
+    .filter({ hasText: "Forecast realization" })
+    .click();
   await page.getByRole("button", { name: "Data table" }).last().click();
   await expect(page.getByText(/Not available:/)).toBeVisible();
+  await page.getByText("Advanced settings", { exact: true }).click();
   const boundary = now + 86_400_000;
   await page
     .getByLabel("Effective until (optional epoch milliseconds)")

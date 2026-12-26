@@ -80,29 +80,32 @@ impl StorageForecastApi {
             .ok_or(ForecastApiError::NotFound)
     }
 
-    /// Opens the routed `SQLite` account database for a system, failing with `Unavailable` when the target is not `SQLite` or routing fails.
+    /// Opens the routed `SQLite` database of a system, failing with `Unavailable` when the target is not `SQLite` or routing fails.
     #[cfg(feature = "sqlite")]
     async fn account(
         &self,
         system_id: SystemId,
-    ) -> Result<pvlog_storage::RoutedSqliteAccount, ForecastApiError> {
+    ) -> Result<pvlog_storage::RoutedSqliteSystem, ForecastApiError> {
         let DatabaseTarget::Sqlite {
             management_path,
-            accounts_dir,
+            systems_dir,
         } = &self.target
         else {
             return Err(ForecastApiError::Unavailable);
         };
-        let account_id = self.account_for(system_id).await?;
-        pvlog_storage::SqliteAccountPoolRouter::new(
-            management_path.clone(),
-            accounts_dir.clone(),
-            pvlog_storage::SqliteAccountPoolConfig::default(),
-        )
-        .map_err(|_| ForecastApiError::Unavailable)?
-        .route(account_id)
-        .await
-        .map_err(|_| ForecastApiError::Unavailable)
+        // An unknown system is not found rather than unavailable.
+        self.account_for(system_id).await?;
+        pvlog_storage::SqliteSystemPoolRouter::shared(management_path.clone(), systems_dir.clone())
+            .map_err(|_| ForecastApiError::Unavailable)?
+            .route(system_id)
+            .await
+            .map_err(|error| {
+                if error.is_missing_system() {
+                    ForecastApiError::NotFound
+                } else {
+                    ForecastApiError::Unavailable
+                }
+            })
     }
 
     /// Classifies a fetch timestamp as fresh or stale against the configured staleness window.
@@ -478,24 +481,40 @@ impl ForecastApiUseCases for StorageForecastApi {
                 .await
                 .map_err(|_| ForecastApiError::Unavailable)?;
             let (scope_kind, scope_id) = projection_scope(&scope, system_id);
+            // Measured energy comes from the same scoped quarter-hours the
+            // charts draw, so a comparison never mixes two aggregation paths.
+            let quarters = match (
+                modeled
+                    .points
+                    .iter()
+                    .map(|point| point.interval_start)
+                    .min(),
+                modeled.points.iter().map(|point| point.interval_end).max(),
+            ) {
+                (Some(from), Some(to)) => crate::aggregation::quarter_hours(
+                    &mut connection,
+                    system_id.as_uuid().as_bytes(),
+                    scope_kind,
+                    scope_id.as_bytes(),
+                    from,
+                    to,
+                )
+                .await
+                .map_err(|_| ForecastApiError::Unavailable)?,
+                _ => Vec::new(),
+            };
             let mut points = Vec::with_capacity(modeled.points.len());
             for point in &modeled.points {
-                // Measured energy comes from the same scoped rollups the charts
-                // draw, so a comparison never mixes two aggregation paths.
-                let measured: Option<i64> = sqlx::query_scalar(
-                    "SELECT SUM(generation_energy_sum_wh) FROM telemetry_rollups \
-                     WHERE system_id=? AND scope_kind=? AND scope_id=? \
-                     AND resolution='fifteen_minute' \
-                     AND bucket_start>=? AND bucket_start<?",
-                )
-                .bind(system_id.as_uuid().as_bytes().to_vec())
-                .bind(scope_kind)
-                .bind(scope_id.as_bytes().to_vec())
-                .bind(point.interval_start)
-                .bind(point.interval_end)
-                .fetch_one(&mut *connection)
-                .await
-                .map_err(|_| ForecastApiError::Unavailable)?;
+                let first =
+                    quarters.partition_point(|quarter| quarter.start < point.interval_start);
+                let last = quarters.partition_point(|quarter| quarter.start < point.interval_end);
+                let within = quarters.get(first..last).unwrap_or_default();
+                let measured = (!within.is_empty()).then(|| {
+                    within
+                        .iter()
+                        .map(|quarter| quarter.generation_energy_wh)
+                        .sum::<i64>()
+                });
                 points.push(PerformancePointResponse {
                     interval_start: point.interval_start,
                     interval_end: point.interval_end,
@@ -811,8 +830,8 @@ async fn string_readiness(
     let mut out = Vec::with_capacity(strings.len());
     for string_id in &strings {
         let Some(row) = sqlx::query(
-            "SELECT p.rated_power_watts,p.orientation_degrees,p.tilt_degrees,\
-             p.module_peak_power_watts,s.latitude_e6,\
+            "SELECT p.rated_power_watts,p.module_peak_power_watts,p.panel_count,\
+             p.orientation_degrees,p.tilt_degrees,s.latitude_e6,\
              (SELECT COUNT(*) FROM pv_string_forecast_settings f WHERE f.string_id=p.id) \
               AS settings_count \
              FROM pv_strings p JOIN inverters i ON i.id=p.inverter_id \
@@ -855,6 +874,11 @@ async fn string_readiness(
             .ok()
             .flatten()
             .is_none()
+            || row
+                .try_get::<Option<i64>, _>("panel_count")
+                .ok()
+                .flatten()
+                .is_none()
         {
             reasons.push(ForecastCompletenessReason::MissingModuleCapacity);
         }
@@ -862,7 +886,11 @@ async fn string_readiness(
             reasons.push(ForecastCompletenessReason::MissingForecastSettings);
         }
         out.push(StringReadiness {
-            capacity_watts: row.try_get("rated_power_watts").unwrap_or_default(),
+            capacity_watts: row
+                .try_get::<Option<i64>, _>("rated_power_watts")
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
             reasons,
         });
     }

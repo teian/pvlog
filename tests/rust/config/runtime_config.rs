@@ -211,3 +211,69 @@ fn enabled_forecasting_rejects_missing_adapter_and_unbounded_policy() {
     assert!(issues.iter().any(|issue| issue.contains("336 hours")));
     assert!(issues.iter().any(|issue| issue.contains("concurrency")));
 }
+
+#[test]
+fn sqlite_page_cache_defaults_to_64_mib_and_is_bounded() {
+    let secrets = json!({
+        "session_secret": "session-secret-that-is-at-least-32-bytes",
+        "credential_encryption_key": "encryption-key-that-is-at-least-32-bytes"
+    });
+    let config = config_from_json(json!({ "security": secrets }));
+    assert_eq!(config.database.sqlite.cache_size_mib, 64);
+    assert_eq!(config.database.sqlite.quarantine_retention_hours, 48);
+
+    let config = config_from_json(json!({
+        "security": secrets,
+        "database": { "sqlite": { "cache_size_mib": 16 } }
+    }));
+    assert_eq!(config.database.sqlite.cache_size_mib, 16);
+
+    let config = config_from_json(json!({
+        "security": secrets,
+        "database": { "sqlite": { "quarantine_retention_hours": 0 } }
+    }));
+    assert_eq!(config.database.sqlite.quarantine_retention_hours, 0);
+
+    for invalid in [0, 4_097] {
+        let config: RuntimeConfig = Figment::from(Serialized::defaults(json!({
+            "security": secrets,
+            "database": { "sqlite": { "cache_size_mib": invalid } }
+        })))
+        .extract()
+        .unwrap_or_else(|error| panic!("configuration shape must decode: {error}"));
+        let issues = match config.validate() {
+            Err(ConfigError::Validation(issues)) => issues,
+            Ok(()) => panic!("expected a page cache validation error for {invalid}"),
+            Err(error) => panic!("expected validation error, received: {error}"),
+        };
+        assert!(issues.iter().any(|issue| issue.contains("cache_size_mib")));
+    }
+}
+
+#[test]
+fn container_override_selects_json_logs_and_explicit_format_wins() {
+    // The process environment has no `PVLOG_CONTAINER` in this test, so
+    // overriding is left to explicit configuration or container markers.
+    let config = config_from_json(json!({
+        "security": {
+            "session_secret": "session-secret-that-is-at-least-32-bytes",
+            "credential_encryption_key": "encryption-key-that-is-at-least-32-bytes"
+        },
+        "logging": { "format": "text" }
+    }));
+    assert_eq!(
+        config.logging.resolved_format(),
+        pvlog::config::LogFormat::Text
+    );
+    let json_config = config_from_json(json!({
+        "security": {
+            "session_secret": "session-secret-that-is-at-least-32-bytes",
+            "credential_encryption_key": "encryption-key-that-is-at-least-32-bytes"
+        },
+        "logging": { "format": "json" }
+    }));
+    assert_eq!(
+        json_config.logging.resolved_format(),
+        pvlog::config::LogFormat::Json
+    );
+}

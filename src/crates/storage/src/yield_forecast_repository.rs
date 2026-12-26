@@ -18,7 +18,7 @@ use url::Url;
 use uuid::Uuid;
 
 #[cfg(feature = "sqlite")]
-use crate::RoutedSqliteAccount;
+use crate::RoutedSqliteSystem;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ForecastSettingsRecord {
@@ -136,13 +136,13 @@ pub trait YieldForecastInputRepository: Send + Sync {
 #[cfg(feature = "sqlite")]
 #[derive(Clone, Debug)]
 pub struct SqliteYieldForecastInputRepository {
-    account: RoutedSqliteAccount,
+    account: RoutedSqliteSystem,
 }
 
 #[cfg(feature = "sqlite")]
 impl SqliteYieldForecastInputRepository {
     #[must_use]
-    pub fn new(account: RoutedSqliteAccount) -> Self {
+    pub fn new(account: RoutedSqliteSystem) -> Self {
         Self { account }
     }
 }
@@ -161,8 +161,8 @@ impl PostgresYieldForecastInputRepository {
         Self { url, account_id }
     }
 
-    async fn connection(&self) -> Result<PgConnection, sqlx::Error> {
-        PgConnection::connect(&self.url).await
+    async fn connection(&self) -> Result<crate::PostgresConnection, sqlx::Error> {
+        crate::postgres_connection(&self.url).await
     }
 }
 
@@ -262,6 +262,23 @@ impl YieldForecastInputRepository for SqliteYieldForecastInputRepository {
         record: &WeatherRunRecord,
     ) -> Result<WeatherRunInsertOutcome, YieldForecastRepositoryError> {
         validate_weather_record(record)?;
+        // The provider configuration lives in management, out of reach of a
+        // foreign key in the system database, so it is checked here.
+        let configured: Option<i64> = {
+            let mut management = self.account.management().await?;
+            sqlx::query_scalar(
+                "SELECT 1 FROM account_provider_configurations WHERE id=? AND account_id=?",
+            )
+            .bind(blob(record.run.provenance.provider_id.as_uuid()))
+            .bind(blob(self.account.account_id().as_uuid()))
+            .fetch_optional(&mut *management)
+            .await?
+        };
+        if configured.is_none() {
+            return Err(YieldForecastRepositoryError::Validation(
+                "weather run names an unknown provider configuration",
+            ));
+        }
         let mut writer = self.account.acquire_writer().await?;
         let mut transaction = writer.connection().begin().await?;
         let existing = sqlx::query_scalar::<_, Vec<u8>>(
@@ -397,7 +414,7 @@ impl YieldForecastInputRepository for PostgresYieldForecastInputRepository {
         .bind(record.id.as_uuid())
         .bind(record.effective_to)
         .bind(record.effective_from)
-        .fetch_one(&mut connection)
+        .fetch_one(&mut *connection)
         .await?;
         if overlap != 0 {
             return Err(YieldForecastRepositoryError::Conflict(
@@ -429,7 +446,7 @@ impl YieldForecastInputRepository for PostgresYieldForecastInputRepository {
         .bind(record.configuration_digest.to_vec())
         .bind(record.created_at)
         .bind(record.created_by)
-        .execute(&mut connection)
+        .execute(&mut *connection)
         .await?;
         Ok(())
     }
@@ -453,7 +470,7 @@ impl YieldForecastInputRepository for PostgresYieldForecastInputRepository {
         .bind(self.account_id.as_uuid())
         .bind(string_id.as_uuid())
         .bind(at)
-        .fetch_optional(&mut connection)
+        .fetch_optional(&mut *connection)
         .await?;
         row.map(|row| postgres_settings(&row)).transpose()
     }
@@ -524,7 +541,7 @@ impl YieldForecastInputRepository for PostgresYieldForecastInputRepository {
         .bind(start)
         .bind(end)
         .bind(cutoff)
-        .fetch_optional(&mut connection)
+        .fetch_optional(&mut *connection)
         .await?;
         match id {
             Some(id) => {
@@ -553,7 +570,7 @@ impl YieldForecastInputRepository for PostgresYieldForecastInputRepository {
         .bind(referenced_at)
         .bind(self.account_id.as_uuid())
         .bind(id.as_uuid())
-        .execute(&mut connection)
+        .execute(&mut *connection)
         .await?
         .rows_affected();
         Ok(changed == 1)
@@ -578,7 +595,7 @@ impl YieldForecastInputRepository for PostgresYieldForecastInputRepository {
         .bind(self.account_id.as_uuid())
         .bind(now)
         .bind(i64::from(limit))
-        .execute(&mut connection)
+        .execute(&mut *connection)
         .await?
         .rows_affected();
         Ok(changed)

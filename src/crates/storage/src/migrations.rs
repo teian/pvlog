@@ -32,7 +32,30 @@ static POSTGRES_MIGRATOR: Migrator = sqlx::migrate!("./migrations/postgres");
 #[cfg(feature = "sqlite")]
 static SQLITE_MANAGEMENT_MIGRATOR: Migrator = sqlx::migrate!("./migrations/sqlite-management");
 #[cfg(feature = "sqlite")]
-static SQLITE_ACCOUNT_MIGRATOR: Migrator = sqlx::migrate!("./migrations/sqlite-account");
+pub(crate) static SQLITE_SYSTEM_MIGRATOR: Migrator = sqlx::migrate!("./migrations/sqlite-system");
+
+/// The system schema as of release 0.1.0, before `0031_unify_device_measurements`:
+/// every migration up to version 30. Used by migration tests to prepare an
+/// old-schema system database and verify that the additive migration keeps
+/// existing tracker-bound strings and channel bindings readable.
+#[cfg(feature = "sqlite")]
+#[doc(hidden)]
+static SQLITE_SYSTEM_MIGRATOR_BEFORE_UNIFY: std::sync::LazyLock<Migrator> =
+    std::sync::LazyLock::new(|| Migrator {
+        migrations: std::borrow::Cow::Owned(
+            SQLITE_SYSTEM_MIGRATOR
+                .migrations
+                .iter()
+                .filter(|migration| migration.version <= 30)
+                .cloned()
+                .collect(),
+        ),
+        ignore_missing: SQLITE_SYSTEM_MIGRATOR.ignore_missing,
+        locking: SQLITE_SYSTEM_MIGRATOR.locking,
+        no_tx: SQLITE_SYSTEM_MIGRATOR.no_tx,
+        table_name: SQLITE_SYSTEM_MIGRATOR.table_name.clone(),
+        create_schemas: SQLITE_SYSTEM_MIGRATOR.create_schemas.clone(),
+    });
 
 /// Schema family targeted by a migration catalog.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -42,8 +65,21 @@ pub enum MigrationKind {
     Postgres,
     /// Instance-wide `SQLite` management catalog.
     SqliteManagement,
-    /// Isolated `SQLite` account data database.
-    SqliteAccount,
+    /// Isolated `SQLite` data database of one system, or a legacy account
+    /// database that holds several systems until it is split.
+    SqliteSystem,
+}
+
+impl std::fmt::Display for MigrationState {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Applied => "applied",
+            Self::Pending => "pending",
+            Self::ChecksumMismatch => "checksum mismatch",
+            Self::Unknown => "unknown",
+            Self::Dirty => "dirty",
+        })
+    }
 }
 
 /// State of one migration relative to a database.
@@ -122,8 +158,8 @@ pub async fn migration_status(
     match target {
         DatabaseTarget::Sqlite {
             management_path,
-            accounts_dir,
-        } => sqlite_status(management_path, accounts_dir).await,
+            systems_dir,
+        } => sqlite_status(management_path, systems_dir).await,
         DatabaseTarget::Postgres { url } => postgres_status(url).await,
     }
 }
@@ -156,28 +192,93 @@ pub async fn migration_plan(
     Ok(plan)
 }
 
+/// Applies the system schema as of release 0.1.0, before the unify-device
+/// migration version 31. Used by migration tests to prepare an old-schema
+/// system database.
+///
+/// # Errors
+///
+/// Returns a migration error when applying the old migrations fails.
+#[cfg(feature = "sqlite")]
+#[doc(hidden)]
+pub async fn apply_pre_unify_system_migrations(
+    connection: &mut SqliteConnection,
+) -> Result<(), sqlx::migrate::MigrateError> {
+    SQLITE_SYSTEM_MIGRATOR_BEFORE_UNIFY.run(connection).await
+}
+
 /// Applies all pending migrations under engine-appropriate migration locks.
 ///
 /// `PostgreSQL` uses the advisory lock built into `SQLx`'s `PostgreSQL` migrator. `SQLite` uses a
-/// persistent expiring lease in each management or account database. The management database is
-/// migrated first; account failures are collected so a broken account does not prevent later
-/// healthy accounts from being processed.
+/// persistent expiring lease in each management or system database. The management database is
+/// migrated first; system failures are collected so a broken system does not prevent later
+/// healthy systems from being processed.
 ///
 /// # Errors
 ///
 /// Returns an error when the management/`PostgreSQL` migration fails or one or more `SQLite`
-/// account databases fail after the management migration succeeds.
+/// system databases fail after the management migration succeeds.
 pub async fn apply_migrations(
     target: &DatabaseTarget,
 ) -> Result<Vec<DatabaseMigrationStatus>, MigrationError> {
     match target {
         DatabaseTarget::Sqlite {
             management_path,
-            accounts_dir,
-        } => apply_sqlite(management_path, accounts_dir).await?,
+            systems_dir,
+        } => apply_sqlite(management_path, systems_dir).await?,
         DatabaseTarget::Postgres { url } => apply_postgres(url).await?,
     }
     migration_status(target).await
+}
+
+/// Splits the legacy `SQLite` account databases below `legacy_dir` into one
+/// database per system. Run it after [`apply_migrations`]; `PostgreSQL` has
+/// nothing to split.
+///
+/// # Errors
+///
+/// Returns an error when management cannot be read. An account whose split
+/// fails is listed in the report and keeps its legacy database.
+pub async fn split_legacy_databases(
+    target: &DatabaseTarget,
+    legacy_dir: &Path,
+) -> Result<crate::LegacySplitReport, MigrationError> {
+    split_legacy_databases_assuming_free_space(target, legacy_dir, None).await
+}
+
+/// [`split_legacy_databases`] with the free space of the managed path given
+/// instead of read from the file system, so tests can simulate a full disk.
+///
+/// # Errors
+///
+/// As [`split_legacy_databases`].
+#[doc(hidden)]
+pub async fn split_legacy_databases_assuming_free_space(
+    target: &DatabaseTarget,
+    legacy_dir: &Path,
+    free_space: Option<u64>,
+) -> Result<crate::LegacySplitReport, MigrationError> {
+    match target {
+        #[cfg(feature = "sqlite")]
+        DatabaseTarget::Sqlite {
+            management_path,
+            systems_dir,
+        } => {
+            crate::legacy_split::split_legacy_accounts(
+                management_path,
+                systems_dir,
+                legacy_dir,
+                free_space,
+            )
+            .await
+        }
+        #[cfg(not(feature = "sqlite"))]
+        DatabaseTarget::Sqlite { .. } => {
+            let _ = (legacy_dir, free_space);
+            Err(MigrationError::AdapterDisabled("sqlite"))
+        }
+        DatabaseTarget::Postgres { .. } => Ok(crate::LegacySplitReport::default()),
+    }
 }
 
 /// Rejects process startup unless every configured database exactly matches this release.
@@ -188,22 +289,144 @@ pub async fn apply_migrations(
 /// or unknown to the running release.
 pub async fn ensure_schema_compatible(target: &DatabaseTarget) -> Result<(), MigrationError> {
     let statuses = migration_status(target).await?;
-    let incompatible = statuses
+    let databases = statuses
         .iter()
         .filter(|status| !status.compatible)
-        .map(|status| status.database.as_str())
+        .map(IncompatibleDatabase::from)
         .collect::<Vec<_>>();
-    if incompatible.is_empty() {
+    // Data still in a legacy account database would be invisible to a
+    // server that routes by system.
+    #[cfg(feature = "sqlite")]
+    let legacy_split_pending = match target {
+        DatabaseTarget::Sqlite {
+            management_path, ..
+        } => crate::legacy_split::legacy_accounts_pending(management_path).await?,
+        DatabaseTarget::Postgres { .. } => false,
+    };
+    #[cfg(not(feature = "sqlite"))]
+    let legacy_split_pending = false;
+    if databases.is_empty() && !legacy_split_pending {
         Ok(())
     } else {
-        Err(MigrationError::IncompatibleSchema(incompatible.join(", ")))
+        Err(MigrationError::IncompatibleSchema {
+            details: IncompatibleSchemaDetails {
+                databases,
+                legacy_split_pending,
+            },
+        })
     }
+}
+
+/// One database with migrations that keep it from starting this release.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IncompatibleDatabase {
+    /// Safe operator-facing database label.
+    pub database: String,
+    /// Migrations that are not applied with the expected checksum.
+    pub migrations: Vec<MigrationStatusEntry>,
+}
+
+impl From<&DatabaseMigrationStatus> for IncompatibleDatabase {
+    fn from(status: &DatabaseMigrationStatus) -> Self {
+        Self {
+            database: status.database.clone(),
+            migrations: status
+                .migrations
+                .iter()
+                .filter(|migration| migration.state != MigrationState::Applied)
+                .cloned()
+                .collect(),
+        }
+    }
+}
+
+/// Why a database topology is incompatible with this release and what to run to fix it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IncompatibleSchemaDetails {
+    /// Databases that do not match this release.
+    pub databases: Vec<IncompatibleDatabase>,
+    /// Legacy account databases are still waiting to be split per system.
+    pub legacy_split_pending: bool,
+}
+
+impl IncompatibleSchemaDetails {
+    /// What the operator should run to make the databases compatible.
+    ///
+    /// Pending migrations are applied by `pvlog migrate apply`. A changed,
+    /// dirty or unknown migration cannot be applied by this release, so it
+    /// points at the restore path instead of recommending a command that
+    /// would refuse the database.
+    #[must_use]
+    pub fn advice(&self) -> String {
+        let needs_apply = self.legacy_split_pending
+            || self
+                .databases
+                .iter()
+                .flat_map(|database| database.migrations.iter())
+                .any(|migration| migration.state == MigrationState::Pending);
+        let needs_restore = self.databases.iter().any(|database| {
+            database
+                .migrations
+                .iter()
+                .any(|migration| migration.state != MigrationState::Pending)
+        });
+        let mut advice = String::new();
+        if needs_apply {
+            advice.push_str(
+                "Run `pvlog migrate apply` to apply the pending migrations, then start the server again.",
+            );
+        }
+        if needs_restore {
+            if !advice.is_empty() {
+                advice.push('\n');
+            }
+            advice.push_str(
+                "Changed, dirty or unknown migrations cannot be applied by this release: restore the database from the backup taken before the upgrade, or start the release that wrote it.",
+            );
+        }
+        if advice.is_empty() {
+            advice.push_str(
+                "Run `pvlog migrate status` and `pvlog migrate apply`, then start the server again.",
+            );
+        }
+        advice
+    }
+}
+
+impl std::fmt::Display for IncompatibleSchemaDetails {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&describe_incompatible_schema(self))
+    }
+}
+
+fn describe_incompatible_schema(details: &IncompatibleSchemaDetails) -> String {
+    let mut message = String::from("database schema is incompatible with this release:");
+    let mut lines = Vec::new();
+    for database in &details.databases {
+        for migration in &database.migrations {
+            lines.push(format!(
+                "  {}: {:04} {} ({})",
+                database.database, migration.version, migration.description, migration.state
+            ));
+        }
+    }
+    if details.legacy_split_pending {
+        lines.push(
+            "  legacy account databases are still awaiting their split per system".to_owned(),
+        );
+    }
+    for line in lines {
+        let _ = write!(message, "\n{line}");
+    }
+    let _ = write!(message, "\n{}", details.advice());
+    message
 }
 
 #[cfg(feature = "sqlite")]
 async fn sqlite_status(
     management_path: &Path,
-    accounts_dir: &Path,
+    systems_dir: &Path,
 ) -> Result<Vec<DatabaseMigrationStatus>, MigrationError> {
     let mut statuses = vec![
         inspect_sqlite_database(
@@ -214,14 +437,14 @@ async fn sqlite_status(
         )
         .await?,
     ];
-    for account_path in discover_account_databases(accounts_dir).await? {
-        let label = sqlite_account_label(&account_path);
+    for system_path in discover_system_databases(systems_dir).await? {
+        let label = sqlite_system_label(&system_path);
         statuses.push(
             inspect_sqlite_database(
-                &account_path,
+                &system_path,
                 label,
-                MigrationKind::SqliteAccount,
-                &SQLITE_ACCOUNT_MIGRATOR,
+                MigrationKind::SqliteSystem,
+                &SQLITE_SYSTEM_MIGRATOR,
             )
             .await?,
         );
@@ -232,7 +455,7 @@ async fn sqlite_status(
 #[cfg(not(feature = "sqlite"))]
 async fn sqlite_status(
     _management_path: &Path,
-    _accounts_dir: &Path,
+    _systems_dir: &Path,
 ) -> Result<Vec<DatabaseMigrationStatus>, MigrationError> {
     Err(MigrationError::AdapterDisabled("sqlite"))
 }
@@ -384,11 +607,11 @@ async fn apply_postgres(_url: &str) -> Result<(), MigrationError> {
 }
 
 #[cfg(feature = "sqlite")]
-async fn apply_sqlite(management_path: &Path, accounts_dir: &Path) -> Result<(), MigrationError> {
+async fn apply_sqlite(management_path: &Path, systems_dir: &Path) -> Result<(), MigrationError> {
     if let Some(parent) = management_path.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
-    tokio::fs::create_dir_all(accounts_dir).await?;
+    tokio::fs::create_dir_all(systems_dir).await?;
     apply_sqlite_database(
         management_path,
         "sqlite-management",
@@ -397,10 +620,10 @@ async fn apply_sqlite(management_path: &Path, accounts_dir: &Path) -> Result<(),
     .await?;
 
     let mut failures = Vec::new();
-    for account_path in discover_account_databases(accounts_dir).await? {
-        let label = sqlite_account_label(&account_path);
+    for system_path in discover_system_databases(systems_dir).await? {
+        let label = sqlite_system_label(&system_path);
         if let Err(error) =
-            apply_sqlite_database(&account_path, &label, &SQLITE_ACCOUNT_MIGRATOR).await
+            apply_sqlite_database(&system_path, &label, &SQLITE_SYSTEM_MIGRATOR).await
         {
             failures.push(format!("{label}: {error}"));
         }
@@ -408,12 +631,12 @@ async fn apply_sqlite(management_path: &Path, accounts_dir: &Path) -> Result<(),
     if failures.is_empty() {
         Ok(())
     } else {
-        Err(MigrationError::AccountFailures(failures.join("; ")))
+        Err(MigrationError::SystemFailures(failures.join("; ")))
     }
 }
 
 #[cfg(not(feature = "sqlite"))]
-async fn apply_sqlite(_management_path: &Path, _accounts_dir: &Path) -> Result<(), MigrationError> {
+async fn apply_sqlite(_management_path: &Path, _systems_dir: &Path) -> Result<(), MigrationError> {
     Err(MigrationError::AdapterDisabled("sqlite"))
 }
 
@@ -423,10 +646,28 @@ async fn apply_sqlite_database(
     label: &str,
     migrator: &Migrator,
 ) -> Result<(), MigrationError> {
+    apply_sqlite_database_to(path, label, migrator, None).await
+}
+
+/// Applies the pending migrations of a database up to `target`, or all of
+/// them without one.
+///
+/// A legacy account database is migrated only up to the last version that
+/// still holds the account-wide tables, so they can be split off.
+#[cfg(feature = "sqlite")]
+pub(crate) async fn apply_sqlite_database_to(
+    path: &Path,
+    label: &str,
+    migrator: &Migrator,
+    target: Option<i64>,
+) -> Result<(), MigrationError> {
     let mut connection = open_sqlite(path, true).await?;
     let owner = Uuid::now_v7().to_string();
     acquire_sqlite_lease(&mut connection, label, &owner).await?;
-    let migration_result = migrator.run(&mut connection).await;
+    let migration_result = match target {
+        Some(target) => migrator.run_to(target, &mut connection).await,
+        None => migrator.run(&mut connection).await,
+    };
     let release_result = release_sqlite_lease(&mut connection, &owner).await;
     match migration_result {
         Ok(()) => release_result?,
@@ -440,13 +681,27 @@ async fn apply_sqlite_database(
 }
 
 #[cfg(feature = "sqlite")]
-pub(crate) async fn apply_sqlite_account_database(path: &Path) -> Result<(), MigrationError> {
-    apply_sqlite_database(path, &sqlite_account_label(path), &SQLITE_ACCOUNT_MIGRATOR).await
+pub(crate) async fn apply_sqlite_system_database(path: &Path) -> Result<(), MigrationError> {
+    // The migrator's future is generic over the connection's lifetime, so
+    // the compiler cannot prove any future awaiting it sendable, which a
+    // request handler must be. It runs on a blocking thread of its own
+    // instead, where it need not be sent anywhere.
+    let path = path.to_path_buf();
+    let runtime = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || {
+        runtime.block_on(apply_sqlite_database(
+            &path,
+            &sqlite_system_label(&path),
+            &SQLITE_SYSTEM_MIGRATOR,
+        ))
+    })
+    .await
+    .map_err(|error| MigrationError::Io(std::io::Error::other(error)))?
 }
 
 #[cfg(feature = "sqlite")]
-pub(crate) fn sqlite_account_schema_version() -> i64 {
-    SQLITE_ACCOUNT_MIGRATOR
+pub(crate) fn sqlite_system_schema_version() -> i64 {
+    SQLITE_SYSTEM_MIGRATOR
         .iter()
         .map(|migration| migration.version)
         .max()
@@ -519,12 +774,12 @@ pub(crate) async fn open_sqlite(
 }
 
 #[cfg(feature = "sqlite")]
-async fn discover_account_databases(accounts_dir: &Path) -> Result<Vec<PathBuf>, MigrationError> {
-    if !accounts_dir.is_dir() {
+async fn discover_system_databases(systems_dir: &Path) -> Result<Vec<PathBuf>, MigrationError> {
+    if !systems_dir.is_dir() {
         return Ok(Vec::new());
     }
     let mut paths = Vec::new();
-    let mut entries = tokio::fs::read_dir(accounts_dir).await?;
+    let mut entries = tokio::fs::read_dir(systems_dir).await?;
     while let Some(entry) = entries.next_entry().await? {
         if entry.file_type().await?.is_file() && is_sqlite_database(&entry.path()) {
             paths.push(entry.path());
@@ -543,10 +798,10 @@ pub(crate) fn is_sqlite_database(path: &Path) -> bool {
 }
 
 #[cfg(feature = "sqlite")]
-fn sqlite_account_label(path: &Path) -> String {
+fn sqlite_system_label(path: &Path) -> String {
     path.file_name().map_or_else(
-        || "sqlite-account".to_owned(),
-        |name| format!("sqlite-account:{}", name.to_string_lossy()),
+        || "sqlite-system".to_owned(),
+        |name| format!("sqlite-system:{}", name.to_string_lossy()),
     )
 }
 
@@ -595,14 +850,15 @@ pub enum MigrationError {
         /// Lease expiry as Unix seconds.
         expires_at: i64,
     },
-    /// One or more account databases failed while independent accounts continued.
-    #[error("one or more SQLite account migrations failed: {0}")]
-    AccountFailures(String),
+    /// One or more system databases failed while independent systems continued.
+    #[error("one or more SQLite system migrations failed: {0}")]
+    SystemFailures(String),
     /// Startup found pending, dirty, modified, or unknown migrations.
-    #[error(
-        "database schema is incompatible with this release: {0}; run `pvlog migrate status` and `pvlog migrate apply`"
-    )]
-    IncompatibleSchema(String),
+    #[error("{}", describe_incompatible_schema(details))]
+    IncompatibleSchema {
+        /// Every incompatible database with the migrations that stop it.
+        details: IncompatibleSchemaDetails,
+    },
     /// The selected adapter is not compiled into this binary.
     #[error("the {0} database adapter is not enabled in this build")]
     AdapterDisabled(&'static str),
@@ -612,4 +868,19 @@ pub enum MigrationError {
     /// The host clock cannot fit in the database lease representation.
     #[error("system clock is outside the supported lease timestamp range")]
     ClockOutOfRange,
+    /// A legacy account database could not be split into system databases.
+    #[error("legacy account database split failed: {0}")]
+    LegacySplit(String),
+    /// The managed path has too little free space to split a legacy database.
+    #[error(
+        "{path} has {available} bytes free, but splitting the legacy account database needs {needed}; free space and run `pvlog migrate apply` again"
+    )]
+    InsufficientSpace {
+        /// Managed path that receives the system databases.
+        path: String,
+        /// Bytes the split needs.
+        needed: u64,
+        /// Bytes available to the process.
+        available: u64,
+    },
 }

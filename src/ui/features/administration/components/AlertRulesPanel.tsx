@@ -1,83 +1,96 @@
 import {
   useAlertRules,
+  useDeleteAlertRule,
   useUpdateAlertRule,
 } from "@/features/administration/hooks/useAdministration";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-  Skeleton,
-  Switch,
-} from "@/shared/components";
+import { useSession } from "@/features/auth";
+import { Badge, ViewerPanel } from "@/shared/components";
 import { useTranslation } from "react-i18next";
+import { AdministrationQueryState } from "./AdministrationQueryState";
+import { AlertRuleForm } from "./AlertRuleForm";
+import { AlertRuleRow } from "./AlertRuleRow";
 
-/** Renders live account alert rules and allows administrators to enable them. */
+/**
+ * Lists the account's alert rules and, for a manager, changes and adds them.
+ *
+ * @param props - Component properties.
+ * @param props.accountId - Active account, or none for an instance session.
+ * @returns The panels of the alert rules section.
+ */
 export function AlertRulesPanel({
   accountId,
 }: {
   accountId: string | null | undefined;
 }) {
   const { t } = useTranslation();
+  const canManage =
+    useSession().data?.permissions.includes("integration_manage") ?? false;
   const rules = useAlertRules(accountId);
   const updateRule = useUpdateAlertRule(accountId);
+  const deleteRule = useDeleteAlertRule(accountId);
 
   return (
-    <Card className="gap-0 overflow-hidden py-0">
-      <CardHeader className="border-b py-5">
-        <CardTitle>{t("administration.alertRules.title")}</CardTitle>
-        <CardDescription>
-          {t("administration.alertRules.description")}
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="px-0">
-        {rules.isLoading ? <Skeleton className="m-5 h-28" /> : null}
-        {rules.isError ? (
-          <p className="p-5 text-sm text-muted-foreground">
-            {t("administration.restricted")}
-          </p>
-        ) : null}
+    <>
+      <ViewerPanel
+        actions={
+          rules.data ? (
+            <Badge variant="secondary">
+              {t("administration.alertRules.activeCount", {
+                active: rules.data.filter((rule) => rule.enabled).length,
+                total: rules.data.length,
+              })}
+            </Badge>
+          ) : null
+        }
+        description={t("administration.alertRules.description")}
+        flush
+        title={t("administration.alertRules.title")}
+      >
+        <AdministrationQueryState
+          className="p-4 sm:p-5"
+          missingAccount={!accountId}
+          query={rules}
+        />
         {rules.data?.length === 0 ? (
-          <p className="p-5 text-sm text-muted-foreground">
+          <p className="p-4 text-sm text-muted-foreground sm:p-5">
             {t("administration.alertRules.empty")}
           </p>
         ) : null}
-        <ul aria-label={t("administration.alertRules.title")}>
-          {rules.data?.map((rule) => (
-            <li
-              className="flex items-center gap-4 border-b px-5 py-4 last:border-b-0"
-              key={rule.id}
-            >
-              <label className="min-w-0 flex-1" htmlFor={`rule-${rule.id}`}>
-                <span className="block text-sm font-semibold">{rule.name}</span>
-                <span className="block text-sm text-muted-foreground">
-                  {t(`administration.alertRules.kinds.${rule.kind}`, {
-                    defaultValue: rule.kind,
-                  })}
-                </span>
-              </label>
-              <Switch
-                aria-label={rule.name}
-                checked={rule.enabled}
-                disabled={updateRule.isPending}
-                id={`rule-${rule.id}`}
-                onCheckedChange={(enabled) => {
+        {rules.data?.length ? (
+          <ul aria-label={t("administration.alertRules.title")}>
+            {rules.data.map((rule) => (
+              <AlertRuleRow
+                busy={updateRule.isPending || deleteRule.isPending}
+                canManage={canManage}
+                key={rule.id}
+                onDelete={() => {
+                  deleteRule.mutate(rule.id);
+                }}
+                onToggle={(enabled) => {
                   updateRule.mutate({ ...rule, enabled });
                 }}
+                rule={rule}
               />
-            </li>
-          ))}
-        </ul>
-        {updateRule.isError ? (
+            ))}
+          </ul>
+        ) : null}
+        {updateRule.isError || deleteRule.isError ? (
           <p
-            className="border-t px-5 py-3 text-sm text-destructive"
+            className="border-t px-4 py-3 text-sm text-destructive sm:px-5"
             role="alert"
           >
             {t("administration.alertRules.updateError")}
           </p>
         ) : null}
-      </CardContent>
-    </Card>
+      </ViewerPanel>
+      {rules.data && canManage ? (
+        <ViewerPanel
+          description={t("administration.alertRules.createDescription")}
+          title={t("administration.alertRules.createTitle")}
+        >
+          <AlertRuleForm accountId={accountId} />
+        </ViewerPanel>
+      ) : null}
+    </>
   );
 }

@@ -4,8 +4,9 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use pvlog_api::{
-    AccountSummary, AdministrationApiError, AdministrationApiUseCases, BackupResult,
-    ConnectionTestResult, EmailNotificationSettings, RetentionBackupSettings, WeatherFeedSettings,
+    AccountSummary, AdministrationApiError, AdministrationApiUseCases, BackupFrequency,
+    BackupResult, ConnectionTestResult, EmailNotificationSettings, RetentionBackupSettings,
+    WeatherFeedSettings,
 };
 use pvlog_application::Clock;
 use pvlog_domain::{AccountId, UserId};
@@ -266,7 +267,10 @@ fn default_retention() -> RetentionBackupSettings {
     RetentionBackupSettings {
         reading_retention_days: 365,
         automatic_backups_enabled: false,
-        backup_schedule: "0 2 * * *".to_owned(),
+        backup_frequency: BackupFrequency::Daily,
+        backup_time: "02:00".to_owned(),
+        backup_weekday: 1,
+        backup_day_of_month: 1,
         last_backup_at_epoch_millis: None,
         last_backup_bytes: None,
         updated_at_epoch_millis: None,
@@ -308,12 +312,29 @@ fn validate_secret_reference(value: Option<&str>) -> Result<(), AdministrationAp
 
 fn validate_retention(settings: &RetentionBackupSettings) -> Result<(), AdministrationApiError> {
     if !(1..=3_650).contains(&settings.reading_retention_days)
-        || settings.backup_schedule.trim().is_empty()
-        || settings.backup_schedule.len() > 128
+        || !valid_backup_time(&settings.backup_time)
+        || !(1..=7).contains(&settings.backup_weekday)
+        || !(1..=28).contains(&settings.backup_day_of_month)
     {
         return Err(AdministrationApiError::Invalid);
     }
     Ok(())
+}
+
+fn valid_backup_time(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 5
+        || bytes[2] != b':'
+        || !bytes
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| index == 2 || byte.is_ascii_digit())
+    {
+        return false;
+    }
+    let hours = value[0..2].parse::<u8>().unwrap_or(255);
+    let minutes = value[3..5].parse::<u8>().unwrap_or(255);
+    hours < 24 && minutes < 60
 }
 
 async fn connect_url(url: &Url) -> bool {

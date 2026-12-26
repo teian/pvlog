@@ -7,13 +7,13 @@ use pvlog_application::{
 };
 use pvlog_domain::{
     AccountId, AuditEventId, CatalogEntryId, ChannelId, EquipmentId, EquipmentValueProvenance,
-    InverterId, StringId, SystemId, TariffId,
+    InverterId, StringId, StringShading, SystemId, TariffId,
 };
 use pvlog_storage::{
     AccountAuditRecord, AccountConfigurationRepository, AccountRepositoryError,
     ChannelDefinitionRecord, DatabaseTarget, EquipmentRecord, InverterRecord,
     PostgresAccountConfigurationRepository, PvStringRecord, SqliteAccountConfigurationRepository,
-    SqliteAccountPoolConfig, SqliteAccountPoolRouter, SqliteAccountProvisioner,
+    SqliteSystemPoolConfig, SqliteSystemPoolRouter, SqliteSystemProvisioner,
     SystemConfigurationRecord, TariffRecord, apply_migrations,
 };
 use sqlx::{Connection as _, PgConnection, SqliteConnection, sqlite::SqliteConnectOptions};
@@ -24,21 +24,21 @@ use uuid::Uuid;
 async fn sqlite_account_configuration_repository_contract() -> Result<(), Box<dyn Error>> {
     let directory = TempDir::new()?;
     let management_path = directory.path().join("management.sqlite3");
-    let accounts_dir = directory.path().join("accounts");
+    let systems_dir = directory.path().join("accounts");
     apply_migrations(&DatabaseTarget::Sqlite {
         management_path: management_path.clone(),
-        accounts_dir: accounts_dir.clone(),
+        systems_dir: systems_dir.clone(),
     })
     .await?;
-    let account_a = create_sqlite_account(&management_path, &accounts_dir, "a").await?;
-    let account_b = create_sqlite_account(&management_path, &accounts_dir, "b").await?;
-    let router = SqliteAccountPoolRouter::new(
+    let system_a = create_sqlite_account(&management_path, &systems_dir, "a").await?;
+    let system_b = create_sqlite_account(&management_path, &systems_dir, "b").await?;
+    let router = SqliteSystemPoolRouter::new(
         management_path,
-        accounts_dir,
-        SqliteAccountPoolConfig::default(),
+        systems_dir,
+        SqliteSystemPoolConfig::default(),
     )?;
-    let repository_a = SqliteAccountConfigurationRepository::new(router.route(account_a).await?);
-    let repository_b = SqliteAccountConfigurationRepository::new(router.route(account_b).await?);
+    let repository_a = SqliteAccountConfigurationRepository::new(router.route(system_a).await?);
+    let repository_b = SqliteAccountConfigurationRepository::new(router.route(system_b).await?);
     verify_contract(&repository_a, &repository_b).await
 }
 
@@ -86,12 +86,27 @@ async fn verify_contract(
         repository.effective_inverters(system_id, 0).await?,
         vec![manual_inverter.clone()]
     );
-    assert!(
-        other_account
-            .effective_inverters(system_id, 0)
-            .await?
-            .is_empty()
+    assert_eq!(
+        other_account.effective_inverters(system_id, 0).await?,
+        [] as [pvlog_storage::InverterRecord; 0]
     );
+    let mut inverted_shading = manual_inverter.clone();
+    inverted_shading.strings[0].shading[0].to_minute_of_day = 400;
+    assert!(
+        matches!(
+            repository.save_inverter_aggregate(&inverted_shading).await,
+            Err(AccountRepositoryError::InvalidRecord("PV string"))
+        ),
+        "shading must end after it starts"
+    );
+    let mut positive_coefficient = manual_inverter.clone();
+    positive_coefficient.strings[0].temperature_coefficient_ppm_per_celsius = Some(1);
+    assert!(matches!(
+        repository
+            .save_inverter_aggregate(&positive_coefficient)
+            .await,
+        Err(AccountRepositoryError::InvalidRecord("PV string"))
+    ));
     let mut invalid_inverter = manual_inverter;
     invalid_inverter.strings[0].inverter_id = InverterId::new();
     assert!(matches!(
@@ -110,10 +125,10 @@ async fn verify_contract(
     catalog_inverter.value_provenance = EquipmentValueProvenance::CatalogCopied;
     catalog_inverter.specification_snapshot = Some(inverter_snapshot);
     let string = &mut catalog_inverter.strings[0];
-    string.panel_count = 18;
+    string.panel_count = Some(18);
     string.panel_manufacturer = Some(module_snapshot.manufacturer.clone());
     string.panel_model = Some(module_snapshot.model.clone());
-    string.rated_power_watts = 8_100;
+    string.rated_power_watts = Some(8_100);
     string.module_catalog_entry_id = Some(module_entry_id.0.clone());
     string.module_catalog_revision = Some(catalog.module_revision().0.clone());
     string.value_provenance = EquipmentValueProvenance::CatalogCopied;
@@ -258,7 +273,10 @@ async fn verify_contract(
     let audit = audit_record(system_id);
     repository.append_audit(&audit).await?;
     assert_eq!(repository.audit(10).await?, vec![audit]);
-    assert!(other_account.audit(10).await?.is_empty());
+    assert_eq!(
+        other_account.audit(10).await?,
+        [] as [pvlog_storage::AccountAuditRecord; 0]
+    );
     Ok(())
 }
 
@@ -273,7 +291,12 @@ fn equipment(
         system_id,
         equipment_kind: "battery".to_owned(),
         name: name.to_owned(),
+        manufacturer: None,
+        model: None,
+        serial_reference: None,
         capacity_watts: Some(8_000),
+        meter_role: None,
+        battery_capacity_wh: None,
         effective_from,
         effective_to,
         configuration: serde_json::json!({}),
@@ -300,22 +323,33 @@ fn inverter(system_id: SystemId, effective_from: i64, effective_to: Option<i64>)
         effective_to,
         created_at: 1,
         updated_at: 1,
+        firmware_version: None,
+        firmware_changed_at: None,
+        trackers: Vec::new(),
         strings: vec![PvStringRecord {
             id: StringId::new(),
             inverter_id,
             name: "South roof".to_owned(),
-            panel_count: 20,
+            tracker_number: None,
+            panel_count: Some(20),
             panel_manufacturer: Some("Example".to_owned()),
             panel_model: Some("P400".to_owned()),
-            rated_power_watts: 8_000,
+            rated_power_watts: Some(8_000),
             module_catalog_entry_id: None,
             module_catalog_revision: None,
             value_provenance: EquipmentValueProvenance::Manual,
             module_specification_snapshot: None,
-            module_peak_power_watts: None,
-            total_peak_power_watts: None,
+            module_peak_power_watts: Some(400),
+            total_peak_power_watts: Some(8_000),
             orientation_degrees: Some(180),
             tilt_degrees: Some(35),
+            temperature_coefficient_ppm_per_celsius: Some(-3_500),
+            shading: vec![StringShading {
+                from_minute_of_day: 420,
+                to_minute_of_day: 540,
+                label: "Chimney".to_owned(),
+                loss_basis_points: 3_000,
+            }],
             effective_from,
             effective_to,
             created_at: 1,
@@ -366,12 +400,14 @@ fn audit_record(system_id: SystemId) -> AccountAuditRecord {
     }
 }
 
+/// Seeds an account and provisions the database of one of its systems, whose identifier is returned.
 async fn create_sqlite_account(
     management_path: &std::path::Path,
-    accounts_dir: &std::path::Path,
+    systems_dir: &std::path::Path,
     label: &str,
-) -> Result<AccountId, Box<dyn Error>> {
+) -> Result<SystemId, Box<dyn Error>> {
     let account_id = AccountId::new();
+    let system_id = SystemId::new();
     let mut management = SqliteConnection::connect_with(
         &SqliteConnectOptions::new()
             .filename(management_path)
@@ -389,10 +425,10 @@ async fn create_sqlite_account(
     .execute(&mut management)
     .await?;
     management.close().await?;
-    SqliteAccountProvisioner::new(management_path.to_owned(), accounts_dir.to_owned())
-        .provision(account_id)
+    SqliteSystemProvisioner::new(management_path.to_owned(), systems_dir.to_owned())
+        .provision(system_id, account_id)
         .await?;
-    Ok(account_id)
+    Ok(system_id)
 }
 
 async fn create_postgres_account(url: &str, label: &str) -> Result<AccountId, Box<dyn Error>> {

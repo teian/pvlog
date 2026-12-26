@@ -1,8 +1,6 @@
 import { InverterDraftEditor } from "@/features/systemManagement/components/InverterDraftEditor";
-import { SystemWizard } from "@/features/systemManagement/components/SystemWizard";
 import type { SystemInverterDraft } from "@/features/systemManagement/types/systemManagement.types";
 import { emptyInverter } from "@/features/systemManagement/utils/systemManagementDraft";
-import { SessionRequestError } from "@/shared/api/sessionRequest";
 import i18n from "@/shared/lib/i18n";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
@@ -48,57 +46,6 @@ describe("manual inverter editor", () => {
     );
   });
 
-  it("explains why saving is disabled and omits the redundant back action", async () => {
-    const user = userEvent.setup();
-    render(
-      <QueryClientProvider client={new QueryClient()}>
-        <SystemWizard
-          error={null}
-          onCancel={vi.fn()}
-          onSubmit={vi.fn(async () => undefined)}
-          pending={false}
-        />
-      </QueryClientProvider>,
-    );
-
-    const createSystem = screen.getByRole("button", {
-      name: "Anlage anlegen",
-    });
-    expect(createSystem).toBeDisabled();
-    expect(
-      screen.getByText("Speichern nicht möglich: Der Anlagenname fehlt."),
-    ).toBeVisible();
-    expect(
-      screen.queryByRole("button", { name: "Zurück" }),
-    ).not.toBeInTheDocument();
-
-    await user.type(screen.getByLabelText("Anlagenname"), "Hausdach");
-
-    expect(createSystem).toBeEnabled();
-    expect(
-      screen.getByText("Alle Änderungen werden gemeinsam gespeichert."),
-    ).toBeInTheDocument();
-  });
-
-  it("explains a server-side validation rejection", () => {
-    render(
-      <QueryClientProvider client={new QueryClient()}>
-        <SystemWizard
-          error={new SessionRequestError(422, null, null)}
-          onCancel={vi.fn()}
-          onSubmit={vi.fn(async () => undefined)}
-          pending={false}
-        />
-      </QueryClientProvider>,
-    );
-
-    expect(
-      screen.getByText(
-        "Der Server hat die Anlagendaten abgelehnt. Prüfe Anlagenname und Zeitzone und versuche es erneut.",
-      ),
-    ).toBeVisible();
-  });
-
   it("does not expose unused MPPT and phase inputs", () => {
     render(<InverterEditorHarness />);
 
@@ -111,7 +58,9 @@ describe("manual inverter editor", () => {
     render(<InverterEditorHarness />);
 
     expect(screen.getByRole("heading", { name: "PV-Strings" })).toBeVisible();
-    expect(screen.getAllByLabelText("String-Bezeichnung")).toHaveLength(1);
+    expect(
+      screen.queryByLabelText("String-Bezeichnung"),
+    ).not.toBeInTheDocument();
 
     await user.click(
       screen.getByRole("button", {
@@ -119,7 +68,8 @@ describe("manual inverter editor", () => {
       }),
     );
 
-    expect(screen.getAllByLabelText("String-Bezeichnung")).toHaveLength(2);
+    expect(screen.getAllByLabelText("String-Bezeichnung")).toHaveLength(1);
+    expect(screen.getByText("Leistung fehlt")).toBeVisible();
   });
 
   it("accepts a rated power without retaining the default zero", async () => {
@@ -134,9 +84,32 @@ describe("manual inverter editor", () => {
     expect(ratedPower).toHaveValue(5000);
   });
 
+  it("adds trackers and lets strings optionally refer to them", async () => {
+    const user = userEvent.setup();
+    render(<InverterEditorHarness />);
+
+    await user.click(
+      screen.getByRole("button", { name: "MPPT-Eingang hinzufügen" }),
+    );
+    expect(screen.getByLabelText("MPPT-Nummer")).toHaveValue(1);
+    await user.click(
+      screen.getByRole("button", {
+        name: "String zu Wechselrichter 1 hinzufügen",
+      }),
+    );
+    expect(screen.getByLabelText("MPPT-Eingang")).toHaveValue("");
+    await user.selectOptions(screen.getByLabelText("MPPT-Eingang"), "1");
+    expect(screen.getByLabelText("MPPT-Eingang")).toHaveValue("1");
+  });
+
   it("allows panel count and module power to be cleared and overwritten", async () => {
     const user = userEvent.setup();
     render(<InverterEditorHarness />);
+    await user.click(
+      screen.getByRole("button", {
+        name: "String zu Wechselrichter 1 hinzufügen",
+      }),
+    );
 
     const panelCount = screen.getByLabelText("Module");
     const modulePower = screen.getByLabelText("Leistung (Wp)");

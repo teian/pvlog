@@ -1,3 +1,4 @@
+import { LanguageField } from "@/features/accountSettings/components/LanguageField";
 import { LoadedProfileForm } from "@/features/accountSettings/components/LoadedProfileForm";
 import { useAccountProfile } from "@/features/accountSettings/hooks/useAccountSettings";
 import {
@@ -35,6 +36,9 @@ export function AccountProfileForm() {
           </Alert>
         ) : null}
         {profile.data ? <LoadedProfileForm profile={profile.data} /> : null}
+        <div className="mt-5 border-t border-border pt-5">
+          <LanguageField />
+        </div>
       </CardContent>
     </Card>
   );

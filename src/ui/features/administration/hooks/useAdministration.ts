@@ -5,14 +5,17 @@ import {
   fetchAuditEvents,
   fetchConnectors,
   fetchLinkedIdentities,
-  fetchInverters,
-  fetchManagedResources,
   fetchOperationalSummary,
   fetchRoles,
   inviteUser,
   fetchAlertRules,
   fetchWebhooks,
   updateAlertRule,
+  createAlertRule,
+  deleteAlertRule,
+  createWebhook,
+  verifyWebhook,
+  deleteWebhook,
   fetchAdministrationUsers,
   deleteAdministrationUser,
   fetchWeatherFeedSettings,
@@ -125,54 +128,6 @@ export function useUserRoleAssignments(
   });
 }
 
-/** Loads system aggregate and auxiliary resource administration data. @param accountId - Active account. @param systemId - Active system. @returns Parallel resource queries. */
-export function useSystemResources(
-  accountId: string | null | undefined,
-  systemId: string | null | undefined,
-) {
-  const enabled = Boolean(accountId && systemId);
-  const root = `/api/v1/accounts/${accountId ?? ""}`;
-  const systemRoot = `${root}/systems/${systemId ?? ""}`;
-  return {
-    inverters: useQuery({
-      queryKey: ["administration", "inverters", accountId, systemId],
-      queryFn: () => fetchInverters(systemId ?? ""),
-      enabled,
-      retry: false,
-    }),
-    equipment: useQuery({
-      queryKey: ["administration", "equipment", accountId, systemId],
-      queryFn: () => fetchManagedResources(`${systemRoot}/equipment`),
-      enabled,
-      retry: false,
-    }),
-    tariffs: useQuery({
-      queryKey: ["administration", "tariffs", accountId, systemId],
-      queryFn: () => fetchManagedResources(`${systemRoot}/tariffs`),
-      enabled,
-      retry: false,
-    }),
-    channels: useQuery({
-      queryKey: ["administration", "channels", accountId, systemId],
-      queryFn: () => fetchManagedResources(`${systemRoot}/channels`),
-      enabled,
-      retry: false,
-    }),
-    memberships: useQuery({
-      queryKey: ["administration", "memberships", accountId],
-      queryFn: () => fetchManagedResources(`${root}/memberships`),
-      enabled: Boolean(accountId),
-      retry: false,
-    }),
-    credentials: useQuery({
-      queryKey: ["administration", "credentials", accountId],
-      queryFn: () => fetchManagedResources(`${root}/credentials`),
-      enabled: Boolean(accountId),
-      retry: false,
-    }),
-  };
-}
-
 /** Loads safe operational administration counts. @param accountId - Active account. @returns Operational summary query. */
 export function useOperationalSummary(accountId: string | null | undefined) {
   return useQuery({
@@ -205,6 +160,37 @@ export function useUpdateAlertRule(accountId: string | null | undefined) {
   });
 }
 
+/** Creates one account alert rule and refreshes the rule list. @param accountId - Owning account. @returns Creation mutation state. */
+export function useCreateAlertRule(accountId: string | null | undefined) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: {
+      name: string;
+      kind: string;
+      timezone: string;
+      enabled: boolean;
+      condition: Record<string, unknown>;
+      systemId: string;
+    }) => createAlertRule(accountId ?? "", input),
+    onSuccess: async () =>
+      queryClient.invalidateQueries({
+        queryKey: ["administration", "alert-rules", accountId],
+      }),
+  });
+}
+
+/** Deletes one account alert rule and refreshes the rule list. @param accountId - Owning account. @returns Deletion mutation state. */
+export function useDeleteAlertRule(accountId: string | null | undefined) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (alertId: string) => deleteAlertRule(accountId ?? "", alertId),
+    onSuccess: async () =>
+      queryClient.invalidateQueries({
+        queryKey: ["administration", "alert-rules", accountId],
+      }),
+  });
+}
+
 /** Loads webhook notification channels when an account is active. */
 export function useWebhooks(accountId: string | null | undefined) {
   return useQuery({
@@ -212,6 +198,45 @@ export function useWebhooks(accountId: string | null | undefined) {
     queryFn: () => fetchWebhooks(accountId ?? ""),
     enabled: Boolean(accountId),
     retry: false,
+  });
+}
+
+/** Creates a pending webhook subscription and refreshes the list. @param accountId - Owning account. @returns Creation mutation state. */
+export function useCreateWebhook(accountId: string | null | undefined) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { endpoint: string; events: string[] }) =>
+      createWebhook(accountId ?? "", input),
+    onSuccess: async () =>
+      queryClient.invalidateQueries({
+        queryKey: ["administration", "webhooks", accountId],
+      }),
+  });
+}
+
+/** Verifies a pending webhook subscription. @param accountId - Owning account. @returns Verification mutation state. */
+export function useVerifyWebhook(accountId: string | null | undefined) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { webhookId: string; challenge: string }) =>
+      verifyWebhook(accountId ?? "", input.webhookId, input.challenge),
+    onSuccess: async () =>
+      queryClient.invalidateQueries({
+        queryKey: ["administration", "webhooks", accountId],
+      }),
+  });
+}
+
+/** Deletes one webhook subscription. @param accountId - Owning account. @returns Deletion mutation state. */
+export function useDeleteWebhook(accountId: string | null | undefined) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (webhookId: string) =>
+      deleteWebhook(accountId ?? "", webhookId),
+    onSuccess: async () =>
+      queryClient.invalidateQueries({
+        queryKey: ["administration", "webhooks", accountId],
+      }),
   });
 }
 

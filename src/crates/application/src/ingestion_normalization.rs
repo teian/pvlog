@@ -1,9 +1,14 @@
 //! Exact normalization of explicit wire units into canonical integer base units.
 
+use crate::{
+    ChannelReading, ReportedDevice, device_states_of_charge_in_range,
+    system_state_of_charge_basis_points, validate_reported_devices,
+};
 use pvlog_domain::{
-    BasisPoints, BatteryFlowState, BatteryReading, CanonicalObservation, ChannelId, EnergyReading,
-    ExtendedValue, IdempotencyIdentity, MeasurementValues, MilliDegreesCelsius, MilliVolts,
-    ObservationId, ObservationSource, QualityFlags, SystemId, UtcTimestamp, WattHours, Watts,
+    ApiCredentialId, BasisPoints, BatteryFlowState, BatteryReading, CanonicalObservation,
+    ChannelId, EnergyReading, ExtendedValue, IdempotencyIdentity, MeasurementValues,
+    MilliDegreesCelsius, MilliVolts, ObservationId, ObservationSource, QualityFlags, SystemId,
+    UtcTimestamp, WattHours, Watts,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
@@ -18,17 +23,6 @@ pub enum EnergyUnit {
     WattHours,
     MilliwattHours,
 }
-/// One reading reported under a source-defined channel key.
-///
-/// Keys are resolved to channel identifiers by the storage adapter, which also
-/// registers a key it has never seen, so a new meter is never silently dropped.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct ChannelReading {
-    pub power_watts: Option<i64>,
-    pub energy_watt_hours: Option<i64>,
-    pub estimated: bool,
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EnergyInput {
     pub value: i64,
@@ -36,9 +30,41 @@ pub struct EnergyInput {
     pub cumulative: bool,
     pub reset_sequence: u32,
 }
+/// Optional members of a reading beyond power and interval energy.
+///
+/// They are grouped so that a reading which uses none of them is written as
+/// `ObservationSupplements::default()`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ObservationSupplements {
+    /// Lifetime generation counter in watt-hours.
+    pub generation_lifetime_wh: Option<i64>,
+    /// Lifetime consumption counter in watt-hours.
+    pub consumption_lifetime_wh: Option<i64>,
+    /// Power drawn from the grid in watts.
+    pub grid_import_power_watts: Option<i64>,
+    /// Power fed into the grid in watts.
+    pub grid_export_power_watts: Option<i64>,
+    /// Energy drawn from the grid during the interval, in watt-hours.
+    pub grid_import_energy_wh: Option<i64>,
+    /// Energy fed into the grid during the interval, in watt-hours.
+    pub grid_export_energy_wh: Option<i64>,
+    /// Short text from the source, at most [`MAXIMUM_MESSAGE_CHARACTERS`] long.
+    pub message: Option<String>,
+    /// Identity of the devices the source reads, as far as it reports it.
+    pub devices: Vec<ReportedDevice>,
+}
+
+/// Longest message a reading may carry, counted in characters.
+pub const MAXIMUM_MESSAGE_CHARACTERS: usize = 30;
+
 #[derive(Clone, Debug)]
 pub struct NormalizeObservation {
     pub system_id: SystemId,
+    /// API credential that delivered the reading; identifies its data source.
+    pub credential_id: Option<ApiCredentialId>,
+    /// Marks a reading sent only to prove the connection; it is validated like
+    /// any other but kept out of the system's telemetry.
+    pub test: bool,
     pub observed_at: UtcTimestamp,
     pub received_at: UtcTimestamp,
     pub generation_power: Option<(i64, PowerUnit)>,
@@ -55,6 +81,7 @@ pub struct NormalizeObservation {
     pub registered_channels: BTreeSet<ChannelId>,
     /// Readings still keyed by their wire name, before channel resolution.
     pub channel_readings: BTreeMap<String, ChannelReading>,
+    pub supplements: ObservationSupplements,
     pub source: ObservationSource,
     pub idempotency_namespace: String,
     pub idempotency_key: String,
@@ -63,7 +90,8 @@ pub struct NormalizeObservation {
 
 /// Normalizes an explicit-unit ingestion command without floating-point conversion.
 /// # Errors
-/// Returns an error for sub-base-unit precision, empty identity, invalid battery ratio, serialization failure, or unregistered channels.
+/// Returns an error for sub-base-unit precision, empty identity, invalid battery ratio, serialization failure, unregistered channels, or a supplement that is out of range, naming its wire field.
+#[allow(clippy::too_many_lines)]
 pub fn normalize_observation(
     input: NormalizeObservation,
 ) -> Result<CanonicalObservation, IngestionNormalizationError> {
@@ -77,26 +105,73 @@ pub fn normalize_observation(
     {
         return Err(IngestionNormalizationError::UnregisteredChannel);
     }
+    if input
+        .battery_state_of_charge_basis_points
+        .is_some_and(|ratio| !(0..=10_000).contains(&ratio))
+    {
+        return Err(IngestionNormalizationError::InvalidField(
+            "batteryStateOfChargeBasisPoints",
+        ));
+    }
+    if input.battery_energy.is_some_and(|stored| stored.value < 0) {
+        return Err(IngestionNormalizationError::InvalidField("batteryEnergyWh"));
+    }
+    if !device_states_of_charge_in_range(&input.channel_readings) {
+        return Err(IngestionNormalizationError::InvalidField("channels"));
+    }
+    if validate_reported_devices(&input.supplements.devices).is_err() {
+        return Err(IngestionNormalizationError::InvalidField("devices"));
+    }
+    // A state the source states for the system wins over what its devices report.
+    let state_of_charge = input
+        .battery_state_of_charge_basis_points
+        .or_else(|| system_state_of_charge_basis_points(&input.channel_readings));
     let battery = (input.battery_energy.is_some()
         || input.battery_power.is_some()
-        || input.battery_state_of_charge_basis_points.is_some())
+        || state_of_charge.is_some())
     .then(|| -> Result<_, IngestionNormalizationError> {
+        let power = input.battery_power.map(power).transpose()?;
         Ok(BatteryReading {
             energy: input
                 .battery_energy
                 .map(energy)
                 .transpose()?
                 .map(energy_value),
-            power: input.battery_power.map(power).transpose()?,
-            state_of_charge: input
-                .battery_state_of_charge_basis_points
+            power,
+            state_of_charge: state_of_charge
                 .map(BasisPoints::new)
                 .transpose()
                 .map_err(|_| IngestionNormalizationError::InvalidBatteryRatio)?,
-            flow_state: input.battery_flow_state,
+            flow_state: match (input.battery_flow_state, power.map(Watts::value)) {
+                // Positive battery power charges, negative power discharges.
+                (BatteryFlowState::Unknown, Some(watts)) if watts > 0 => BatteryFlowState::Charging,
+                (BatteryFlowState::Unknown, Some(watts)) if watts < 0 => {
+                    BatteryFlowState::Discharging
+                }
+                (BatteryFlowState::Unknown, Some(_)) => BatteryFlowState::Idle,
+                (stated, _) => stated,
+            },
         })
     })
     .transpose()?;
+    let supplements = &input.supplements;
+    // A grid connection carries power in one direction at a time. Both
+    // directions above zero in one reading mean the source mixed up its
+    // registers, and storing it would count the same energy twice.
+    if supplements.grid_import_power_watts.is_some_and(|w| w > 0)
+        && supplements.grid_export_power_watts.is_some_and(|w| w > 0)
+    {
+        return Err(IngestionNormalizationError::InvalidField(
+            "gridExportPowerWatts",
+        ));
+    }
+    if supplements
+        .message
+        .as_ref()
+        .is_some_and(|message| message.chars().count() > MAXIMUM_MESSAGE_CHARACTERS)
+    {
+        return Err(IngestionNormalizationError::InvalidField("message"));
+    }
     let values = MeasurementValues {
         generation_power: input.generation_power.map(power).transpose()?,
         generation_energy: input.generation_energy.map(energy).transpose()?,
@@ -106,6 +181,21 @@ pub fn normalize_observation(
         temperature: input
             .temperature_millidegrees_celsius
             .map(MilliDegreesCelsius::new),
+        generation_lifetime: counter(
+            input.supplements.generation_lifetime_wh,
+            "generationLifetimeWh",
+        )?,
+        consumption_lifetime: counter(
+            input.supplements.consumption_lifetime_wh,
+            "consumptionLifetimeWh",
+        )?,
+        grid_import_power: counter(supplements.grid_import_power_watts, "gridImportPowerWatts")?
+            .map(|value| Watts::new(value.value())),
+        grid_export_power: counter(supplements.grid_export_power_watts, "gridExportPowerWatts")?
+            .map(|value| Watts::new(value.value())),
+        grid_import_energy: counter(supplements.grid_import_energy_wh, "gridImportEnergyWh")?,
+        grid_export_energy: counter(supplements.grid_export_energy_wh, "gridExportEnergyWh")?,
+        message: supplements.message.clone(),
         battery,
         extended: input.extended,
         ..MeasurementValues::default()
@@ -154,6 +244,16 @@ fn energy(input: EnergyInput) -> Result<EnergyReading, IngestionNormalizationErr
         EnergyReading::Interval(value)
     })
 }
+/// Accepts a quantity that cannot be negative, such as a counter or a one-directional flow.
+fn counter(
+    value: Option<i64>,
+    field: &'static str,
+) -> Result<Option<WattHours>, IngestionNormalizationError> {
+    match value {
+        Some(value) if value < 0 => Err(IngestionNormalizationError::InvalidField(field)),
+        value => Ok(value.map(WattHours::new)),
+    }
+}
 fn exact_div(value: i64, divisor: i64) -> Result<i64, IngestionNormalizationError> {
     if value % divisor == 0 {
         Ok(value / divisor)
@@ -174,4 +274,7 @@ pub enum IngestionNormalizationError {
     InvalidBatteryRatio,
     #[error("canonical payload serialization failed")]
     Serialization,
+    /// A member is out of range; carries its wire name.
+    #[error("field {0} is invalid")]
+    InvalidField(&'static str),
 }

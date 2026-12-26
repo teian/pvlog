@@ -1,22 +1,22 @@
 //! Account-owned configuration repositories with shared effective-date semantics.
 
+use std::collections::BTreeSet;
 #[cfg(feature = "postgres")]
 use std::fmt;
 
 use async_trait::async_trait;
 use pvlog_domain::{
     AccountId, AuditEventId, ChannelId, EquipmentId, EquipmentValueProvenance, InverterId,
-    InverterSpecificationSnapshot, SolarModuleSpecificationSnapshot, StringId, SystemId, TariffId,
+    InverterSpecificationSnapshot, SolarModuleSpecificationSnapshot, StringId, StringShading,
+    SystemId, TEMPERATURE_COEFFICIENT_PPM_RANGE, TariffId,
 };
 use serde_json::Value;
-#[cfg(feature = "postgres")]
-use sqlx::PgConnection;
 use sqlx::{Connection as _, Row as _};
 use thiserror::Error;
 use uuid::Uuid;
 
 #[cfg(feature = "sqlite")]
-use crate::RoutedSqliteAccount;
+use crate::RoutedSqliteSystem;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SystemConfigurationRecord {
@@ -39,12 +39,25 @@ pub struct EquipmentRecord {
     pub system_id: SystemId,
     pub equipment_kind: String,
     pub name: String,
+    pub manufacturer: Option<String>,
+    pub model: Option<String>,
+    pub serial_reference: Option<String>,
     pub capacity_watts: Option<i64>,
+    pub meter_role: Option<String>,
+    pub battery_capacity_wh: Option<i64>,
     pub effective_from: i64,
     pub effective_to: Option<i64>,
     pub configuration: Value,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+/// One MPPT tracker of an inverter, independent of any configured string.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct InverterTrackerRecord {
+    pub id: Uuid,
+    pub inverter_id: InverterId,
+    pub tracker_number: u8,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -64,6 +77,12 @@ pub struct InverterRecord {
     pub effective_to: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
+    /// Firmware the device last reported. Saving an inverter never writes it;
+    /// it changes only when a source reports the device's identity.
+    pub firmware_version: Option<String>,
+    /// When a firmware version different from the previous one was reported.
+    pub firmware_changed_at: Option<i64>,
+    pub trackers: Vec<InverterTrackerRecord>,
     pub strings: Vec<PvStringRecord>,
 }
 
@@ -72,10 +91,13 @@ pub struct PvStringRecord {
     pub id: StringId,
     pub inverter_id: InverterId,
     pub name: String,
-    pub panel_count: u32,
+    /// Tracker number this string is connected to; several strings may share one.
+    pub tracker_number: Option<u8>,
+    pub panel_count: Option<u32>,
     pub panel_manufacturer: Option<String>,
     pub panel_model: Option<String>,
-    pub rated_power_watts: i64,
+    /// Derived string peak power; absent unless module count and peak power are known.
+    pub rated_power_watts: Option<i64>,
     pub module_catalog_entry_id: Option<String>,
     pub module_catalog_revision: Option<String>,
     pub value_provenance: EquipmentValueProvenance,
@@ -84,6 +106,10 @@ pub struct PvStringRecord {
     pub total_peak_power_watts: Option<i64>,
     pub orientation_degrees: Option<u16>,
     pub tilt_degrees: Option<u8>,
+    /// Power temperature coefficient in ppm per degree Celsius.
+    pub temperature_coefficient_ppm_per_celsius: Option<i32>,
+    /// Recurring daily shading entries.
+    pub shading: Vec<StringShading>,
     pub effective_from: i64,
     pub effective_to: Option<i64>,
     pub created_at: i64,
@@ -160,17 +186,35 @@ pub trait AccountConfigurationRepository: Send + Sync {
         system_id: SystemId,
         inverter_id: InverterId,
     ) -> Result<bool, AccountRepositoryError>;
+    /// Lists every string of an inverter regardless of its effective period, so
+    /// a save can tell a known string from an invented identifier.
+    async fn inverter_string_ids(
+        &self,
+        inverter_id: InverterId,
+    ) -> Result<Vec<StringId>, AccountRepositoryError>;
     async fn effective_inverters(
         &self,
         system_id: SystemId,
         at: i64,
     ) -> Result<Vec<InverterRecord>, AccountRepositoryError>;
+    /// Adds an observed tracker without replacing the inverter's configuration.
+    async fn ensure_inverter_tracker(
+        &self,
+        inverter_id: InverterId,
+        tracker_number: u8,
+        now: i64,
+    ) -> Result<InverterTrackerRecord, AccountRepositoryError>;
     async fn save_equipment(&self, record: &EquipmentRecord) -> Result<(), AccountRepositoryError>;
     async fn effective_equipment(
         &self,
         system_id: SystemId,
         at: i64,
     ) -> Result<Vec<EquipmentRecord>, AccountRepositoryError>;
+    async fn delete_equipment(
+        &self,
+        system_id: SystemId,
+        equipment_id: EquipmentId,
+    ) -> Result<bool, AccountRepositoryError>;
     async fn save_tariff(&self, record: &TariffRecord) -> Result<(), AccountRepositoryError>;
     async fn effective_tariff(
         &self,
@@ -196,13 +240,13 @@ pub trait AccountConfigurationRepository: Send + Sync {
 #[cfg(feature = "sqlite")]
 #[derive(Clone, Debug)]
 pub struct SqliteAccountConfigurationRepository {
-    account: RoutedSqliteAccount,
+    account: RoutedSqliteSystem,
 }
 
 #[cfg(feature = "sqlite")]
 impl SqliteAccountConfigurationRepository {
     #[must_use]
-    pub fn new(account: RoutedSqliteAccount) -> Self {
+    pub fn new(account: RoutedSqliteSystem) -> Self {
         Self { account }
     }
 }
@@ -221,8 +265,8 @@ impl PostgresAccountConfigurationRepository {
         Self { url, account_id }
     }
 
-    async fn connection(&self) -> Result<PgConnection, sqlx::Error> {
-        PgConnection::connect(&self.url).await
+    async fn connection(&self) -> Result<crate::PostgresConnection, sqlx::Error> {
+        crate::postgres_connection(&self.url).await
     }
 }
 
@@ -261,6 +305,7 @@ impl AccountConfigurationRepository for SqliteAccountConfigurationRepository {
         let row=sqlx::query("SELECT id,name,description,timezone,visibility,lifecycle,status_interval_seconds,power_calculation_mode,net_calculation_mode,created_at,updated_at FROM systems WHERE id=?").bind(blob(id.as_uuid())).fetch_optional(&mut *connection).await?;
         row.map(|row| sqlite_system(&row)).transpose()
     }
+    #[allow(clippy::too_many_lines)]
     async fn save_inverter_aggregate(
         &self,
         record: &InverterRecord,
@@ -276,19 +321,116 @@ impl AccountConfigurationRepository for SqliteAccountConfigurationRepository {
             .bind(record.specification_snapshot.as_ref().map(serde_json::to_string).transpose()?)
             .bind(record.effective_from).bind(record.effective_to)
             .bind(record.created_at).bind(record.updated_at).execute(&mut *transaction).await?;
-        sqlx::query("DELETE FROM pv_strings WHERE inverter_id=?")
-            .bind(blob(record.id.as_uuid()))
+        // Strings keep their identifier across saves: channels and forecast
+        // settings refer to it. Only strings left out of the save are removed.
+        let stored: Vec<Vec<u8>> =
+            sqlx::query_scalar("SELECT id FROM pv_strings WHERE inverter_id=?")
+                .bind(blob(record.id.as_uuid()))
+                .fetch_all(&mut *transaction)
+                .await?;
+        for string in &record.strings {
+            let foreign: Option<i64> =
+                sqlx::query_scalar("SELECT 1 FROM pv_strings WHERE id=? AND inverter_id<>?")
+                    .bind(blob(string.id.as_uuid()))
+                    .bind(blob(record.id.as_uuid()))
+                    .fetch_optional(&mut *transaction)
+                    .await?;
+            if foreign.is_some() {
+                return Err(AccountRepositoryError::InvalidRecord("PV string"));
+            }
+        }
+        for removed in stored.iter().filter(|id| {
+            !record
+                .strings
+                .iter()
+                .any(|string| string.id.as_uuid().as_bytes().as_slice() == id.as_slice())
+        }) {
+            sqlx::query(
+                "UPDATE channel_definitions SET target_kind='unassigned',target_id=NULL \
+                 WHERE target_kind='string' AND target_id=?",
+            )
+            .bind(removed)
             .execute(&mut *transaction)
             .await?;
+            sqlx::query("DELETE FROM pv_strings WHERE id=?")
+                .bind(removed)
+                .execute(&mut *transaction)
+                .await?;
+        }
+        // Trackers are stable by number: a save keeps the identifier already
+        // stored for a number and removes numbers the save left out.
+        let retained_trackers: BTreeSet<i64> = record
+            .trackers
+            .iter()
+            .map(|tracker| i64::from(tracker.tracker_number))
+            .chain(
+                record
+                    .strings
+                    .iter()
+                    .filter_map(|string| string.tracker_number.map(i64::from)),
+            )
+            .collect();
+        let stored_trackers: Vec<(Vec<u8>, i64)> =
+            sqlx::query_as("SELECT id,tracker_number FROM inverter_trackers WHERE inverter_id=?")
+                .bind(blob(record.id.as_uuid()))
+                .fetch_all(&mut *transaction)
+                .await?;
+        for (id, number) in &stored_trackers {
+            if !retained_trackers.contains(number) {
+                sqlx::query("DELETE FROM inverter_trackers WHERE id=?")
+                    .bind(id)
+                    .execute(&mut *transaction)
+                    .await?;
+            }
+        }
+        for tracker in &record.trackers {
+            if stored_trackers
+                .iter()
+                .any(|(_, number)| *number == i64::from(tracker.tracker_number))
+            {
+                continue;
+            }
+            sqlx::query(
+                "INSERT INTO inverter_trackers (id,inverter_id,tracker_number) \
+                 VALUES (?,?,?) ON CONFLICT(inverter_id,tracker_number) DO NOTHING",
+            )
+            .bind(blob(tracker.id))
+            .bind(blob(record.id.as_uuid()))
+            .bind(i64::from(tracker.tracker_number))
+            .execute(&mut *transaction)
+            .await?;
+        }
+        for number in &retained_trackers {
+            if stored_trackers.iter().any(|(_, stored)| stored == number)
+                || record
+                    .trackers
+                    .iter()
+                    .any(|tracker| i64::from(tracker.tracker_number) == *number)
+            {
+                continue;
+            }
+            sqlx::query(
+                "INSERT INTO inverter_trackers (id,inverter_id,tracker_number) \
+                 VALUES (?,?,?) ON CONFLICT(inverter_id,tracker_number) DO NOTHING",
+            )
+            .bind(blob(Uuid::now_v7()))
+            .bind(blob(record.id.as_uuid()))
+            .bind(number)
+            .execute(&mut *transaction)
+            .await?;
+        }
         for string in &record.strings {
-            sqlx::query("INSERT INTO pv_strings (id,inverter_id,name,panel_count,panel_manufacturer,panel_model,rated_power_watts,module_catalog_entry_id,module_catalog_revision,value_provenance,module_specification_snapshot_json,module_peak_power_watts,total_peak_power_watts,orientation_degrees,tilt_degrees,effective_from,effective_to,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+            sqlx::query("INSERT INTO pv_strings (id,inverter_id,name,tracker_number,panel_count,panel_manufacturer,panel_model,rated_power_watts,module_catalog_entry_id,module_catalog_revision,value_provenance,module_specification_snapshot_json,module_peak_power_watts,total_peak_power_watts,orientation_degrees,tilt_degrees,temperature_coefficient_ppm_per_celsius,shading_json,effective_from,effective_to,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,tracker_number=excluded.tracker_number,panel_count=excluded.panel_count,panel_manufacturer=excluded.panel_manufacturer,panel_model=excluded.panel_model,rated_power_watts=excluded.rated_power_watts,module_catalog_entry_id=excluded.module_catalog_entry_id,module_catalog_revision=excluded.module_catalog_revision,value_provenance=excluded.value_provenance,module_specification_snapshot_json=excluded.module_specification_snapshot_json,module_peak_power_watts=excluded.module_peak_power_watts,total_peak_power_watts=excluded.total_peak_power_watts,orientation_degrees=excluded.orientation_degrees,tilt_degrees=excluded.tilt_degrees,temperature_coefficient_ppm_per_celsius=excluded.temperature_coefficient_ppm_per_celsius,shading_json=excluded.shading_json,effective_from=excluded.effective_from,effective_to=excluded.effective_to,updated_at=excluded.updated_at,version=pv_strings.version+1")
                 .bind(blob(string.id.as_uuid())).bind(blob(string.inverter_id.as_uuid()))
-                .bind(&string.name).bind(i64::from(string.panel_count)).bind(&string.panel_manufacturer)
+                .bind(&string.name).bind(string.tracker_number.map(i64::from))
+                .bind(string.panel_count.map(i64::from)).bind(&string.panel_manufacturer)
                 .bind(&string.panel_model).bind(string.rated_power_watts).bind(&string.module_catalog_entry_id)
                 .bind(&string.module_catalog_revision).bind(provenance_name(string.value_provenance))
                 .bind(string.module_specification_snapshot.as_ref().map(serde_json::to_string).transpose()?)
                 .bind(string.module_peak_power_watts).bind(string.total_peak_power_watts)
                 .bind(string.orientation_degrees.map(i64::from)).bind(string.tilt_degrees.map(i64::from))
+                .bind(string.temperature_coefficient_ppm_per_celsius)
+                .bind(serde_json::to_string(&string.shading)?)
                 .bind(string.effective_from).bind(string.effective_to).bind(string.created_at)
                 .bind(string.updated_at).execute(&mut *transaction).await?;
         }
@@ -301,12 +443,23 @@ impl AccountConfigurationRepository for SqliteAccountConfigurationRepository {
         at: i64,
     ) -> Result<Vec<InverterRecord>, AccountRepositoryError> {
         let mut connection = self.account.acquire().await?;
-        let rows = sqlx::query("SELECT id,system_id,name,manufacturer,model,serial_reference,rated_power_watts,catalog_entry_id,catalog_revision,value_provenance,specification_snapshot_json,effective_from,effective_to,created_at,updated_at FROM inverters WHERE system_id=? AND effective_from<=? AND (effective_to IS NULL OR effective_to>?) ORDER BY effective_from,id")
+        let rows = sqlx::query("SELECT id,system_id,name,manufacturer,model,serial_reference,rated_power_watts,catalog_entry_id,catalog_revision,value_provenance,specification_snapshot_json,effective_from,effective_to,created_at,updated_at,firmware_version,firmware_changed_at FROM inverters WHERE system_id=? AND effective_from<=? AND (effective_to IS NULL OR effective_to>?) ORDER BY effective_from,id")
             .bind(blob(system_id.as_uuid())).bind(at).bind(at).fetch_all(&mut *connection).await?;
         let mut records = Vec::with_capacity(rows.len());
         for row in &rows {
             let mut inverter = sqlite_inverter(row)?;
-            let strings = sqlx::query("SELECT id,inverter_id,name,panel_count,panel_manufacturer,panel_model,rated_power_watts,module_catalog_entry_id,module_catalog_revision,value_provenance,module_specification_snapshot_json,module_peak_power_watts,total_peak_power_watts,orientation_degrees,tilt_degrees,effective_from,effective_to,created_at,updated_at FROM pv_strings WHERE inverter_id=? AND effective_from<=? AND (effective_to IS NULL OR effective_to>?) ORDER BY effective_from,id")
+            let trackers = sqlx::query(
+                "SELECT id,inverter_id,tracker_number FROM inverter_trackers \
+                 WHERE inverter_id=? ORDER BY tracker_number",
+            )
+            .bind(blob(inverter.id.as_uuid()))
+            .fetch_all(&mut *connection)
+            .await?;
+            inverter.trackers = trackers
+                .iter()
+                .map(sqlite_tracker)
+                .collect::<Result<_, _>>()?;
+            let strings = sqlx::query("SELECT id,inverter_id,name,tracker_number,panel_count,panel_manufacturer,panel_model,rated_power_watts,module_catalog_entry_id,module_catalog_revision,value_provenance,module_specification_snapshot_json,module_peak_power_watts,total_peak_power_watts,orientation_degrees,tilt_degrees,temperature_coefficient_ppm_per_celsius,shading_json,effective_from,effective_to,created_at,updated_at FROM pv_strings WHERE inverter_id=? AND effective_from<=? AND (effective_to IS NULL OR effective_to>?) ORDER BY effective_from,id")
                 .bind(blob(inverter.id.as_uuid())).bind(at).bind(at).fetch_all(&mut *connection).await?;
             inverter.strings = strings
                 .iter()
@@ -329,10 +482,62 @@ impl AccountConfigurationRepository for SqliteAccountConfigurationRepository {
             .await?;
         Ok(result.rows_affected() == 1)
     }
+    async fn inverter_string_ids(
+        &self,
+        inverter_id: InverterId,
+    ) -> Result<Vec<StringId>, AccountRepositoryError> {
+        let mut connection = self.account.acquire().await?;
+        sqlx::query_scalar::<_, Vec<u8>>("SELECT id FROM pv_strings WHERE inverter_id=?")
+            .bind(blob(inverter_id.as_uuid()))
+            .fetch_all(&mut *connection)
+            .await?
+            .into_iter()
+            .map(|id| sqlite_id(id, StringId::from_uuid))
+            .collect()
+    }
+    async fn ensure_inverter_tracker(
+        &self,
+        inverter_id: InverterId,
+        tracker_number: u8,
+        now: i64,
+    ) -> Result<InverterTrackerRecord, AccountRepositoryError> {
+        let mut writer = self.account.acquire_writer().await?;
+        let mut transaction = writer.connection().begin().await?;
+        let inserted = sqlx::query("INSERT INTO inverter_trackers (id,inverter_id,tracker_number) VALUES (?,?,?) ON CONFLICT(inverter_id,tracker_number) DO NOTHING")
+            .bind(blob(Uuid::now_v7())).bind(blob(inverter_id.as_uuid())).bind(i64::from(tracker_number))
+            .execute(&mut *transaction).await?;
+        if inserted.rows_affected() > 0 {
+            sqlx::query("UPDATE inverters SET version=version+1,updated_at=? WHERE id=?")
+                .bind(now)
+                .bind(blob(inverter_id.as_uuid()))
+                .execute(&mut *transaction)
+                .await?;
+        }
+        let raw: Vec<u8> = sqlx::query_scalar(
+            "SELECT id FROM inverter_trackers WHERE inverter_id=? AND tracker_number=?",
+        )
+        .bind(blob(inverter_id.as_uuid()))
+        .bind(i64::from(tracker_number))
+        .fetch_one(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        let id = Uuid::from_slice(&raw).map_err(|_| AccountRepositoryError::InvalidStoredValue)?;
+        Ok(InverterTrackerRecord {
+            id,
+            inverter_id,
+            tracker_number,
+        })
+    }
+
     async fn save_equipment(&self, r: &EquipmentRecord) -> Result<(), AccountRepositoryError> {
         validate_range(r.effective_from, r.effective_to)?;
         let mut writer = self.account.acquire_writer().await?;
-        sqlx::query("INSERT INTO equipment (id,system_id,equipment_kind,name,capacity_watts,effective_from,effective_to,configuration_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,capacity_watts=excluded.capacity_watts,effective_from=excluded.effective_from,effective_to=excluded.effective_to,configuration_json=excluded.configuration_json,updated_at=excluded.updated_at,version=version+1").bind(blob(r.id.as_uuid())).bind(blob(r.system_id.as_uuid())).bind(&r.equipment_kind).bind(&r.name).bind(r.capacity_watts).bind(r.effective_from).bind(r.effective_to).bind(serde_json::to_string(&r.configuration)?).bind(r.created_at).bind(r.updated_at).execute(writer.connection()).await?;
+        sqlx::query("INSERT INTO equipment (id,system_id,equipment_kind,name,manufacturer,model,serial_reference,capacity_watts,meter_role,battery_capacity_wh,effective_from,effective_to,configuration_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,manufacturer=excluded.manufacturer,model=excluded.model,serial_reference=excluded.serial_reference,capacity_watts=excluded.capacity_watts,meter_role=excluded.meter_role,battery_capacity_wh=excluded.battery_capacity_wh,effective_from=excluded.effective_from,effective_to=excluded.effective_to,configuration_json=excluded.configuration_json,updated_at=excluded.updated_at,version=version+1")
+            .bind(blob(r.id.as_uuid())).bind(blob(r.system_id.as_uuid())).bind(&r.equipment_kind)
+            .bind(&r.name).bind(&r.manufacturer).bind(&r.model).bind(&r.serial_reference)
+            .bind(r.capacity_watts).bind(&r.meter_role).bind(r.battery_capacity_wh)
+            .bind(r.effective_from).bind(r.effective_to).bind(serde_json::to_string(&r.configuration)?)
+            .bind(r.created_at).bind(r.updated_at).execute(writer.connection()).await?;
         Ok(())
     }
     async fn effective_equipment(
@@ -341,8 +546,30 @@ impl AccountConfigurationRepository for SqliteAccountConfigurationRepository {
         at: i64,
     ) -> Result<Vec<EquipmentRecord>, AccountRepositoryError> {
         let mut connection = self.account.acquire().await?;
-        let rows=sqlx::query("SELECT id,system_id,equipment_kind,name,capacity_watts,effective_from,effective_to,configuration_json,created_at,updated_at FROM equipment WHERE system_id=? AND effective_from<=? AND (effective_to IS NULL OR effective_to>?) ORDER BY effective_from,id").bind(blob(system_id.as_uuid())).bind(at).bind(at).fetch_all(&mut *connection).await?;
+        let rows=sqlx::query("SELECT id,system_id,equipment_kind,name,manufacturer,model,serial_reference,capacity_watts,meter_role,battery_capacity_wh,effective_from,effective_to,configuration_json,created_at,updated_at FROM equipment WHERE system_id=? AND effective_from<=? AND (effective_to IS NULL OR effective_to>?) ORDER BY effective_from,id").bind(blob(system_id.as_uuid())).bind(at).bind(at).fetch_all(&mut *connection).await?;
         rows.iter().map(sqlite_equipment).collect()
+    }
+    async fn delete_equipment(
+        &self,
+        system_id: SystemId,
+        equipment_id: EquipmentId,
+    ) -> Result<bool, AccountRepositoryError> {
+        let mut writer = self.account.acquire_writer().await?;
+        sqlx::query(
+            "UPDATE channel_definitions SET target_kind='unassigned',target_id=NULL \
+             WHERE target_id=? AND system_id=?",
+        )
+        .bind(blob(equipment_id.as_uuid()))
+        .bind(blob(system_id.as_uuid()))
+        .execute(writer.connection())
+        .await?;
+        let deleted = sqlx::query("DELETE FROM equipment WHERE id=? AND system_id=?")
+            .bind(blob(equipment_id.as_uuid()))
+            .bind(blob(system_id.as_uuid()))
+            .execute(writer.connection())
+            .await?
+            .rows_affected();
+        Ok(deleted == 1)
     }
     async fn save_tariff(&self, r: &TariffRecord) -> Result<(), AccountRepositoryError> {
         validate_range(r.effective_from, r.effective_to)?;
@@ -381,13 +608,14 @@ impl AccountConfigurationRepository for SqliteAccountConfigurationRepository {
     }
     async fn append_audit(&self, r: &AccountAuditRecord) -> Result<(), AccountRepositoryError> {
         validate_audit(r)?;
-        let mut writer = self.account.acquire_writer().await?;
-        sqlx::query("INSERT INTO account_audit_events (id,occurred_at,request_id,actor_type,actor_id,action,target_type,target_id,outcome,previous_event_hash,event_hash,safe_metadata_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)").bind(blob(r.id.as_uuid())).bind(r.occurred_at).bind(r.request_id.map(blob)).bind(&r.actor_type).bind(r.actor_id.map(blob)).bind(&r.action).bind(&r.target_type).bind(r.target_id.map(blob)).bind(&r.outcome).bind(r.previous_event_hash.map(|h|h.to_vec())).bind(r.event_hash.as_slice()).bind(serde_json::to_string(&r.safe_metadata)?).execute(writer.connection()).await?;
+        // The audit trail is account-wide and lives in management.
+        let mut management = self.account.management().await?;
+        sqlx::query("INSERT INTO account_audit_events (id,account_id,occurred_at,request_id,actor_type,actor_id,action,target_type,target_id,outcome,previous_event_hash,event_hash,safe_metadata_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(blob(r.id.as_uuid())).bind(blob(self.account.account_id().as_uuid())).bind(r.occurred_at).bind(r.request_id.map(blob)).bind(&r.actor_type).bind(r.actor_id.map(blob)).bind(&r.action).bind(&r.target_type).bind(r.target_id.map(blob)).bind(&r.outcome).bind(r.previous_event_hash.map(|h|h.to_vec())).bind(r.event_hash.as_slice()).bind(serde_json::to_string(&r.safe_metadata)?).execute(&mut *management).await?;
         Ok(())
     }
     async fn audit(&self, limit: u32) -> Result<Vec<AccountAuditRecord>, AccountRepositoryError> {
-        let mut connection = self.account.acquire().await?;
-        let rows=sqlx::query("SELECT id,occurred_at,request_id,actor_type,actor_id,action,target_type,target_id,outcome,previous_event_hash,event_hash,safe_metadata_json FROM account_audit_events ORDER BY occurred_at DESC,id DESC LIMIT ?").bind(limit).fetch_all(&mut *connection).await?;
+        let mut management = self.account.management().await?;
+        let rows=sqlx::query("SELECT id,occurred_at,request_id,actor_type,actor_id,action,target_type,target_id,outcome,previous_event_hash,event_hash,safe_metadata_json FROM account_audit_events WHERE account_id=? ORDER BY occurred_at DESC,id DESC LIMIT ?").bind(blob(self.account.account_id().as_uuid())).bind(limit).fetch_all(&mut *management).await?;
         rows.iter().map(sqlite_audit).collect()
     }
 }
@@ -404,7 +632,7 @@ impl AccountConfigurationRepository for PostgresAccountConfigurationRepository {
     ) -> Result<(), AccountRepositoryError> {
         validate_system(r)?;
         let mut c = self.connection().await?;
-        sqlx::query("INSERT INTO account_data.systems (account_id,id,name,description,timezone,visibility,lifecycle,status_interval_seconds,power_calculation_mode,net_calculation_mode,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT(account_id,id) DO UPDATE SET name=excluded.name,description=excluded.description,timezone=excluded.timezone,visibility=excluded.visibility,lifecycle=excluded.lifecycle,status_interval_seconds=excluded.status_interval_seconds,power_calculation_mode=excluded.power_calculation_mode,net_calculation_mode=excluded.net_calculation_mode,updated_at=excluded.updated_at,version=account_data.systems.version+1").bind(self.account_id.as_uuid()).bind(r.id.as_uuid()).bind(&r.name).bind(&r.description).bind(&r.timezone).bind(&r.visibility).bind(&r.lifecycle).bind(r.status_interval_seconds).bind(&r.power_calculation_mode).bind(&r.net_calculation_mode).bind(r.created_at).bind(r.updated_at).execute(&mut c).await?;
+        sqlx::query("INSERT INTO account_data.systems (account_id,id,name,description,timezone,visibility,lifecycle,status_interval_seconds,power_calculation_mode,net_calculation_mode,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT(account_id,id) DO UPDATE SET name=excluded.name,description=excluded.description,timezone=excluded.timezone,visibility=excluded.visibility,lifecycle=excluded.lifecycle,status_interval_seconds=excluded.status_interval_seconds,power_calculation_mode=excluded.power_calculation_mode,net_calculation_mode=excluded.net_calculation_mode,updated_at=excluded.updated_at,version=account_data.systems.version+1").bind(self.account_id.as_uuid()).bind(r.id.as_uuid()).bind(&r.name).bind(&r.description).bind(&r.timezone).bind(&r.visibility).bind(&r.lifecycle).bind(r.status_interval_seconds).bind(&r.power_calculation_mode).bind(&r.net_calculation_mode).bind(r.created_at).bind(r.updated_at).execute(&mut *c).await?;
         c.close().await?;
         Ok(())
     }
@@ -413,10 +641,11 @@ impl AccountConfigurationRepository for PostgresAccountConfigurationRepository {
         id: SystemId,
     ) -> Result<Option<SystemConfigurationRecord>, AccountRepositoryError> {
         let mut c = self.connection().await?;
-        let row=sqlx::query("SELECT id,name,description,timezone,visibility,lifecycle,status_interval_seconds,power_calculation_mode,net_calculation_mode,created_at,updated_at FROM account_data.systems WHERE account_id=$1 AND id=$2").bind(self.account_id.as_uuid()).bind(id.as_uuid()).fetch_optional(&mut c).await?;
+        let row=sqlx::query("SELECT id,name,description,timezone,visibility,lifecycle,status_interval_seconds,power_calculation_mode,net_calculation_mode,created_at,updated_at FROM account_data.systems WHERE account_id=$1 AND id=$2").bind(self.account_id.as_uuid()).bind(id.as_uuid()).fetch_optional(&mut *c).await?;
         c.close().await?;
         row.map(|row| pg_system(&row)).transpose()
     }
+    #[allow(clippy::too_many_lines)]
     async fn save_inverter_aggregate(
         &self,
         record: &InverterRecord,
@@ -432,21 +661,129 @@ impl AccountConfigurationRepository for PostgresAccountConfigurationRepository {
             .bind(record.specification_snapshot.as_ref().map(sqlx::types::Json))
             .bind(record.effective_from).bind(record.effective_to)
             .bind(record.created_at).bind(record.updated_at).execute(&mut *transaction).await?;
-        sqlx::query("DELETE FROM account_data.pv_strings WHERE account_id=$1 AND inverter_id=$2")
+        // Strings keep their identifier across saves: channels and forecast
+        // settings refer to it. Only strings left out of the save are removed.
+        let stored: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM account_data.pv_strings WHERE account_id=$1 AND inverter_id=$2",
+        )
+        .bind(self.account_id.as_uuid())
+        .bind(record.id.as_uuid())
+        .fetch_all(&mut *transaction)
+        .await?;
+        for string in &record.strings {
+            let foreign: Option<i32> = sqlx::query_scalar(
+                "SELECT 1 FROM account_data.pv_strings \
+                 WHERE account_id=$1 AND id=$2 AND inverter_id<>$3",
+            )
             .bind(self.account_id.as_uuid())
+            .bind(string.id.as_uuid())
             .bind(record.id.as_uuid())
+            .fetch_optional(&mut *transaction)
+            .await?;
+            if foreign.is_some() {
+                return Err(AccountRepositoryError::InvalidRecord("PV string"));
+            }
+        }
+        for removed in stored.iter().filter(|id| {
+            !record
+                .strings
+                .iter()
+                .any(|string| string.id.as_uuid() == **id)
+        }) {
+            sqlx::query(
+                "UPDATE account_data.channel_definitions \
+                 SET target_kind='unassigned',target_id=NULL \
+                 WHERE account_id=$1 AND target_kind='string' AND target_id=$2",
+            )
+            .bind(self.account_id.as_uuid())
+            .bind(removed)
             .execute(&mut *transaction)
             .await?;
+            sqlx::query("DELETE FROM account_data.pv_strings WHERE account_id=$1 AND id=$2")
+                .bind(self.account_id.as_uuid())
+                .bind(removed)
+                .execute(&mut *transaction)
+                .await?;
+        }
+        let retained_trackers: BTreeSet<i32> = record
+            .trackers
+            .iter()
+            .map(|tracker| i32::from(tracker.tracker_number))
+            .chain(
+                record
+                    .strings
+                    .iter()
+                    .filter_map(|string| string.tracker_number.map(i32::from)),
+            )
+            .collect();
+        let stored_trackers: Vec<(Uuid, i32)> = sqlx::query_as(
+            "SELECT id,tracker_number FROM account_data.inverter_trackers \
+             WHERE account_id=$1 AND inverter_id=$2",
+        )
+        .bind(self.account_id.as_uuid())
+        .bind(record.id.as_uuid())
+        .fetch_all(&mut *transaction)
+        .await?;
+        for (id, number) in &stored_trackers {
+            if !retained_trackers.contains(number) {
+                sqlx::query(
+                    "DELETE FROM account_data.inverter_trackers \
+                     WHERE account_id=$1 AND id=$2",
+                )
+                .bind(self.account_id.as_uuid())
+                .bind(id)
+                .execute(&mut *transaction)
+                .await?;
+            }
+        }
+        for tracker in &record.trackers {
+            if stored_trackers
+                .iter()
+                .any(|(_, number)| *number == i32::from(tracker.tracker_number))
+            {
+                continue;
+            }
+            sqlx::query(
+                "INSERT INTO account_data.inverter_trackers (account_id,id,inverter_id,tracker_number) \
+                 VALUES ($1,$2,$3,$4) \
+                 ON CONFLICT(account_id,inverter_id,tracker_number) DO NOTHING",
+            )
+            .bind(self.account_id.as_uuid())
+            .bind(tracker.id)
+            .bind(record.id.as_uuid())
+            .bind(i32::from(tracker.tracker_number))
+            .execute(&mut *transaction)
+            .await?;
+        }
+        for number in &retained_trackers {
+            if stored_trackers.iter().any(|(_, stored)| stored == number) {
+                continue;
+            }
+            sqlx::query(
+                "INSERT INTO account_data.inverter_trackers (account_id,id,inverter_id,tracker_number) \
+                 VALUES ($1,$2,$3,$4) \
+                 ON CONFLICT(account_id,inverter_id,tracker_number) DO NOTHING",
+            )
+            .bind(self.account_id.as_uuid())
+            .bind(Uuid::now_v7())
+            .bind(record.id.as_uuid())
+            .bind(number)
+            .execute(&mut *transaction)
+            .await?;
+        }
         for string in &record.strings {
-            sqlx::query("INSERT INTO account_data.pv_strings (account_id,id,inverter_id,name,panel_count,panel_manufacturer,panel_model,rated_power_watts,module_catalog_entry_id,module_catalog_revision,value_provenance,module_specification_snapshot,module_peak_power_watts,total_peak_power_watts,orientation_degrees,tilt_degrees,effective_from,effective_to,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)")
+            sqlx::query("INSERT INTO account_data.pv_strings (account_id,id,inverter_id,name,tracker_number,panel_count,panel_manufacturer,panel_model,rated_power_watts,module_catalog_entry_id,module_catalog_revision,value_provenance,module_specification_snapshot,module_peak_power_watts,total_peak_power_watts,orientation_degrees,tilt_degrees,temperature_coefficient_ppm_per_celsius,shading,effective_from,effective_to,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23) ON CONFLICT(account_id,id) DO UPDATE SET name=excluded.name,tracker_number=excluded.tracker_number,panel_count=excluded.panel_count,panel_manufacturer=excluded.panel_manufacturer,panel_model=excluded.panel_model,rated_power_watts=excluded.rated_power_watts,module_catalog_entry_id=excluded.module_catalog_entry_id,module_catalog_revision=excluded.module_catalog_revision,value_provenance=excluded.value_provenance,module_specification_snapshot=excluded.module_specification_snapshot,module_peak_power_watts=excluded.module_peak_power_watts,total_peak_power_watts=excluded.total_peak_power_watts,orientation_degrees=excluded.orientation_degrees,tilt_degrees=excluded.tilt_degrees,temperature_coefficient_ppm_per_celsius=excluded.temperature_coefficient_ppm_per_celsius,shading=excluded.shading,effective_from=excluded.effective_from,effective_to=excluded.effective_to,updated_at=excluded.updated_at,version=account_data.pv_strings.version+1")
                 .bind(self.account_id.as_uuid()).bind(string.id.as_uuid()).bind(string.inverter_id.as_uuid())
-                .bind(&string.name).bind(i32::try_from(string.panel_count).map_err(|_| AccountRepositoryError::InvalidRecord("PV string"))?)
+                .bind(&string.name).bind(string.tracker_number.map(i32::from))
+                .bind(string.panel_count.map(i32::try_from).transpose().map_err(|_| AccountRepositoryError::InvalidRecord("PV string"))?)
                 .bind(&string.panel_manufacturer).bind(&string.panel_model).bind(string.rated_power_watts)
                 .bind(&string.module_catalog_entry_id).bind(&string.module_catalog_revision)
                 .bind(provenance_name(string.value_provenance))
                 .bind(string.module_specification_snapshot.as_ref().map(sqlx::types::Json))
                 .bind(string.module_peak_power_watts).bind(string.total_peak_power_watts)
                 .bind(string.orientation_degrees.map(i32::from)).bind(string.tilt_degrees.map(i32::from))
+                .bind(string.temperature_coefficient_ppm_per_celsius)
+                .bind(sqlx::types::Json(&string.shading))
                 .bind(string.effective_from).bind(string.effective_to).bind(string.created_at)
                 .bind(string.updated_at).execute(&mut *transaction).await?;
         }
@@ -459,13 +796,22 @@ impl AccountConfigurationRepository for PostgresAccountConfigurationRepository {
         at: i64,
     ) -> Result<Vec<InverterRecord>, AccountRepositoryError> {
         let mut connection = self.connection().await?;
-        let rows = sqlx::query("SELECT id,system_id,name,manufacturer,model,serial_reference,rated_power_watts,catalog_entry_id,catalog_revision,value_provenance,specification_snapshot,effective_from,effective_to,created_at,updated_at FROM account_data.inverters WHERE account_id=$1 AND system_id=$2 AND effective_from<=$3 AND (effective_to IS NULL OR effective_to>$3) ORDER BY effective_from,id")
-            .bind(self.account_id.as_uuid()).bind(system_id.as_uuid()).bind(at).fetch_all(&mut connection).await?;
+        let rows = sqlx::query("SELECT id,system_id,name,manufacturer,model,serial_reference,rated_power_watts,catalog_entry_id,catalog_revision,value_provenance,specification_snapshot,effective_from,effective_to,created_at,updated_at,firmware_version,firmware_changed_at FROM account_data.inverters WHERE account_id=$1 AND system_id=$2 AND effective_from<=$3 AND (effective_to IS NULL OR effective_to>$3) ORDER BY effective_from,id")
+            .bind(self.account_id.as_uuid()).bind(system_id.as_uuid()).bind(at).fetch_all(&mut *connection).await?;
         let mut records = Vec::with_capacity(rows.len());
         for row in &rows {
             let mut inverter = pg_inverter(row)?;
-            let strings = sqlx::query("SELECT id,inverter_id,name,panel_count,panel_manufacturer,panel_model,rated_power_watts,module_catalog_entry_id,module_catalog_revision,value_provenance,module_specification_snapshot,module_peak_power_watts,total_peak_power_watts,orientation_degrees,tilt_degrees,effective_from,effective_to,created_at,updated_at FROM account_data.pv_strings WHERE account_id=$1 AND inverter_id=$2 AND effective_from<=$3 AND (effective_to IS NULL OR effective_to>$3) ORDER BY effective_from,id")
-                .bind(self.account_id.as_uuid()).bind(inverter.id.as_uuid()).bind(at).fetch_all(&mut connection).await?;
+            let trackers = sqlx::query(
+                "SELECT id,inverter_id,tracker_number FROM account_data.inverter_trackers \
+                 WHERE account_id=$1 AND inverter_id=$2 ORDER BY tracker_number",
+            )
+            .bind(self.account_id.as_uuid())
+            .bind(inverter.id.as_uuid())
+            .fetch_all(&mut *connection)
+            .await?;
+            inverter.trackers = trackers.iter().map(pg_tracker).collect::<Result<_, _>>()?;
+            let strings = sqlx::query("SELECT id,inverter_id,name,tracker_number,panel_count,panel_manufacturer,panel_model,rated_power_watts,module_catalog_entry_id,module_catalog_revision,value_provenance,module_specification_snapshot,module_peak_power_watts,total_peak_power_watts,orientation_degrees,tilt_degrees,temperature_coefficient_ppm_per_celsius,shading,effective_from,effective_to,created_at,updated_at FROM account_data.pv_strings WHERE account_id=$1 AND inverter_id=$2 AND effective_from<=$3 AND (effective_to IS NULL OR effective_to>$3) ORDER BY effective_from,id")
+                .bind(self.account_id.as_uuid()).bind(inverter.id.as_uuid()).bind(at).fetch_all(&mut *connection).await?;
             inverter.strings = strings.iter().map(pg_pv_string).collect::<Result<_, _>>()?;
             records.push(inverter);
         }
@@ -484,15 +830,63 @@ impl AccountConfigurationRepository for PostgresAccountConfigurationRepository {
         .bind(self.account_id.as_uuid())
         .bind(inverter_id.as_uuid())
         .bind(system_id.as_uuid())
-        .execute(&mut connection)
+        .execute(&mut *connection)
         .await?;
         connection.close().await?;
         Ok(result.rows_affected() == 1)
     }
+    async fn inverter_string_ids(
+        &self,
+        inverter_id: InverterId,
+    ) -> Result<Vec<StringId>, AccountRepositoryError> {
+        let mut connection = self.connection().await?;
+        let ids = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM account_data.pv_strings WHERE account_id=$1 AND inverter_id=$2",
+        )
+        .bind(self.account_id.as_uuid())
+        .bind(inverter_id.as_uuid())
+        .fetch_all(&mut *connection)
+        .await?;
+        connection.close().await?;
+        ids.into_iter()
+            .map(|id| pg_id(id, StringId::from_uuid))
+            .collect()
+    }
+    async fn ensure_inverter_tracker(
+        &self,
+        inverter_id: InverterId,
+        tracker_number: u8,
+        now: i64,
+    ) -> Result<InverterTrackerRecord, AccountRepositoryError> {
+        let mut connection = self.connection().await?;
+        let mut transaction = connection.begin().await?;
+        let inserted = sqlx::query("INSERT INTO account_data.inverter_trackers (account_id,id,inverter_id,tracker_number) VALUES ($1,$2,$3,$4) ON CONFLICT(account_id,inverter_id,tracker_number) DO NOTHING")
+            .bind(self.account_id.as_uuid()).bind(Uuid::now_v7()).bind(inverter_id.as_uuid()).bind(i32::from(tracker_number))
+            .execute(&mut *transaction).await?;
+        if inserted.rows_affected() > 0 {
+            sqlx::query("UPDATE account_data.inverters SET version=version+1,updated_at=$3 WHERE account_id=$1 AND id=$2")
+                .bind(self.account_id.as_uuid()).bind(inverter_id.as_uuid()).bind(now).execute(&mut *transaction).await?;
+        }
+        let id: Uuid = sqlx::query_scalar("SELECT id FROM account_data.inverter_trackers WHERE account_id=$1 AND inverter_id=$2 AND tracker_number=$3")
+            .bind(self.account_id.as_uuid()).bind(inverter_id.as_uuid()).bind(i32::from(tracker_number)).fetch_one(&mut *transaction).await?;
+        transaction.commit().await?;
+        connection.close().await?;
+        Ok(InverterTrackerRecord {
+            id,
+            inverter_id,
+            tracker_number,
+        })
+    }
+
     async fn save_equipment(&self, r: &EquipmentRecord) -> Result<(), AccountRepositoryError> {
         validate_range(r.effective_from, r.effective_to)?;
         let mut c = self.connection().await?;
-        sqlx::query("INSERT INTO account_data.equipment (account_id,id,system_id,equipment_kind,name,capacity_watts,effective_from,effective_to,configuration,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(account_id,id) DO UPDATE SET name=excluded.name,capacity_watts=excluded.capacity_watts,effective_from=excluded.effective_from,effective_to=excluded.effective_to,configuration=excluded.configuration,updated_at=excluded.updated_at,version=account_data.equipment.version+1").bind(self.account_id.as_uuid()).bind(r.id.as_uuid()).bind(r.system_id.as_uuid()).bind(&r.equipment_kind).bind(&r.name).bind(r.capacity_watts).bind(r.effective_from).bind(r.effective_to).bind(&r.configuration).bind(r.created_at).bind(r.updated_at).execute(&mut c).await?;
+        sqlx::query("INSERT INTO account_data.equipment (account_id,id,system_id,equipment_kind,name,manufacturer,model,serial_reference,capacity_watts,meter_role,battery_capacity_wh,effective_from,effective_to,configuration,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) ON CONFLICT(account_id,id) DO UPDATE SET name=excluded.name,manufacturer=excluded.manufacturer,model=excluded.model,serial_reference=excluded.serial_reference,capacity_watts=excluded.capacity_watts,meter_role=excluded.meter_role,battery_capacity_wh=excluded.battery_capacity_wh,effective_from=excluded.effective_from,effective_to=excluded.effective_to,configuration=excluded.configuration,updated_at=excluded.updated_at,version=account_data.equipment.version+1")
+            .bind(self.account_id.as_uuid()).bind(r.id.as_uuid()).bind(r.system_id.as_uuid())
+            .bind(&r.equipment_kind).bind(&r.name).bind(&r.manufacturer).bind(&r.model)
+            .bind(&r.serial_reference).bind(r.capacity_watts).bind(&r.meter_role)
+            .bind(r.battery_capacity_wh).bind(r.effective_from).bind(r.effective_to)
+            .bind(&r.configuration).bind(r.created_at).bind(r.updated_at).execute(&mut *c).await?;
         c.close().await?;
         Ok(())
     }
@@ -502,14 +896,41 @@ impl AccountConfigurationRepository for PostgresAccountConfigurationRepository {
         at: i64,
     ) -> Result<Vec<EquipmentRecord>, AccountRepositoryError> {
         let mut c = self.connection().await?;
-        let rows=sqlx::query("SELECT id,system_id,equipment_kind,name,capacity_watts,effective_from,effective_to,configuration,created_at,updated_at FROM account_data.equipment WHERE account_id=$1 AND system_id=$2 AND effective_from<=$3 AND (effective_to IS NULL OR effective_to>$3) ORDER BY effective_from,id").bind(self.account_id.as_uuid()).bind(s.as_uuid()).bind(at).fetch_all(&mut c).await?;
+        let rows=sqlx::query("SELECT id,system_id,equipment_kind,name,manufacturer,model,serial_reference,capacity_watts,meter_role,battery_capacity_wh,effective_from,effective_to,configuration,created_at,updated_at FROM account_data.equipment WHERE account_id=$1 AND system_id=$2 AND effective_from<=$3 AND (effective_to IS NULL OR effective_to>$3) ORDER BY effective_from,id").bind(self.account_id.as_uuid()).bind(s.as_uuid()).bind(at).fetch_all(&mut *c).await?;
         c.close().await?;
         rows.iter().map(pg_equipment).collect()
+    }
+    async fn delete_equipment(
+        &self,
+        system_id: SystemId,
+        equipment_id: EquipmentId,
+    ) -> Result<bool, AccountRepositoryError> {
+        let mut connection = self.connection().await?;
+        sqlx::query(
+            "UPDATE account_data.channel_definitions SET target_kind='unassigned',target_id=NULL \
+             WHERE account_id=$1 AND system_id=$2 AND target_id=$3",
+        )
+        .bind(self.account_id.as_uuid())
+        .bind(system_id.as_uuid())
+        .bind(equipment_id.as_uuid())
+        .execute(&mut *connection)
+        .await?;
+        let deleted = sqlx::query(
+            "DELETE FROM account_data.equipment WHERE account_id=$1 AND id=$2 AND system_id=$3",
+        )
+        .bind(self.account_id.as_uuid())
+        .bind(equipment_id.as_uuid())
+        .bind(system_id.as_uuid())
+        .execute(&mut *connection)
+        .await?
+        .rows_affected();
+        connection.close().await?;
+        Ok(deleted == 1)
     }
     async fn save_tariff(&self, r: &TariffRecord) -> Result<(), AccountRepositoryError> {
         validate_range(r.effective_from, r.effective_to)?;
         let mut c = self.connection().await?;
-        sqlx::query("INSERT INTO account_data.tariffs (account_id,id,system_id,name,direction,currency_code,minor_units_per_kwh,schedule,effective_from,effective_to,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT(account_id,id) DO UPDATE SET name=excluded.name,direction=excluded.direction,currency_code=excluded.currency_code,minor_units_per_kwh=excluded.minor_units_per_kwh,schedule=excluded.schedule,effective_from=excluded.effective_from,effective_to=excluded.effective_to,updated_at=excluded.updated_at,version=account_data.tariffs.version+1").bind(self.account_id.as_uuid()).bind(r.id.as_uuid()).bind(r.system_id.as_uuid()).bind(&r.name).bind(&r.direction).bind(&r.currency_code).bind(r.minor_units_per_kwh).bind(&r.schedule).bind(r.effective_from).bind(r.effective_to).bind(r.created_at).bind(r.updated_at).execute(&mut c).await?;
+        sqlx::query("INSERT INTO account_data.tariffs (account_id,id,system_id,name,direction,currency_code,minor_units_per_kwh,schedule,effective_from,effective_to,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT(account_id,id) DO UPDATE SET name=excluded.name,direction=excluded.direction,currency_code=excluded.currency_code,minor_units_per_kwh=excluded.minor_units_per_kwh,schedule=excluded.schedule,effective_from=excluded.effective_from,effective_to=excluded.effective_to,updated_at=excluded.updated_at,version=account_data.tariffs.version+1").bind(self.account_id.as_uuid()).bind(r.id.as_uuid()).bind(r.system_id.as_uuid()).bind(&r.name).bind(&r.direction).bind(&r.currency_code).bind(r.minor_units_per_kwh).bind(&r.schedule).bind(r.effective_from).bind(r.effective_to).bind(r.created_at).bind(r.updated_at).execute(&mut *c).await?;
         c.close().await?;
         Ok(())
     }
@@ -520,7 +941,7 @@ impl AccountConfigurationRepository for PostgresAccountConfigurationRepository {
         at: i64,
     ) -> Result<Option<TariffRecord>, AccountRepositoryError> {
         let mut c = self.connection().await?;
-        let row=sqlx::query("SELECT id,system_id,name,direction,currency_code,minor_units_per_kwh,schedule,effective_from,effective_to,created_at,updated_at FROM account_data.tariffs WHERE account_id=$1 AND system_id=$2 AND direction=$3 AND effective_from<=$4 AND (effective_to IS NULL OR effective_to>$4) ORDER BY effective_from DESC,id DESC LIMIT 1").bind(self.account_id.as_uuid()).bind(s.as_uuid()).bind(direction).bind(at).fetch_optional(&mut c).await?;
+        let row=sqlx::query("SELECT id,system_id,name,direction,currency_code,minor_units_per_kwh,schedule,effective_from,effective_to,created_at,updated_at FROM account_data.tariffs WHERE account_id=$1 AND system_id=$2 AND direction=$3 AND effective_from<=$4 AND (effective_to IS NULL OR effective_to>$4) ORDER BY effective_from DESC,id DESC LIMIT 1").bind(self.account_id.as_uuid()).bind(s.as_uuid()).bind(direction).bind(at).fetch_optional(&mut *c).await?;
         c.close().await?;
         row.map(|row| pg_tariff(&row)).transpose()
     }
@@ -530,7 +951,7 @@ impl AccountConfigurationRepository for PostgresAccountConfigurationRepository {
     ) -> Result<(), AccountRepositoryError> {
         validate_range(r.effective_from, r.effective_to)?;
         let mut c = self.connection().await?;
-        sqlx::query("INSERT INTO account_data.channel_definitions (account_id,id,system_id,channel_key,display_name,data_type,unit,scale,minimum_value,maximum_value,lifecycle,effective_from,effective_to,display,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) ON CONFLICT(account_id,id) DO UPDATE SET display_name=excluded.display_name,data_type=excluded.data_type,unit=excluded.unit,scale=excluded.scale,minimum_value=excluded.minimum_value,maximum_value=excluded.maximum_value,lifecycle=excluded.lifecycle,effective_from=excluded.effective_from,effective_to=excluded.effective_to,display=excluded.display,updated_at=excluded.updated_at,version=account_data.channel_definitions.version+1").bind(self.account_id.as_uuid()).bind(r.id.as_uuid()).bind(r.system_id.as_uuid()).bind(&r.channel_key).bind(&r.display_name).bind(&r.data_type).bind(&r.unit).bind(r.scale).bind(r.minimum_value).bind(r.maximum_value).bind(&r.lifecycle).bind(r.effective_from).bind(r.effective_to).bind(&r.display).bind(r.created_at).bind(r.updated_at).execute(&mut c).await?;
+        sqlx::query("INSERT INTO account_data.channel_definitions (account_id,id,system_id,channel_key,display_name,data_type,unit,scale,minimum_value,maximum_value,lifecycle,effective_from,effective_to,display,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) ON CONFLICT(account_id,id) DO UPDATE SET display_name=excluded.display_name,data_type=excluded.data_type,unit=excluded.unit,scale=excluded.scale,minimum_value=excluded.minimum_value,maximum_value=excluded.maximum_value,lifecycle=excluded.lifecycle,effective_from=excluded.effective_from,effective_to=excluded.effective_to,display=excluded.display,updated_at=excluded.updated_at,version=account_data.channel_definitions.version+1").bind(self.account_id.as_uuid()).bind(r.id.as_uuid()).bind(r.system_id.as_uuid()).bind(&r.channel_key).bind(&r.display_name).bind(&r.data_type).bind(&r.unit).bind(r.scale).bind(r.minimum_value).bind(r.maximum_value).bind(&r.lifecycle).bind(r.effective_from).bind(r.effective_to).bind(&r.display).bind(r.created_at).bind(r.updated_at).execute(&mut *c).await?;
         c.close().await?;
         Ok(())
     }
@@ -541,20 +962,20 @@ impl AccountConfigurationRepository for PostgresAccountConfigurationRepository {
         at: i64,
     ) -> Result<Option<ChannelDefinitionRecord>, AccountRepositoryError> {
         let mut c = self.connection().await?;
-        let row=sqlx::query("SELECT id,system_id,channel_key,display_name,data_type,unit,scale,minimum_value,maximum_value,lifecycle,effective_from,effective_to,display,created_at,updated_at FROM account_data.channel_definitions WHERE account_id=$1 AND system_id=$2 AND channel_key=$3 AND lifecycle='active' AND effective_from<=$4 AND (effective_to IS NULL OR effective_to>$4) LIMIT 1").bind(self.account_id.as_uuid()).bind(s.as_uuid()).bind(key).bind(at).fetch_optional(&mut c).await?;
+        let row=sqlx::query("SELECT id,system_id,channel_key,display_name,data_type,unit,scale,minimum_value,maximum_value,lifecycle,effective_from,effective_to,display,created_at,updated_at FROM account_data.channel_definitions WHERE account_id=$1 AND system_id=$2 AND channel_key=$3 AND lifecycle='active' AND effective_from<=$4 AND (effective_to IS NULL OR effective_to>$4) LIMIT 1").bind(self.account_id.as_uuid()).bind(s.as_uuid()).bind(key).bind(at).fetch_optional(&mut *c).await?;
         c.close().await?;
         row.map(|row| pg_channel(&row)).transpose()
     }
     async fn append_audit(&self, r: &AccountAuditRecord) -> Result<(), AccountRepositoryError> {
         validate_audit(r)?;
         let mut c = self.connection().await?;
-        sqlx::query("INSERT INTO account_data.audit_events (account_id,id,occurred_at,request_id,actor_type,actor_id,action,target_type,target_id,outcome,previous_event_hash,event_hash,safe_metadata) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)").bind(self.account_id.as_uuid()).bind(r.id.as_uuid()).bind(r.occurred_at).bind(r.request_id).bind(&r.actor_type).bind(r.actor_id).bind(&r.action).bind(&r.target_type).bind(r.target_id).bind(&r.outcome).bind(r.previous_event_hash.map(|h|h.to_vec())).bind(r.event_hash.as_slice()).bind(&r.safe_metadata).execute(&mut c).await?;
+        sqlx::query("INSERT INTO account_data.audit_events (account_id,id,occurred_at,request_id,actor_type,actor_id,action,target_type,target_id,outcome,previous_event_hash,event_hash,safe_metadata) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)").bind(self.account_id.as_uuid()).bind(r.id.as_uuid()).bind(r.occurred_at).bind(r.request_id).bind(&r.actor_type).bind(r.actor_id).bind(&r.action).bind(&r.target_type).bind(r.target_id).bind(&r.outcome).bind(r.previous_event_hash.map(|h|h.to_vec())).bind(r.event_hash.as_slice()).bind(&r.safe_metadata).execute(&mut *c).await?;
         c.close().await?;
         Ok(())
     }
     async fn audit(&self, limit: u32) -> Result<Vec<AccountAuditRecord>, AccountRepositoryError> {
         let mut c = self.connection().await?;
-        let rows=sqlx::query("SELECT id,occurred_at,request_id,actor_type,actor_id,action,target_type,target_id,outcome,previous_event_hash,event_hash,safe_metadata FROM account_data.audit_events WHERE account_id=$1 ORDER BY occurred_at DESC,id DESC LIMIT $2").bind(self.account_id.as_uuid()).bind(i64::from(limit)).fetch_all(&mut c).await?;
+        let rows=sqlx::query("SELECT id,occurred_at,request_id,actor_type,actor_id,action,target_type,target_id,outcome,previous_event_hash,event_hash,safe_metadata FROM account_data.audit_events WHERE account_id=$1 ORDER BY occurred_at DESC,id DESC LIMIT $2").bind(self.account_id.as_uuid()).bind(i64::from(limit)).fetch_all(&mut *c).await?;
         c.close().await?;
         rows.iter().map(pg_audit).collect()
     }
@@ -575,8 +996,14 @@ fn validate_system(r: &SystemConfigurationRecord) -> Result<(), AccountRepositor
 }
 fn validate_inverter(r: &InverterRecord) -> Result<(), AccountRepositoryError> {
     validate_range(r.effective_from, r.effective_to)?;
-    if r.name.trim().is_empty() || r.strings.is_empty() {
+    if r.name.trim().is_empty() {
         return Err(AccountRepositoryError::InvalidRecord("inverter"));
+    }
+    if r.trackers
+        .iter()
+        .any(|tracker| tracker.inverter_id != r.id || tracker.tracker_number == 0)
+    {
+        return Err(AccountRepositoryError::InvalidRecord("inverter tracker"));
     }
     validate_template_provenance(
         r.value_provenance,
@@ -587,10 +1014,16 @@ fn validate_inverter(r: &InverterRecord) -> Result<(), AccountRepositoryError> {
         validate_range(string.effective_from, string.effective_to)?;
         if string.inverter_id != r.id
             || string.name.trim().is_empty()
-            || string.panel_count == 0
-            || string.rated_power_watts <= 0
+            || string.tracker_number.is_some_and(|number| number == 0)
+            || string.panel_count == Some(0)
+            || string.rated_power_watts.is_some_and(|watts| watts <= 0)
             || string.orientation_degrees.is_some_and(|value| value > 359)
             || string.tilt_degrees.is_some_and(|value| value > 90)
+            || string
+                .temperature_coefficient_ppm_per_celsius
+                .is_some_and(|value| !TEMPERATURE_COEFFICIENT_PPM_RANGE.contains(&value))
+            || string.shading.len() > StringShading::MAXIMUM_ENTRIES
+            || string.shading.iter().any(|entry| !entry.is_valid())
         {
             return Err(AccountRepositoryError::InvalidRecord("PV string"));
         }
@@ -599,25 +1032,27 @@ fn validate_inverter(r: &InverterRecord) -> Result<(), AccountRepositoryError> {
             string.module_catalog_entry_id.as_deref(),
             string.module_catalog_revision.as_deref(),
         )?;
-        if let Some(module_power) = string.module_peak_power_watts {
-            let derived = i64::from(string.panel_count)
-                .checked_mul(module_power)
-                .ok_or(AccountRepositoryError::InvalidRecord("PV string power"))?;
-            if module_power <= 0
-                || string.total_peak_power_watts != Some(derived)
-                || string.rated_power_watts != derived
-                || string
-                    .panel_manufacturer
-                    .as_deref()
-                    .is_none_or(|value| value.trim().is_empty())
-                || string
-                    .panel_model
-                    .as_deref()
-                    .is_none_or(|value| value.trim().is_empty())
+        let derived = match (string.panel_count, string.module_peak_power_watts) {
+            (Some(count), Some(module_power)) => {
+                if module_power <= 0 {
+                    return Err(AccountRepositoryError::InvalidRecord("PV string power"));
+                }
+                let derived = i64::from(count)
+                    .checked_mul(module_power)
+                    .ok_or(AccountRepositoryError::InvalidRecord("PV string power"))?;
+                Some(derived)
+            }
+            _ => None,
+        };
+        if let Some(derived) = derived {
+            if string.total_peak_power_watts != Some(derived)
+                || string.rated_power_watts != Some(derived)
             {
                 return Err(AccountRepositoryError::InvalidRecord("PV string power"));
             }
-        } else if string.total_peak_power_watts.is_some() {
+        } else if string.total_peak_power_watts.is_some() || string.rated_power_watts.is_some() {
+            // Without both module count and module peak power no capacity can
+            // be derived; a stored total must stay unknown.
             return Err(AccountRepositoryError::InvalidRecord("PV string power"));
         }
     }
@@ -716,7 +1151,12 @@ fn sqlite_equipment(
         system_id: sqlite_id(r.get("system_id"), SystemId::from_uuid)?,
         equipment_kind: r.get("equipment_kind"),
         name: r.get("name"),
+        manufacturer: r.get("manufacturer"),
+        model: r.get("model"),
+        serial_reference: r.get("serial_reference"),
         capacity_watts: r.get("capacity_watts"),
+        meter_role: r.get("meter_role"),
+        battery_capacity_wh: r.get("battery_capacity_wh"),
         effective_from: r.get("effective_from"),
         effective_to: r.get("effective_to"),
         configuration: serde_json::from_str(&r.get::<String, _>("configuration_json"))?,
@@ -745,7 +1185,23 @@ fn sqlite_inverter(r: &sqlx::sqlite::SqliteRow) -> Result<InverterRecord, Accoun
         effective_to: r.get("effective_to"),
         created_at: r.get("created_at"),
         updated_at: r.get("updated_at"),
+        firmware_version: r.get("firmware_version"),
+        firmware_changed_at: r.get("firmware_changed_at"),
+        trackers: Vec::new(),
         strings: Vec::new(),
+    })
+}
+#[cfg(feature = "sqlite")]
+fn sqlite_tracker(
+    r: &sqlx::sqlite::SqliteRow,
+) -> Result<InverterTrackerRecord, AccountRepositoryError> {
+    let id = Uuid::from_slice(&r.get::<Vec<u8>, _>("id"))
+        .map_err(|_| AccountRepositoryError::InvalidStoredValue)?;
+    Ok(InverterTrackerRecord {
+        id,
+        inverter_id: sqlite_id(r.get("inverter_id"), InverterId::from_uuid)?,
+        tracker_number: u8::try_from(r.get::<i64, _>("tracker_number"))
+            .map_err(|_| AccountRepositoryError::InvalidStoredValue)?,
     })
 }
 #[cfg(feature = "sqlite")]
@@ -754,7 +1210,15 @@ fn sqlite_pv_string(r: &sqlx::sqlite::SqliteRow) -> Result<PvStringRecord, Accou
         id: sqlite_id(r.get("id"), StringId::from_uuid)?,
         inverter_id: sqlite_id(r.get("inverter_id"), InverterId::from_uuid)?,
         name: r.get("name"),
-        panel_count: u32::try_from(r.get::<i64, _>("panel_count"))
+        tracker_number: r
+            .get::<Option<i64>, _>("tracker_number")
+            .map(u8::try_from)
+            .transpose()
+            .map_err(|_| AccountRepositoryError::InvalidStoredValue)?,
+        panel_count: r
+            .get::<Option<i64>, _>("panel_count")
+            .map(u32::try_from)
+            .transpose()
             .map_err(|_| AccountRepositoryError::InvalidStoredValue)?,
         panel_manufacturer: r.get("panel_manufacturer"),
         panel_model: r.get("panel_model"),
@@ -778,6 +1242,12 @@ fn sqlite_pv_string(r: &sqlx::sqlite::SqliteRow) -> Result<PvStringRecord, Accou
             .map(u8::try_from)
             .transpose()
             .map_err(|_| AccountRepositoryError::InvalidStoredValue)?,
+        temperature_coefficient_ppm_per_celsius: r
+            .get::<Option<i64>, _>("temperature_coefficient_ppm_per_celsius")
+            .map(i32::try_from)
+            .transpose()
+            .map_err(|_| AccountRepositoryError::InvalidStoredValue)?,
+        shading: serde_json::from_str(&r.get::<String, _>("shading_json"))?,
         effective_from: r.get("effective_from"),
         effective_to: r.get("effective_to"),
         created_at: r.get("created_at"),
@@ -877,7 +1347,12 @@ fn pg_equipment(r: &sqlx::postgres::PgRow) -> Result<EquipmentRecord, AccountRep
         system_id: pg_id(r.get("system_id"), SystemId::from_uuid)?,
         equipment_kind: r.get("equipment_kind"),
         name: r.get("name"),
+        manufacturer: r.get("manufacturer"),
+        model: r.get("model"),
+        serial_reference: r.get("serial_reference"),
         capacity_watts: r.get("capacity_watts"),
+        meter_role: r.get("meter_role"),
+        battery_capacity_wh: r.get("battery_capacity_wh"),
         effective_from: r.get("effective_from"),
         effective_to: r.get("effective_to"),
         configuration: r.get("configuration"),
@@ -907,7 +1382,19 @@ fn pg_inverter(r: &sqlx::postgres::PgRow) -> Result<InverterRecord, AccountRepos
         effective_to: r.get("effective_to"),
         created_at: r.get("created_at"),
         updated_at: r.get("updated_at"),
+        firmware_version: r.get("firmware_version"),
+        firmware_changed_at: r.get("firmware_changed_at"),
+        trackers: Vec::new(),
         strings: Vec::new(),
+    })
+}
+#[cfg(feature = "postgres")]
+fn pg_tracker(r: &sqlx::postgres::PgRow) -> Result<InverterTrackerRecord, AccountRepositoryError> {
+    Ok(InverterTrackerRecord {
+        id: r.get("id"),
+        inverter_id: pg_id(r.get("inverter_id"), InverterId::from_uuid)?,
+        tracker_number: u8::try_from(r.get::<i32, _>("tracker_number"))
+            .map_err(|_| AccountRepositoryError::InvalidStoredValue)?,
     })
 }
 #[cfg(feature = "postgres")]
@@ -916,7 +1403,15 @@ fn pg_pv_string(r: &sqlx::postgres::PgRow) -> Result<PvStringRecord, AccountRepo
         id: pg_id(r.get("id"), StringId::from_uuid)?,
         inverter_id: pg_id(r.get("inverter_id"), InverterId::from_uuid)?,
         name: r.get("name"),
-        panel_count: u32::try_from(r.get::<i32, _>("panel_count"))
+        tracker_number: r
+            .get::<Option<i32>, _>("tracker_number")
+            .map(u8::try_from)
+            .transpose()
+            .map_err(|_| AccountRepositoryError::InvalidStoredValue)?,
+        panel_count: r
+            .get::<Option<i32>, _>("panel_count")
+            .map(u32::try_from)
+            .transpose()
             .map_err(|_| AccountRepositoryError::InvalidStoredValue)?,
         panel_manufacturer: r.get("panel_manufacturer"),
         panel_model: r.get("panel_model"),
@@ -941,6 +1436,10 @@ fn pg_pv_string(r: &sqlx::postgres::PgRow) -> Result<PvStringRecord, AccountRepo
             .map(u8::try_from)
             .transpose()
             .map_err(|_| AccountRepositoryError::InvalidStoredValue)?,
+        temperature_coefficient_ppm_per_celsius: r.get("temperature_coefficient_ppm_per_celsius"),
+        shading: r
+            .get::<sqlx::types::Json<Vec<StringShading>>, _>("shading")
+            .0,
         effective_from: r.get("effective_from"),
         effective_to: r.get("effective_to"),
         created_at: r.get("created_at"),

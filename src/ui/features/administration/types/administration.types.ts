@@ -67,10 +67,11 @@ export const pvStringSchema = z.object({
   id: z.uuid(),
   inverterId: z.uuid(),
   name: z.string(),
-  panelCount: z.number().int().positive(),
+  tracker: z.number().int().positive().nullable().default(null),
+  panelCount: z.number().int().positive().nullable().default(null),
   panelManufacturer: z.string().nullable(),
   panelModel: z.string().nullable(),
-  ratedPowerWatts: z.number().positive(),
+  ratedPowerWatts: z.number().positive().nullable().default(null),
   orientationDegrees: z.number().int().min(0).max(359).nullable(),
   tiltDegrees: z.number().int().min(0).max(90).nullable(),
   effectiveFrom: z.number(),
@@ -89,6 +90,9 @@ export const inverterSchema = z.object({
   effectiveFrom: z.number(),
   effectiveTo: z.number().nullable(),
   version: z.number().int().positive(),
+  trackers: z
+    .array(z.object({ id: z.uuid(), number: z.number().int().min(1).max(255) }))
+    .default([]),
   strings: z.array(pvStringSchema),
 });
 
@@ -118,6 +122,7 @@ export const webhookSubscriptionSchema = z.object({
   endpoint: z.url(),
   events: z.array(z.string()),
   state: z.enum(["pending_verification", "active", "disabled"]),
+  challenge: z.string().optional(),
 });
 
 export const administrationUserSchema = z.object({
@@ -150,10 +155,15 @@ export const emailNotificationSettingsSchema = z.object({
   updatedAtEpochMillis: z.number().nullable(),
 });
 
+export const backupFrequencySchema = z.enum(["daily", "weekly", "monthly"]);
+
 export const retentionBackupSettingsSchema = z.object({
   readingRetentionDays: z.number().int().min(1),
   automaticBackupsEnabled: z.boolean(),
-  backupSchedule: z.string(),
+  backupFrequency: backupFrequencySchema,
+  backupTime: z.string().regex(/^\d{2}:\d{2}$/u),
+  backupWeekday: z.number().int().min(1).max(7),
+  backupDayOfMonth: z.number().int().min(1).max(28),
   lastBackupAtEpochMillis: z.number().nullable(),
   lastBackupBytes: z.number().nullable(),
   updatedAtEpochMillis: z.number().nullable(),
@@ -174,6 +184,8 @@ export type WeatherFeedSettings = z.infer<typeof weatherFeedSettingsSchema>;
 export type EmailNotificationSettings = z.infer<
   typeof emailNotificationSettingsSchema
 >;
+export type BackupFrequency = z.infer<typeof backupFrequencySchema>;
+
 export type RetentionBackupSettings = z.infer<
   typeof retentionBackupSettingsSchema
 >;

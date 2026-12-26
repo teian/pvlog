@@ -449,11 +449,11 @@ pub struct ForecastInputSnapshot {
     pub string_id: StringId,
     pub inverter_id: InverterId,
     pub string_period: EffectivePeriod,
-    pub module_count: u32,
+    pub module_count: Option<u32>,
     pub module_manufacturer: Option<String>,
     pub module_model: Option<String>,
     pub module_peak_power: Option<Watts>,
-    pub total_peak_power: Watts,
+    pub total_peak_power: Option<Watts>,
     pub orientation_degrees: Option<u16>,
     pub tilt_degrees: Option<u8>,
     pub module_specification_snapshot: Option<SolarModuleSpecificationSnapshot>,
@@ -466,6 +466,9 @@ impl ForecastInputSnapshot {
     /// Captures the effective confirmed values from a configured PV string.
     #[must_use]
     pub fn from_pv_string(string: &PvString, settings: ForecastSettings) -> Self {
+        let derived = string
+            .rated_power
+            .or_else(|| string.derived_capacity().ok().flatten());
         Self {
             schema_version: Self::SCHEMA_VERSION,
             string_id: string.id,
@@ -475,7 +478,7 @@ impl ForecastInputSnapshot {
             module_manufacturer: string.panel_manufacturer.clone(),
             module_model: string.panel_model.clone(),
             module_peak_power: string.module_peak_power,
-            total_peak_power: string.rated_power,
+            total_peak_power: derived,
             orientation_degrees: string.orientation_degrees,
             tilt_degrees: string.tilt_degrees,
             module_specification_snapshot: string.module_specification_snapshot.clone(),
@@ -570,7 +573,8 @@ pub enum ForecastCompleteness {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct EffectiveStringCapacity {
     pub string_id: StringId,
-    pub total_peak_power: Watts,
+    /// Derived string peak power; absent while module count or peak power is missing.
+    pub total_peak_power: Option<Watts>,
     pub forecast_ready: bool,
     pub incomplete_reasons: Vec<ForecastCompletenessReason>,
 }

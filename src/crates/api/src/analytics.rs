@@ -37,6 +37,10 @@ pub fn analytics_router(
             "/api/v1/systems/{system_id}/data-quality",
             get(data_quality),
         )
+        .route(
+            "/api/v1/systems/{system_id}/data-quality/review",
+            get(quality_review),
+        )
         .route("/api/v1/systems/{system_id}/analysis-exports", post(export))
         .with_state(AnalyticsState {
             service,
@@ -142,6 +146,33 @@ async fn data_quality(
         state
             .service
             .data_quality(
+                authorize(&state, principal.as_ref(), system_id).await?,
+                system_id,
+                parameters.start_epoch_millis,
+                parameters.end_epoch_millis,
+            )
+            .await?,
+    )
+    .into_response())
+}
+
+async fn quality_review(
+    State(state): State<AnalyticsState>,
+    principal: Option<Extension<RequestPrincipal>>,
+    Path(system_id): Path<SystemId>,
+    Query(parameters): Query<RangeParameters>,
+) -> Result<Response, AnalyticsApiError> {
+    if !parameters
+        .end_epoch_millis
+        .checked_sub(parameters.start_epoch_millis)
+        .is_some_and(|duration| (1..=31 * 86_400_000).contains(&duration))
+    {
+        return Err(AnalyticsApiError::Invalid);
+    }
+    Ok(Json(
+        state
+            .service
+            .quality_review(
                 authorize(&state, principal.as_ref(), system_id).await?,
                 system_id,
                 parameters.start_epoch_millis,

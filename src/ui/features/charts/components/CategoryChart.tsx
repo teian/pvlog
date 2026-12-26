@@ -9,6 +9,10 @@ import {
 import { CategoryChartBody } from "@/features/charts/components/CategoryChartBody";
 import { useAnalysisExport } from "@/features/charts/hooks/useAnalysisExport";
 import { useCategorySeriesData } from "@/features/charts/hooks/useCategorySeriesData";
+import {
+  seriesUnitSymbol,
+  type SeriesSummary,
+} from "@/features/charts/utils/formatSeriesValue";
 import type {
   ChartCategoryDefinition,
   ChartCategoryKey,
@@ -17,15 +21,13 @@ import {
   Alert,
   AlertDescription,
   AlertTitle,
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
+  StatsGrid,
   ToggleGroup,
   ToggleGroupItem,
+  ViewerPanel,
 } from "@/shared/components";
 import { useReducedMotion } from "@/shared/hooks";
+import { formatNumber } from "@/shared/lib/format";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -38,46 +40,64 @@ const CATEGORY_COLORS: Record<ChartCategoryKey, string> = {
   extended: "var(--chart-1)",
 };
 
+const CATEGORY_ICONS: Record<ChartCategoryKey, string> = {
+  generation: "☀",
+  consumption: "⌂",
+  grid: "⚡",
+  battery: "▮",
+  environment: "°",
+  extended: "＋",
+};
+
 /** Historical chart properties for one category. */
 export interface CategoryChartProps {
-  /** System whose telemetry is displayed. */ systemId: string;
-  /** Category definition and its selectable fields. */
-  category: ChartCategoryDefinition;
+  /** System whose telemetry is charted. */ systemId: string;
+  /** Category to render. */ category: ChartCategoryDefinition;
   /** Range length ending now, in milliseconds. */ durationMillis: number;
-  /** Requested resolution; the server may return a coarser one. */
-  resolution: ResolutionParam;
-  /** IANA timezone used for calendar bucket boundaries. */ timezone: string;
-  /** Hard per-series point budget. */ maximumPoints: number;
+  /** Offset of the range end from now. */ endOffsetMillis?: number;
+  /** Requested resolution override. */ resolution: ResolutionParam;
+  /** IANA timezone for bucket boundaries. */ timezone: string;
+  /** Hard point budget per series query. */ maximumPoints: number;
 }
 
-/** Renders one category's field selector, view/compare/export actions, and resolution-aware line chart or accessible table. @param props - System, category, and shared query bounds. @returns The category chart card. */
+/** Renders one category's field selector, view/compare/export actions, and resolution-aware line chart or accessible table. @param props - System, category, and shared query bounds. @returns The category chart panel. */
 export function CategoryChart({
   systemId,
   category,
   durationMillis,
+  endOffsetMillis = 0,
   resolution,
   timezone,
   maximumPoints,
 }: CategoryChartProps) {
   const { t, i18n } = useTranslation();
   const reducedMotion = useReducedMotion();
-  const [field, setField] = useState<SeriesField>(category.fields[0]);
   const [view, setView] = useState<ChartView>("chart");
   const [compareEnabled, setCompareEnabled] = useState(false);
-  const { query, series, points, values, summary, previousSummary } =
-    useCategorySeriesData({
-      systemId,
-      field,
-      durationMillis,
-      resolution,
-      timezone,
-      maximumPoints,
-      compareEnabled,
-    });
+  const [field, setField] = useState<SeriesField>(category.fields[0]);
+  const {
+    query,
+    series,
+    points,
+    values,
+    summary,
+    previousSummary,
+    previousSeries,
+    previousValues,
+  } = useCategorySeriesData({
+    systemId,
+    field,
+    durationMillis,
+    endOffsetMillis,
+    resolution,
+    timezone,
+    maximumPoints,
+    compareEnabled,
+  });
   const exportMutation = useAnalysisExport();
 
   const handleExport = (format: "csv" | "json") => {
-    const endEpochMillis = Date.now();
+    const endEpochMillis = Date.now() - endOffsetMillis;
     exportMutation.mutate({
       systemId,
       field,
@@ -95,14 +115,24 @@ export function CategoryChart({
     value: values[index] ?? 0,
   }));
 
+  const actualResolution = query.data?.actualResolution;
+  const unit = series?.unit;
+  const unitLabel = unit ? seriesUnitSymbol(unit) : "";
+
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-sm font-semibold">
-          {t(`charts.category.${category.key}`)}
-        </CardTitle>
-        {category.fields.length > 1 ? (
-          <CardDescription>
+    <ViewerPanel flush>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3 sm:px-5">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <span
+            aria-hidden="true"
+            className="flex size-9 items-center justify-center rounded-md bg-brand/10 text-brand"
+          >
+            {CATEGORY_ICONS[category.key]}
+          </span>
+          <strong className="text-sm font-semibold">
+            {t(`charts.category.${category.key}`)}
+          </strong>
+          {category.fields.length > 1 ? (
             <ToggleGroup
               aria-label={t("charts.fieldLabel")}
               onValueChange={(value: string) => {
@@ -119,10 +149,17 @@ export function CategoryChart({
                 </ToggleGroupItem>
               ))}
             </ToggleGroup>
-          </CardDescription>
-        ) : null}
-      </CardHeader>
-      <CardContent className="flex flex-col gap-3">
+          ) : null}
+        </div>
+      </div>
+      {summary ? (
+        <div className="border-b border-border px-4 py-4 sm:px-5">
+          <StatsGrid
+            items={summaryItems(t, i18n.language, summary, unitLabel)}
+          />
+        </div>
+      ) : null}
+      <div className="flex flex-col gap-3 px-4 py-4 sm:px-5">
         <ChartActionsBar
           compareEnabled={compareEnabled}
           exportPending={exportMutation.isPending}
@@ -132,7 +169,7 @@ export function CategoryChart({
           view={view}
         />
         <CategoryChartBody
-          actualResolution={query.data?.actualResolution}
+          actualResolution={actualResolution}
           color={CATEGORY_COLORS[category.key]}
           compareEnabled={compareEnabled}
           data={data}
@@ -143,10 +180,18 @@ export function CategoryChart({
           locale={i18n.language}
           points={points}
           previousSummary={previousSummary}
+          previous={
+            compareEnabled
+              ? (previousSeries?.points.map((point, index) => ({
+                  timestamp: point.timestampEpochMillis + durationMillis,
+                  value: previousValues[index] ?? 0,
+                })) ?? [])
+              : []
+          }
           reducedMotion={reducedMotion}
           summary={summary}
-          timezone={query.data?.timezone}
-          unit={series?.unit}
+          timezone={timezone}
+          unit={unit}
           view={view}
         />
         {exportMutation.isError ? (
@@ -164,7 +209,38 @@ export function CategoryChart({
             })}
           </p>
         ) : null}
-      </CardContent>
-    </Card>
+      </div>
+    </ViewerPanel>
   );
+}
+
+function summaryItems(
+  t: (key: string) => string,
+  locale: string,
+  summary: SeriesSummary,
+  unit: string,
+) {
+  const format = (value: number) => formatNumber(value, locale);
+  return [
+    {
+      label: t("charts.summaryStats.minimum"),
+      value: format(summary.minimum),
+      ...(unit ? { unit } : {}),
+    },
+    {
+      label: t("charts.summaryStats.average"),
+      value: format(summary.average),
+      ...(unit ? { unit } : {}),
+      accent: true,
+    },
+    {
+      label: t("charts.summaryStats.maximum"),
+      value: format(summary.maximum),
+      ...(unit ? { unit } : {}),
+    },
+    {
+      label: t("charts.summaryStats.points"),
+      value: format(summary.count),
+    },
+  ];
 }

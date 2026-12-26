@@ -12,7 +12,7 @@ test.beforeEach(async ({ page }) => {
         },
         accountId: "019505c8-7c85-7f0b-9bc3-2a3c4d5e6f70",
         systemIds: [],
-        permissions: [],
+        permissions: ["system_read", "telemetry_read", "instance_manage"],
         connectors: [],
       },
     });
@@ -20,6 +20,8 @@ test.beforeEach(async ({ page }) => {
   await page.route("**/api/v1/dashboard", async (route) => {
     await route.fulfill({
       json: {
+        dataState: "current",
+        systemCount: 1,
         observedAtEpochMillis: Date.now(),
         ageSeconds: 0,
         freshnessThresholdSeconds: 60,
@@ -52,12 +54,11 @@ test("boots the browser application from runtime configuration", async ({
     "Statistics",
     "Seasonal",
     "Weather",
-    "Manage",
     "Administration",
   ]) {
     await expect(page.getByText(label, { exact: true }).first()).toBeVisible();
   }
-  expect((await page.locator("aside").boundingBox())?.width).toBe(252);
+  expect((await page.locator("aside").boundingBox())?.width).toBe(224);
   await expect(page.locator("html")).toHaveAttribute("lang", /^(de|en)$/);
 });
 

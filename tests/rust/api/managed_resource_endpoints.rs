@@ -5,16 +5,18 @@ use axum::{
     http::{Method, Request, StatusCode},
 };
 use pvlog_api::{
-    AuthorizedRequest, InverterApiError, InverterApiUseCases, InverterInput, InverterResponse,
+    AuthorizedRequest, EquipmentApiError, EquipmentApiUseCases, EquipmentInput, EquipmentResponse,
+    InverterApiError, InverterApiUseCases, InverterInput, InverterResponse,
     ModernRequestAuthorizer, PvStringResponse, RequestAuthorizationError, RequestPrincipal,
-    inverters_router, managed_resources_router,
+    equipment_router, inverters_router, managed_resources_router,
 };
 use pvlog_application::{
     CreateManagedResource, ManagedResource, ManagedResourceError, ManagedResourceKind,
     ManagedResourceService, ModernApiActor,
 };
 use pvlog_domain::{
-    AccountId, ApiScope, InverterId, Permission, PrincipalId, StringId, SystemId, UserId,
+    AccountId, ApiScope, EquipmentId, InverterId, Permission, PrincipalId, StringId, SystemId,
+    UserId,
 };
 use std::{collections::BTreeSet, error::Error, sync::Arc};
 use tower::ServiceExt as _;
@@ -124,6 +126,169 @@ async fn inverter_routes_authorize_system_and_emit_nested_aggregate() -> Result<
     Ok(())
 }
 
+#[tokio::test]
+async fn equipment_routes_create_meter_and_battery_without_inverters() -> Result<(), Box<dyn Error>>
+{
+    let account = AccountId::new();
+    let system = SystemId::new();
+    let user = UserId::new();
+    let app = equipment_router(
+        Arc::new(EquipmentStub {
+            system,
+            equipment: std::sync::Mutex::new(Vec::new()),
+        }),
+        Arc::new(Authorizer { account, user }),
+    )
+    .layer(Extension(RequestPrincipal::User(user)));
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/v1/systems/{system}/equipment"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"kind":"meter","name":"Grid meter","manufacturer":"Eastron","serialReference":"M1","meterRole":"grid","effectiveFrom":1}"#,
+                ))?,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    assert_eq!(
+        response
+            .headers()
+            .get("etag")
+            .and_then(|value| value.to_str().ok()),
+        Some("\"1\"")
+    );
+    let battery = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/v1/systems/{system}/equipment"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"kind":"battery","name":"House battery","capacityWh":10240,"effectiveFrom":1}"#,
+                ))?,
+        )
+        .await?;
+    assert_eq!(battery.status(), StatusCode::CREATED);
+    let list = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("/api/v1/systems/{system}/equipment"))
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(list.status(), StatusCode::OK);
+    let equipment_id = EquipmentId::new();
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri(format!(
+                    "/api/v1/systems/{system}/equipment/{equipment_id}"
+                ))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"kind":"meter","name":"Grid meter 2","meterRole":"consumption","effectiveFrom":1}"#,
+                ))?,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(format!("/api/v1/systems/{system}/equipment/{equipment_id}"))
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    Ok(())
+}
+
+struct EquipmentStub {
+    system: SystemId,
+    equipment: std::sync::Mutex<Vec<EquipmentResponse>>,
+}
+#[async_trait]
+impl EquipmentApiUseCases for EquipmentStub {
+    async fn list(
+        &self,
+        _account_id: AccountId,
+        system_id: SystemId,
+        _at: i64,
+    ) -> Result<Vec<EquipmentResponse>, EquipmentApiError> {
+        assert_eq!(system_id, self.system);
+        Ok(self
+            .equipment
+            .lock()
+            .map_err(|_| EquipmentApiError::Unavailable)?
+            .clone())
+    }
+    async fn create(
+        &self,
+        _actor: UserId,
+        _account_id: AccountId,
+        system_id: SystemId,
+        input: EquipmentInput,
+    ) -> Result<EquipmentResponse, EquipmentApiError> {
+        assert_eq!(system_id, self.system);
+        let record = equipment_response(EquipmentId::new(), system_id, input);
+        self.equipment
+            .lock()
+            .map_err(|_| EquipmentApiError::Unavailable)?
+            .push(record.clone());
+        Ok(record)
+    }
+    async fn update(
+        &self,
+        _actor: UserId,
+        _account_id: AccountId,
+        system_id: SystemId,
+        equipment_id: EquipmentId,
+        input: EquipmentInput,
+    ) -> Result<EquipmentResponse, EquipmentApiError> {
+        assert_eq!(system_id, self.system);
+        Ok(equipment_response(equipment_id, system_id, input))
+    }
+    async fn delete(
+        &self,
+        _actor: UserId,
+        _account_id: AccountId,
+        system_id: SystemId,
+        _equipment_id: EquipmentId,
+    ) -> Result<(), EquipmentApiError> {
+        assert_eq!(system_id, self.system);
+        Ok(())
+    }
+}
+
+fn equipment_response(
+    id: EquipmentId,
+    system_id: SystemId,
+    input: EquipmentInput,
+) -> EquipmentResponse {
+    EquipmentResponse {
+        id,
+        system_id,
+        kind: input.kind,
+        name: input.name,
+        manufacturer: input.manufacturer,
+        model: input.model,
+        serial_reference: input.serial_reference,
+        meter_role: input.meter_role,
+        capacity_wh: input.capacity_wh,
+        effective_from: input.effective_from,
+        effective_to: input.effective_to,
+        version: 1,
+    }
+}
+
 struct Stub;
 #[async_trait]
 impl ManagedResourceService for Stub {
@@ -190,6 +355,9 @@ impl InverterApiUseCases for InverterStub {
             effective_from: input.effective_from,
             effective_to: input.effective_to,
             version: 1,
+            firmware_version: None,
+            firmware_changed_at: None,
+            trackers: Vec::new(),
             strings: input
                 .strings
                 .into_iter()
@@ -197,21 +365,28 @@ impl InverterApiUseCases for InverterStub {
                     id: StringId::new(),
                     inverter_id,
                     name: string.name,
+                    tracker: string.tracker,
                     panel_count: string.panel_count,
                     panel_manufacturer: string.panel_manufacturer,
                     panel_model: string.panel_model,
-                    rated_power_watts: i64::from(string.panel_count)
-                        * string.module_peak_power_watts,
+                    rated_power_watts: string
+                        .panel_count
+                        .zip(string.module_peak_power_watts)
+                        .map(|(count, peak)| i64::from(count) * peak),
                     module_catalog_entry_id: None,
                     module_catalog_revision: None,
                     value_provenance: pvlog_domain::EquipmentValueProvenance::Manual,
                     module_specification_snapshot: string.module_specification_snapshot,
-                    module_peak_power_watts: Some(string.module_peak_power_watts),
-                    total_peak_power_watts: Some(
-                        i64::from(string.panel_count) * string.module_peak_power_watts,
-                    ),
+                    module_peak_power_watts: string.module_peak_power_watts,
+                    total_peak_power_watts: string
+                        .panel_count
+                        .zip(string.module_peak_power_watts)
+                        .map(|(count, peak)| i64::from(count) * peak),
                     orientation_degrees: string.orientation_degrees,
                     tilt_degrees: string.tilt_degrees,
+                    temperature_coefficient_ppm_per_celsius: string
+                        .temperature_coefficient_ppm_per_celsius,
+                    shading: string.shading,
                     effective_from: string.effective_from,
                     effective_to: string.effective_to,
                 })

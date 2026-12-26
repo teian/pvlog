@@ -32,6 +32,9 @@ async fn analytics_routes_cover_queries_and_both_export_modes() -> Result<(), Bo
         ),
         format!("/api/v1/systems/{system}/statistics?period=day"),
         format!("/api/v1/systems/{system}/data-quality?startEpochMillis=0&endEpochMillis=3600000"),
+        format!(
+            "/api/v1/systems/{system}/data-quality/review?startEpochMillis=0&endEpochMillis=3600000"
+        ),
     ] {
         let response = app
             .clone()
@@ -165,6 +168,21 @@ impl ModernAnalyticsUseCases for Stub {
         _end_epoch_millis: i64,
     ) -> Result<Vec<DataQualityIssue>, ModernAnalyticsError> {
         Ok(Vec::new())
+    }
+
+    async fn quality_review(
+        &self,
+        _actor: UserId,
+        _system_id: SystemId,
+        _start: i64,
+        _end: i64,
+    ) -> Result<pvlog_application::QualityReview, ModernAnalyticsError> {
+        Ok(pvlog_application::QualityReview {
+            expected_interval_millis: 300_000,
+            expected_intervals: 1,
+            measured_intervals: 0,
+            observations: Vec::new(),
+        })
     }
 
     async fn export(

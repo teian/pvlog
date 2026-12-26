@@ -9,12 +9,13 @@ use pvlog_api::{
     telemetry_router,
 };
 use pvlog_application::{
-    BatchIngestionMode, BatchIngestionResult, CorrectObservation, ModernTelemetryError,
-    ModernTelemetryUseCases, NormalizeObservation, VersionedObservation, normalize_observation,
+    BatchIngestionMode, BatchIngestionResult, ChannelReading, CorrectObservation, DecimalValue,
+    IngestedObservation, IngestionNormalizationError, ModernTelemetryError,
+    ModernTelemetryUseCases, NormalizeObservation, RejectedChannel, ReportedDevice,
+    VersionedObservation, normalize_observation,
 };
 use pvlog_domain::{
-    AccountId, ApiCredentialId, ApiScope, CanonicalObservation, ObservationId, Permission,
-    PrincipalId, SystemId, UserId,
+    AccountId, ApiCredentialId, ApiScope, ObservationId, Permission, PrincipalId, SystemId, UserId,
 };
 use std::collections::BTreeSet;
 use std::{
@@ -143,6 +144,245 @@ async fn telemetry_write_api_key_is_account_authorized_and_supplies_safe_idempot
     Ok(())
 }
 
+#[tokio::test]
+async fn channel_values_are_typed_and_contradictions_are_returned() -> Result<(), Box<dyn Error>> {
+    let system = SystemId::new();
+    let user = UserId::new();
+    let stub = Arc::new(ChannelStub::default());
+    let app = telemetry_router(stub.clone(), Arc::new(Authorizer::new(system, user)))
+        .layer(Extension(RequestPrincipal::User(user)));
+    let post = |body: &'static str| {
+        let app = app.clone();
+        async move {
+            let response = app
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri(format!("/api/v1/systems/{system}/observations"))
+                        .header("content-type", "application/json")
+                        .header("idempotency-key", "one")
+                        .body(Body::from(body))?,
+                )
+                .await?;
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 65_536).await?;
+            Ok::<_, Box<dyn Error>>((status, serde_json::from_slice::<serde_json::Value>(&bytes)?))
+        }
+    };
+
+    let (status, body) = post(
+        r#"{"observedAtEpochMillis":0,"channels":{
+            "dc.voltage":{"value":384.12,"unit":"V"},
+            "status":{"value":307},
+            "meter":{"powerWatts":1500,"quality":"estimated"}}}"#,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED);
+    // The decimal reaches the service as written, not as a float.
+    let readings = stub.0.lock().map_err(|_| "poisoned")?.clone();
+    assert_eq!(
+        readings.get("dc.voltage"),
+        Some(&ChannelReading {
+            value: DecimalValue::parse("384.12"),
+            unit: Some("V".to_owned()),
+            ..ChannelReading::default()
+        })
+    );
+    assert_eq!(
+        readings.get("status").and_then(|reading| reading.value),
+        Some(DecimalValue::integer(307))
+    );
+    assert_eq!(
+        readings.get("meter"),
+        Some(&ChannelReading {
+            power_watts: Some(1_500),
+            estimated: true,
+            ..ChannelReading::default()
+        })
+    );
+    // The reading is stored; the value that did not fit is named.
+    assert_eq!(
+        body["rejectedChannels"],
+        serde_json::json!([{"channelKey": "status", "reason": "unit_mismatch"}])
+    );
+    assert!(body["id"].is_string());
+
+    // Without a contradiction the member is absent.
+    let (status, body) = post(r#"{"observedAtEpochMillis":0}"#).await?;
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(body.get("rejectedChannels").is_none());
+
+    // A number that is not plain decimal notation and a blank unit are refused.
+    for malformed in [
+        r#"{"observedAtEpochMillis":0,"channels":{"a":{"value":1e-12}}}"#,
+        r#"{"observedAtEpochMillis":0,"channels":{"a":{"value":1,"unit":""}}}"#,
+        r#"{"observedAtEpochMillis":0,"channels":{"a":{"value":1,"unit":"seventeen-letters"}}}"#,
+    ] {
+        let (status, body) = post(malformed).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{malformed}");
+        assert_eq!(body["detail"], "channels", "{malformed}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn battery_values_and_device_identity_reach_the_service() -> Result<(), Box<dyn Error>> {
+    let system = SystemId::new();
+    let user = UserId::new();
+    let stub = Arc::new(ChannelStub::default());
+    let app = telemetry_router(stub.clone(), Arc::new(Authorizer::new(system, user)))
+        .layer(Extension(RequestPrincipal::User(user)));
+    let post = |body: &'static str| {
+        let app = app.clone();
+        async move {
+            let response = app
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri(format!("/api/v1/systems/{system}/observations"))
+                        .header("content-type", "application/json")
+                        .header("idempotency-key", "one")
+                        .body(Body::from(body))?,
+                )
+                .await?;
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 65_536).await?;
+            Ok::<_, Box<dyn Error>>((status, serde_json::from_slice::<serde_json::Value>(&bytes)?))
+        }
+    };
+
+    let (status, body) = post(
+        r#"{"observedAtEpochMillis":0,
+            "batteryStateOfChargeBasisPoints":6250,"batteryPowerWatts":-700,"batteryEnergyWh":3900,
+            "devices":[{"id":"2000123456","familyId":"9305","configuredName":"Dach",
+                        "reportedName":"SN: 2000123456","model":"SB 3000TL-21",
+                        "firmware":"3.10.18.R","transport":"bluetooth"},
+                       {"id":"3000654321","kind":"battery"}]}"#,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(
+        body["values"]["battery"],
+        serde_json::json!({
+            "energy": 3900, "power": -700, "state_of_charge": 6250, "flow_state": "discharging"
+        })
+    );
+    let devices = stub.1.lock().map_err(|_| "poisoned")?.clone();
+    assert_eq!(
+        devices,
+        vec![
+            ReportedDevice {
+                id: "2000123456".to_owned(),
+                kind: None,
+                family_id: Some("9305".to_owned()),
+                configured_name: Some("Dach".to_owned()),
+                reported_name: Some("SN: 2000123456".to_owned()),
+                model: Some("SB 3000TL-21".to_owned()),
+                firmware: Some("3.10.18.R".to_owned()),
+                transport: Some("bluetooth".to_owned()),
+                ..ReportedDevice::default()
+            },
+            ReportedDevice {
+                id: "3000654321".to_owned(),
+                kind: Some("battery".to_owned()),
+                ..ReportedDevice::default()
+            },
+        ]
+    );
+
+    // The device's own state of charge, in per mille, becomes the system's.
+    let (_, body) = post(
+        r#"{"observedAtEpochMillis":0,"channels":{"inv.2000123456.battery.soc":{"value":815}}}"#,
+    )
+    .await?;
+    assert_eq!(body["values"]["battery"]["state_of_charge"], 8150);
+
+    // Each refusal names the member that caused it.
+    for (refused, member) in [
+        (
+            r#"{"observedAtEpochMillis":0,"batteryStateOfChargeBasisPoints":10001}"#,
+            "batteryStateOfChargeBasisPoints",
+        ),
+        (
+            r#"{"observedAtEpochMillis":0,"batteryEnergyWh":-1}"#,
+            "batteryEnergyWh",
+        ),
+        (
+            r#"{"observedAtEpochMillis":0,"channels":{"inv.1.battery.soc":{"value":1001}}}"#,
+            "channels",
+        ),
+        (
+            r#"{"observedAtEpochMillis":0,"devices":[{"id":"not a serial"}]}"#,
+            "devices",
+        ),
+    ] {
+        let (status, body) = post(refused).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+        assert_eq!(body["detail"], member, "{refused}");
+    }
+    Ok(())
+}
+
+/// Records the channel readings and devices it is handed and refuses the
+/// channel named `status`.
+#[derive(Default)]
+struct ChannelStub(
+    Mutex<std::collections::BTreeMap<String, ChannelReading>>,
+    Mutex<Vec<ReportedDevice>>,
+);
+
+#[async_trait]
+impl ModernTelemetryUseCases for ChannelStub {
+    async fn ingest(
+        &self,
+        command: NormalizeObservation,
+    ) -> Result<IngestedObservation, ModernTelemetryError> {
+        *self.0.lock().map_err(|_| ModernTelemetryError::Invalid)? =
+            command.channel_readings.clone();
+        self.1
+            .lock()
+            .map_err(|_| ModernTelemetryError::Invalid)?
+            .clone_from(&command.supplements.devices);
+        let rejected_channels = command
+            .channel_readings
+            .keys()
+            .filter(|key| key.as_str() == "status")
+            .map(|key| RejectedChannel {
+                channel_key: key.clone(),
+                reason: "unit_mismatch",
+            })
+            .collect();
+        Ok(IngestedObservation {
+            observation: normalize_observation(command).map_err(|error| match error {
+                IngestionNormalizationError::InvalidField(member) => {
+                    ModernTelemetryError::InvalidField(member)
+                }
+                _ => ModernTelemetryError::Invalid,
+            })?,
+            rejected_channels,
+        })
+    }
+    async fn ingest_batch(
+        &self,
+        _commands: Vec<NormalizeObservation>,
+        _mode: BatchIngestionMode,
+    ) -> Result<BatchIngestionResult, ModernTelemetryError> {
+        Err(ModernTelemetryError::Invalid)
+    }
+    async fn correct(
+        &self,
+        _command: CorrectObservation,
+    ) -> Result<VersionedObservation, ModernTelemetryError> {
+        Err(ModernTelemetryError::Invalid)
+    }
+    async fn delete(
+        &self,
+        _command: CorrectObservation,
+    ) -> Result<ObservationId, ModernTelemetryError> {
+        Err(ModernTelemetryError::Invalid)
+    }
+}
+
 struct Authorizer {
     account: AccountId,
     system: SystemId,
@@ -213,12 +453,14 @@ impl ModernTelemetryUseCases for RecordingStub {
     async fn ingest(
         &self,
         command: NormalizeObservation,
-    ) -> Result<CanonicalObservation, ModernTelemetryError> {
+    ) -> Result<IngestedObservation, ModernTelemetryError> {
         self.0
             .lock()
             .map_err(|_| ModernTelemetryError::Invalid)?
             .push(command.idempotency_namespace.clone());
-        normalize_observation(command).map_err(|_| ModernTelemetryError::Invalid)
+        normalize_observation(command)
+            .map(Into::into)
+            .map_err(|_| ModernTelemetryError::Invalid)
     }
     async fn ingest_batch(
         &self,
@@ -246,8 +488,10 @@ impl ModernTelemetryUseCases for Stub {
     async fn ingest(
         &self,
         command: NormalizeObservation,
-    ) -> Result<CanonicalObservation, ModernTelemetryError> {
-        normalize_observation(command).map_err(|_| ModernTelemetryError::Invalid)
+    ) -> Result<IngestedObservation, ModernTelemetryError> {
+        normalize_observation(command)
+            .map(Into::into)
+            .map_err(|_| ModernTelemetryError::Invalid)
     }
     async fn ingest_batch(
         &self,

@@ -24,7 +24,8 @@ async fn sqlite_management_and_accounts_plan_apply_and_verify_independently()
     assert_eq!(initial.len(), 3);
     assert_eq!(initial[0].kind, MigrationKind::SqliteManagement);
     assert!(initial.iter().all(|status| !status.compatible));
-    assert_eq!(migration_plan(&target).await?.len(), 27);
+    // Thirteen management migrations and 33 for each of the two system files.
+    assert_eq!(migration_plan(&target).await?.len(), 79);
     assert!(ensure_schema_compatible(&target).await.is_err());
 
     let applied = apply_migrations(&target).await?;
@@ -35,7 +36,10 @@ async fn sqlite_management_and_accounts_plan_apply_and_verify_independently()
             .iter()
             .all(|migration| migration.state == MigrationState::Applied)
     }));
-    assert!(migration_plan(&target).await?.is_empty());
+    assert_eq!(
+        migration_plan(&target).await?,
+        [] as [pvlog_storage::MigrationPlanItem; 0]
+    );
     ensure_schema_compatible(&target).await?;
     probe_database(&target).await?;
     Ok(())
@@ -80,8 +84,16 @@ async fn sqlite_management_schema_enforces_identity_security_routing_and_project
         "system_registry",
         "account_provisioning_log",
         "global_audit_events",
-        "account_projection_checkpoints",
+        "system_database_registry",
+        "system_projection_inbox",
+        "account_audit_events",
+        "account_jobs",
+        "account_idempotency_records",
+        "account_webhook_subscriptions",
         "system_discovery_projections",
+        "passkey_credentials",
+        "passkey_challenges",
+        "user_auth_preferences",
     ] {
         assert!(
             tables.contains(required),
@@ -93,6 +105,90 @@ async fn sqlite_management_schema_enforces_identity_security_routing_and_project
     }));
 
     connection.close().await?;
+    Ok(())
+}
+
+/// Each system's data file is routed through management, and the state that
+/// belongs to no single system lives there, keyed by its account.
+#[tokio::test]
+async fn sqlite_management_routes_systems_and_holds_account_wide_state()
+-> Result<(), Box<dyn Error>> {
+    let (_directory, mut connection) = migrated_management_database().await?;
+    let registry: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('system_database_registry')")
+            .fetch_all(&mut connection)
+            .await?;
+    for column in [
+        "system_id",
+        "account_id",
+        "opaque_locator",
+        "lifecycle_state",
+        "schema_version",
+    ] {
+        assert!(registry.iter().any(|name| name == column), "{column}");
+    }
+    for table in [
+        "account_audit_events",
+        "account_jobs",
+        "account_idempotency_records",
+        "account_import_jobs",
+        "account_provider_configurations",
+        "account_webhook_subscriptions",
+    ] {
+        let keyed: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_foreign_key_list(?) \
+             WHERE \"table\" = 'accounts' AND \"from\" = 'account_id'",
+        )
+        .bind(table)
+        .fetch_one(&mut connection)
+        .await?;
+        assert_eq!(keyed, 1, "{table} is keyed by its account");
+    }
+
+    // A route names one file and one lifecycle state.
+    let account = id();
+    sqlx::query(
+        "INSERT INTO accounts (id, slug, display_name, status, created_at, updated_at) \
+         VALUES (?, 'routed', 'Routed', 'active', 1, 1)",
+    )
+    .bind(&account)
+    .execute(&mut connection)
+    .await?;
+    let route = |system: Vec<u8>, locator: &'static str, state: &'static str| {
+        sqlx::query(
+            "INSERT INTO system_database_registry \
+             (system_id, account_id, opaque_locator, lifecycle_state, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, 1, 1)",
+        )
+        .bind(system)
+        .bind(account.clone())
+        .bind(locator)
+        .bind(state)
+    };
+    route(id(), "a.sqlite3", "active")
+        .execute(&mut connection)
+        .await?;
+    assert!(
+        route(id(), "a.sqlite3", "active")
+            .execute(&mut connection)
+            .await
+            .is_err(),
+        "two systems cannot share a file"
+    );
+    assert!(
+        route(id(), "../b.sqlite3", "active")
+            .execute(&mut connection)
+            .await
+            .is_err(),
+        "a locator names a file in the managed directory"
+    );
+    assert!(
+        route(id(), "c.sqlite3", "ready")
+            .execute(&mut connection)
+            .await
+            .is_err(),
+        "unknown lifecycle state"
+    );
     Ok(())
 }
 
@@ -400,6 +496,50 @@ async fn sqlite_management_audit_and_secret_storage_are_hardened() -> Result<(),
 }
 
 #[tokio::test]
+async fn sqlite_incompatible_schema_names_database_migrations_and_recovery()
+-> Result<(), Box<dyn Error>> {
+    let directory = TempDir::new()?;
+    let target = sqlite_target(directory.path(), &[])?;
+    let Err(MigrationError::IncompatibleSchema { details }) =
+        ensure_schema_compatible(&target).await
+    else {
+        panic!("a fresh database must be reported as incompatible");
+    };
+    assert_eq!(details.databases.len(), 1);
+    assert_eq!(details.databases[0].database, "sqlite-management");
+    assert!(
+        details.databases[0]
+            .migrations
+            .iter()
+            .all(|migration| migration.state == MigrationState::Pending)
+    );
+    let message = details.to_string();
+    assert!(message.contains("sqlite-management"), "{message}");
+    assert!(message.contains("0001"), "{message}");
+    assert!(message.contains("(pending)"), "{message}");
+    assert!(message.contains("`pvlog migrate apply`"), "{message}");
+
+    // A checksum mismatch is not something apply can fix: point at restore.
+    apply_migrations(&target).await?;
+    let management_path = directory.path().join("management.sqlite3");
+    let mut connection = sqlite_connection(&management_path).await?;
+    sqlx::query("UPDATE _sqlx_migrations SET checksum = X'00' WHERE version = 1")
+        .execute(&mut connection)
+        .await?;
+    connection.close().await?;
+    let Err(MigrationError::IncompatibleSchema { details }) =
+        ensure_schema_compatible(&target).await
+    else {
+        panic!("a changed migration must be reported as incompatible");
+    };
+    let message = details.to_string();
+    assert!(message.contains("(checksum mismatch)"), "{message}");
+    assert!(message.contains("restore the database"), "{message}");
+    assert!(!message.contains("Run `pvlog migrate apply`"), "{message}");
+    Ok(())
+}
+
+#[tokio::test]
 async fn sqlite_checksum_changes_fail_closed_at_startup() -> Result<(), Box<dyn Error>> {
     let directory = TempDir::new()?;
     let target = sqlite_target(directory.path(), &[])?;
@@ -468,27 +608,27 @@ async fn sqlite_account_failure_does_not_prevent_later_healthy_account_migration
     let target = sqlite_target(directory.path(), &["account-a.sqlite3"])?;
     apply_migrations(&target).await?;
 
-    let accounts_dir = directory.path().join("accounts");
-    let broken_path = accounts_dir.join("account-a.sqlite3");
+    let systems_dir = directory.path().join("accounts");
+    let broken_path = systems_dir.join("account-a.sqlite3");
     let mut connection = sqlite_connection(&broken_path).await?;
     sqlx::query("UPDATE _sqlx_migrations SET checksum = X'00' WHERE version = 1")
         .execute(&mut connection)
         .await?;
     connection.close().await?;
-    File::create(accounts_dir.join("account-b.sqlite3"))?;
+    File::create(systems_dir.join("account-b.sqlite3"))?;
 
     assert!(matches!(
         apply_migrations(&target).await,
-        Err(MigrationError::AccountFailures(_))
+        Err(MigrationError::SystemFailures(_))
     ));
     let statuses = migration_status(&target).await?;
     let healthy = statuses
         .iter()
-        .find(|status| status.database == "sqlite-account:account-b.sqlite3")
+        .find(|status| status.database == "sqlite-system:account-b.sqlite3")
         .ok_or("healthy account migration status is missing")?;
     let broken = statuses
         .iter()
-        .find(|status| status.database == "sqlite-account:account-a.sqlite3")
+        .find(|status| status.database == "sqlite-system:account-a.sqlite3")
         .ok_or("broken account migration status is missing")?;
     assert!(healthy.compatible);
     assert!(!broken.compatible);
@@ -538,14 +678,14 @@ async fn insert_user(
 }
 
 fn sqlite_target(root: &Path, accounts: &[&str]) -> Result<DatabaseTarget, Box<dyn Error>> {
-    let accounts_dir = root.join("accounts");
-    std::fs::create_dir_all(&accounts_dir)?;
+    let systems_dir = root.join("accounts");
+    std::fs::create_dir_all(&systems_dir)?;
     for account in accounts {
-        File::create(accounts_dir.join(account))?;
+        File::create(systems_dir.join(account))?;
     }
     Ok(DatabaseTarget::Sqlite {
         management_path: root.join("management.sqlite3"),
-        accounts_dir,
+        systems_dir,
     })
 }
 
@@ -558,4 +698,152 @@ async fn sqlite_connection(path: &Path) -> Result<SqliteConnection, sqlx::Error>
 
 fn id() -> Vec<u8> {
     Uuid::now_v7().as_bytes().to_vec()
+}
+
+/// The additive migration 0031 keeps existing tracker-bound strings, their
+/// identifiers and historical rollups readable and moves tracker channels to
+/// a tracker target with a fresh backfilled `inverter_trackers` row.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn sqlite_unify_device_measurements_migrates_existing_tracker_strings()
+-> Result<(), Box<dyn Error>> {
+    let directory = TempDir::new()?;
+    let management_path = directory.path().join("management.sqlite3");
+    let systems_dir = directory.path().join("systems");
+    std::fs::create_dir_all(&systems_dir)?;
+
+    // An old-schema system database as release 0.1.0 created it (migrations
+    // up to version 30), with an inverter, a tracker-bound string, a tracker
+    // channel bound to that string and a historical plant rollup.
+    let system_id = Uuid::now_v7();
+    let account_id = Uuid::now_v7();
+    let system_file = systems_dir.join(format!("{system_id}.sqlite3"));
+
+    let inverter_id = id();
+    let string_id = id();
+    let channel_id = id();
+    {
+        let mut connection = sqlite_connection(&system_file).await?;
+        pvlog_storage::apply_pre_unify_system_migrations(&mut connection).await?;
+
+        let system = system_id.as_bytes().to_vec();
+        sqlx::query(
+            "INSERT INTO pvlog_system_identity (singleton, system_id, account_id, bound_at) \
+             VALUES (1, ?, ?, 1)",
+        )
+        .bind(&system)
+        .bind(account_id.as_bytes().to_vec())
+        .execute(&mut connection)
+        .await?;
+        sqlx::query(
+            "INSERT INTO systems (id, name, timezone, status_interval_seconds, \
+             power_calculation_mode, net_calculation_mode, created_at, updated_at) \
+             VALUES (?, 'Roof', 'UTC', 300, 'reported', 'separate_flows', 1, 1)",
+        )
+        .bind(&system)
+        .execute(&mut connection)
+        .await?;
+        sqlx::query(
+            "INSERT INTO inverters (id, system_id, name, serial_reference, effective_from, \
+             created_at, updated_at) VALUES (?, ?, 'Roof inverter', '2000123456', 10, 1, 1)",
+        )
+        .bind(&inverter_id)
+        .bind(&system)
+        .execute(&mut connection)
+        .await?;
+        sqlx::query(
+            "INSERT INTO pv_strings (id, inverter_id, name, panel_count, rated_power_watts, \
+             orientation_degrees, tilt_degrees, effective_from, created_at, updated_at) \
+             VALUES (?, ?, 'South roof', 20, 8000, 180, 35, 10, 1, 1)",
+        )
+        .bind(&string_id)
+        .bind(&inverter_id)
+        .execute(&mut connection)
+        .await?;
+        sqlx::query(
+            "INSERT INTO channel_definitions (id, system_id, channel_key, display_name, \
+             data_type, unit, scale, effective_from, created_at, updated_at, target_kind, \
+             target_id, aggregation, last_value_at, last_value) \
+             VALUES (?, ?, 'inv.2000123456.mppt.1.power', 'MPPT 1 power', 'integer', 'W', 0, \
+             10, 1, 1, 'string', ?, 'mean', 100, 1300)",
+        )
+        .bind(&channel_id)
+        .bind(&system)
+        .bind(&string_id)
+        .execute(&mut connection)
+        .await?;
+        sqlx::query(
+            "INSERT INTO channel_rollups (system_id, channel_id, target_kind, target_id, \
+             resolution, bucket_start, bucket_end, point_count, value_sum, value_min, \
+             value_max, value_first, value_last, counter_delta, calculated_at) \
+             VALUES (?, ?, 'plant', NULL, 'hour', 0, 3600000, 1, 1300, 1300, 1300, 1300, 1300, NULL, 1)",
+        )
+        .bind(&system)
+        .bind(&channel_id)
+        .execute(&mut connection)
+        .await?;
+        connection.close().await?;
+    }
+
+    // The migration adds the new tables and columns and applies to the
+    // existing file without losing its rows.
+    let target = DatabaseTarget::Sqlite {
+        management_path,
+        systems_dir,
+    };
+    apply_migrations(&target).await?;
+    let mut connection = sqlite_connection(&system_file).await?;
+    let version: i64 = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
+        .fetch_one(&mut connection)
+        .await?;
+    assert_eq!(version, 33, "the additive migration ran on the old file");
+    let strings: i64 = sqlx::query_scalar("SELECT count(*) FROM pv_strings")
+        .fetch_one(&mut connection)
+        .await?;
+    assert_eq!(strings, 1, "the existing string survived the migration");
+    let stored_string: Vec<u8> = sqlx::query_scalar("SELECT id FROM pv_strings")
+        .fetch_one(&mut connection)
+        .await?;
+    assert_eq!(stored_string, string_id, "string identifiers stay stable");
+    let tracker_number: Option<i64> =
+        sqlx::query_scalar("SELECT tracker_number FROM pv_strings WHERE id = ?")
+            .bind(&string_id)
+            .fetch_one(&mut connection)
+            .await?;
+    assert_eq!(tracker_number, Some(1), "string links to its tracker");
+    let tracker: (Vec<u8>, i64) =
+        sqlx::query_as("SELECT id, tracker_number FROM inverter_trackers")
+            .fetch_one(&mut connection)
+            .await?;
+    assert_eq!(tracker.1, 1);
+    let binding: (String, Option<Vec<u8>>) =
+        sqlx::query_as("SELECT target_kind, target_id FROM channel_definitions WHERE id = ?")
+            .bind(&channel_id)
+            .fetch_one(&mut connection)
+            .await?;
+    assert_eq!(binding.0, "tracker", "tracker channel moves to its tracker");
+    assert_eq!(binding.1.as_deref(), Some(tracker.0.as_slice()));
+    let rollup: (i64, String, Option<Vec<u8>>) = sqlx::query_as(
+        "SELECT value_last, target_kind, target_id FROM channel_rollups \
+         WHERE channel_id = ? AND resolution = 'hour'",
+    )
+    .bind(&channel_id)
+    .fetch_one(&mut connection)
+    .await?;
+    assert_eq!(rollup.0, 1300, "historical rollups stay readable");
+    assert_eq!(
+        rollup.1, "tracker",
+        "rollups follow the channel to its tracker"
+    );
+    assert_eq!(rollup.2.as_deref(), Some(tracker.0.as_slice()));
+    let string_options: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pv_strings WHERE panel_count IS NULL AND rated_power_watts IS NULL",
+    )
+    .fetch_one(&mut connection)
+    .await?;
+    assert_eq!(
+        string_options, 0,
+        "existing complete strings keep module data"
+    );
+    Ok(())
 }

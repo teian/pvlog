@@ -1,4 +1,4 @@
-//! Concrete account-storage adapter for the audited system lifecycle service.
+//! Concrete storage adapter for the audited system lifecycle service.
 
 use std::sync::Arc;
 
@@ -6,25 +6,24 @@ use async_trait::async_trait;
 use pvlog_application::{PortError, SystemLifecycleRecord, SystemLifecycleRepository};
 use pvlog_domain::{AccountId, AuditEventId, SystemId, SystemLifecycle, UserId, Visibility};
 use sqlx::Row as _;
-#[cfg(feature = "postgres")]
-use sqlx::{Connection as _, PgConnection};
+#[cfg(feature = "sqlite")]
 use uuid::Uuid;
 
 #[cfg(feature = "sqlite")]
-use crate::SqliteAccountPoolRouter;
+use crate::SqliteSystemPoolRouter;
 use crate::{AuditRecord, ManagementRepository, SystemRegistryRecord};
 
 #[cfg(feature = "sqlite")]
 #[derive(Clone)]
 pub struct SqliteSystemLifecycleRepository {
-    router: SqliteAccountPoolRouter,
+    router: SqliteSystemPoolRouter,
     management: Arc<dyn ManagementRepository>,
 }
 
 #[cfg(feature = "sqlite")]
 impl SqliteSystemLifecycleRepository {
     #[must_use]
-    pub fn new(router: SqliteAccountPoolRouter, management: Arc<dyn ManagementRepository>) -> Self {
+    pub fn new(router: SqliteSystemPoolRouter, management: Arc<dyn ManagementRepository>) -> Self {
         Self { router, management }
     }
 
@@ -47,11 +46,22 @@ impl SystemLifecycleRepository for SqliteSystemLifecycleRepository {
             Err(PortError::NotFound) => return Ok(None),
             Err(error) => return Err(error),
         };
-        let account = self.router.route(account_id).await.map_err(route_error)?;
-        let mut connection = account.acquire().await.map_err(route_error)?;
+        let system = self
+            .router
+            .route(id)
+            .await
+            .map_err(|error| route_error(&error))?;
+        let mut connection = system
+            .acquire()
+            .await
+            .map_err(|error| route_error(&error))?;
         let row = sqlx::query(
-            "SELECT id,name,description,commissioning_date,timezone,visibility,lifecycle,version,\
-             created_at,updated_at FROM systems WHERE id=?",
+            "SELECT id,name,description,commissioning_date,timezone,location_label,country_code,\
+             latitude_e6,longitude_e6,status_interval_seconds,declared_capacity_watts,visibility,\
+             lifecycle,version,created_at,updated_at,\
+             (SELECT SUM(p.rated_power_watts) FROM pv_strings p \
+              JOIN inverters i ON i.id=p.inverter_id WHERE i.system_id=systems.id) \
+             AS derived_capacity_watts FROM systems WHERE id=?",
         )
         .bind(blob(id.as_uuid()))
         .fetch_optional(&mut *connection)
@@ -60,22 +70,44 @@ impl SystemLifecycleRepository for SqliteSystemLifecycleRepository {
         row.map(|row| sqlite_record(account_id, &row)).transpose()
     }
 
+    /// Provisions the system's own database first, then stores the system in
+    /// it and finally routes to it. A process stopping in between leaves a
+    /// provisioned database without a registered system, which creating the
+    /// system again completes.
     async fn create(&self, record: SystemLifecycleRecord) -> Result<(), PortError> {
-        let account = self
-            .router
-            .route(record.account_id)
+        let provisioner = self.router.provisioner();
+        provisioner
+            .provision(record.id, record.account_id)
             .await
-            .map_err(route_error)?;
-        let mut writer = account.acquire_writer().await.map_err(route_error)?;
+            .map_err(|_| PortError::Unavailable)?;
+        let system = self
+            .router
+            .route(record.id)
+            .await
+            .map_err(|error| route_error(&error))?;
+        let mut writer = system
+            .acquire_writer()
+            .await
+            .map_err(|error| route_error(&error))?;
         sqlx::query(
             "INSERT INTO systems \
-             (id,name,description,timezone,visibility,lifecycle,status_interval_seconds, \
-              power_calculation_mode,net_calculation_mode,created_at,updated_at) \
-             VALUES (?,?, '',?,?,?,300,'reported','separate_flows',?,?)",
+             (id,name,description,commissioning_date,timezone,location_label,country_code, \
+              latitude_e6,longitude_e6,status_interval_seconds,declared_capacity_watts, \
+              visibility,lifecycle,power_calculation_mode,net_calculation_mode,created_at, \
+              updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'reported','separate_flows',?,?) \
+             ON CONFLICT(id) DO NOTHING",
         )
         .bind(blob(record.id.as_uuid()))
         .bind(&record.name)
+        .bind(&record.description)
+        .bind(record.commissioning_date.as_deref())
         .bind(&record.timezone)
+        .bind(record.location_label.as_deref())
+        .bind(record.country_code.as_deref())
+        .bind(record.latitude_microdegrees)
+        .bind(record.longitude_microdegrees)
+        .bind(i64::from(record.status_interval_seconds))
+        .bind(record.declared_capacity_watts)
         .bind(visibility_name(record.visibility))
         .bind(lifecycle_name(record.lifecycle))
         .bind(record.created_at)
@@ -103,16 +135,31 @@ impl SystemLifecycleRepository for SqliteSystemLifecycleRepository {
         if account_id != record.account_id {
             return Err(PortError::Conflict);
         }
-        let account = self.router.route(account_id).await.map_err(route_error)?;
-        let mut writer = account.acquire_writer().await.map_err(route_error)?;
+        let system = self
+            .router
+            .route(record.id)
+            .await
+            .map_err(|error| route_error(&error))?;
+        let mut writer = system
+            .acquire_writer()
+            .await
+            .map_err(|error| route_error(&error))?;
         let changed = sqlx::query(
             "UPDATE systems SET name=?,description=?,commissioning_date=?,timezone=?,\
-             visibility=?,lifecycle=?,updated_at=?,version=version+1 WHERE id=? AND version=?",
+             location_label=?,country_code=?,latitude_e6=?,longitude_e6=?,status_interval_seconds=?,\
+             declared_capacity_watts=?,visibility=?,lifecycle=?,updated_at=?,version=version+1 \
+             WHERE id=? AND version=?",
         )
         .bind(&record.name)
         .bind(&record.description)
         .bind(record.commissioning_date.as_deref())
         .bind(&record.timezone)
+        .bind(record.location_label.as_deref())
+        .bind(record.country_code.as_deref())
+        .bind(record.latitude_microdegrees)
+        .bind(record.longitude_microdegrees)
+        .bind(i64::from(record.status_interval_seconds))
+        .bind(record.declared_capacity_watts)
         .bind(visibility_name(record.visibility))
         .bind(lifecycle_name(record.lifecycle))
         .bind(record.updated_at)
@@ -137,18 +184,40 @@ impl SystemLifecycleRepository for SqliteSystemLifecycleRepository {
         Ok(changed)
     }
 
+    /// Moves the system's database to quarantine, unchanged, and removes the
+    /// system from routing. The version is checked under the writer lane, so
+    /// no write slips in between.
     async fn delete(&self, id: SystemId, expected_version: u64) -> Result<bool, PortError> {
-        let account_id = self.account_for(id).await?;
-        let account = self.router.route(account_id).await.map_err(route_error)?;
-        let mut writer = account.acquire_writer().await.map_err(route_error)?;
-        Ok(sqlx::query("DELETE FROM systems WHERE id=? AND version=?")
-            .bind(blob(id.as_uuid()))
-            .bind(i64::try_from(expected_version).map_err(|_| PortError::Conflict)?)
-            .execute(writer.connection())
+        self.account_for(id).await?;
+        let system = self
+            .router
+            .route(id)
             .await
-            .map_err(|_| PortError::Unavailable)?
-            .rows_affected()
-            == 1)
+            .map_err(|error| route_error(&error))?;
+        let mut writer = system
+            .acquire_writer()
+            .await
+            .map_err(|error| route_error(&error))?;
+        let version: Option<i64> = sqlx::query_scalar("SELECT version FROM systems WHERE id=?")
+            .bind(blob(id.as_uuid()))
+            .fetch_optional(writer.connection())
+            .await
+            .map_err(|_| PortError::Unavailable)?;
+        if version != Some(i64::try_from(expected_version).map_err(|_| PortError::Conflict)?) {
+            return Ok(false);
+        }
+        let provisioner = self.router.provisioner();
+        provisioner
+            .deprovision(id)
+            .await
+            .map_err(|_| PortError::Unavailable)?;
+        drop(writer);
+        self.router.forget(id).await;
+        self.management
+            .delete_system_registry(id)
+            .await
+            .map_err(|_| PortError::Unavailable)?;
+        Ok(true)
     }
 
     async fn audit(
@@ -159,7 +228,32 @@ impl SystemLifecycleRepository for SqliteSystemLifecycleRepository {
         outcome: &'static str,
         now: i64,
     ) -> Result<(), PortError> {
-        append_management_audit(&*self.management, actor, id, action, outcome, now).await
+        // A deleted system has left the registry, but its quarantined database
+        // still names the account the deletion is audited for.
+        let account_id = match self
+            .management
+            .system_registry(id)
+            .await
+            .map_err(|_| PortError::Unavailable)?
+        {
+            Some(record) => record.account_id,
+            None => self
+                .router
+                .provisioner()
+                .account_of(id)
+                .await
+                .map_err(|_| PortError::NotFound)?,
+        };
+        append_management_audit(
+            &*self.management,
+            account_id,
+            actor,
+            id,
+            action,
+            outcome,
+            now,
+        )
+        .await
     }
 }
 
@@ -196,11 +290,11 @@ impl SystemLifecycleRepository for PostgresSystemLifecycleRepository {
             Err(PortError::NotFound) => return Ok(None),
             Err(error) => return Err(error),
         };
-        let mut connection = PgConnection::connect(&self.url)
+        let mut connection = crate::postgres_connection(&self.url)
             .await
             .map_err(|_| PortError::Unavailable)?;
-        let row = sqlx::query("SELECT id,name,description,commissioning_date::TEXT AS commissioning_date,timezone,visibility,lifecycle,version,created_at,updated_at FROM account_data.systems WHERE account_id=$1 AND id=$2")
-            .bind(account_id.as_uuid()).bind(id.as_uuid()).fetch_optional(&mut connection).await
+        let row = sqlx::query("SELECT id,name,description,commissioning_date::TEXT AS commissioning_date,timezone,location_label,country_code,latitude_e6,longitude_e6,status_interval_seconds,declared_capacity_watts,visibility,lifecycle,version,created_at,updated_at,(SELECT SUM(p.rated_power_watts)::BIGINT FROM account_data.pv_strings p JOIN account_data.inverters i ON i.account_id=p.account_id AND i.id=p.inverter_id WHERE i.account_id=account_data.systems.account_id AND i.system_id=account_data.systems.id) AS derived_capacity_watts FROM account_data.systems WHERE account_id=$1 AND id=$2")
+            .bind(account_id.as_uuid()).bind(id.as_uuid()).fetch_optional(&mut *connection).await
             .map_err(|_| PortError::Unavailable)?;
         connection
             .close()
@@ -210,11 +304,11 @@ impl SystemLifecycleRepository for PostgresSystemLifecycleRepository {
     }
 
     async fn create(&self, record: SystemLifecycleRecord) -> Result<(), PortError> {
-        let mut connection = PgConnection::connect(&self.url)
+        let mut connection = crate::postgres_connection(&self.url)
             .await
             .map_err(|_| PortError::Unavailable)?;
-        sqlx::query("INSERT INTO account_data.systems (account_id,id,name,description,timezone,visibility,lifecycle,status_interval_seconds,power_calculation_mode,net_calculation_mode,created_at,updated_at) VALUES ($1,$2,$3,'',$4,$5,$6,300,'reported','separate_flows',$7,$8)")
-            .bind(record.account_id.as_uuid()).bind(record.id.as_uuid()).bind(&record.name).bind(&record.timezone).bind(visibility_name(record.visibility)).bind(lifecycle_name(record.lifecycle)).bind(record.created_at).bind(record.updated_at).execute(&mut connection).await.map_err(|_| PortError::Unavailable)?;
+        sqlx::query("INSERT INTO account_data.systems (account_id,id,name,description,commissioning_date,timezone,location_label,country_code,latitude_e6,longitude_e6,status_interval_seconds,declared_capacity_watts,visibility,lifecycle,power_calculation_mode,net_calculation_mode,created_at,updated_at) VALUES ($1,$2,$3,$4,$5::DATE,$6,$7,$8,$9,$10,$11,$12,$13,$14,'reported','separate_flows',$15,$16)")
+            .bind(record.account_id.as_uuid()).bind(record.id.as_uuid()).bind(&record.name).bind(&record.description).bind(record.commissioning_date.as_deref()).bind(&record.timezone).bind(record.location_label.as_deref()).bind(record.country_code.as_deref()).bind(record.latitude_microdegrees).bind(record.longitude_microdegrees).bind(i32::try_from(record.status_interval_seconds).map_err(|_| PortError::Unavailable)?).bind(record.declared_capacity_watts).bind(visibility_name(record.visibility)).bind(lifecycle_name(record.lifecycle)).bind(record.created_at).bind(record.updated_at).execute(&mut *connection).await.map_err(|_| PortError::Unavailable)?;
         connection
             .close()
             .await
@@ -239,11 +333,11 @@ impl SystemLifecycleRepository for PostgresSystemLifecycleRepository {
         if account_id != record.account_id {
             return Err(PortError::Conflict);
         }
-        let mut connection = PgConnection::connect(&self.url)
+        let mut connection = crate::postgres_connection(&self.url)
             .await
             .map_err(|_| PortError::Unavailable)?;
-        let changed = sqlx::query("UPDATE account_data.systems SET name=$1,description=$2,commissioning_date=$3::DATE,timezone=$4,visibility=$5,lifecycle=$6,updated_at=$7,version=version+1 WHERE account_id=$8 AND id=$9 AND version=$10")
-            .bind(&record.name).bind(&record.description).bind(record.commissioning_date.as_deref()).bind(&record.timezone).bind(visibility_name(record.visibility)).bind(lifecycle_name(record.lifecycle)).bind(record.updated_at).bind(account_id.as_uuid()).bind(record.id.as_uuid()).bind(i64::try_from(expected_version).map_err(|_| PortError::Conflict)?).execute(&mut connection).await.map_err(|_| PortError::Unavailable)?.rows_affected() == 1;
+        let changed = sqlx::query("UPDATE account_data.systems SET name=$1,description=$2,commissioning_date=$3::DATE,timezone=$4,location_label=$5,country_code=$6,latitude_e6=$7,longitude_e6=$8,status_interval_seconds=$9,declared_capacity_watts=$10,visibility=$11,lifecycle=$12,updated_at=$13,version=version+1 WHERE account_id=$14 AND id=$15 AND version=$16")
+            .bind(&record.name).bind(&record.description).bind(record.commissioning_date.as_deref()).bind(&record.timezone).bind(record.location_label.as_deref()).bind(record.country_code.as_deref()).bind(record.latitude_microdegrees).bind(record.longitude_microdegrees).bind(i32::try_from(record.status_interval_seconds).map_err(|_| PortError::Unavailable)?).bind(record.declared_capacity_watts).bind(visibility_name(record.visibility)).bind(lifecycle_name(record.lifecycle)).bind(record.updated_at).bind(account_id.as_uuid()).bind(record.id.as_uuid()).bind(i64::try_from(expected_version).map_err(|_| PortError::Conflict)?).execute(&mut *connection).await.map_err(|_| PortError::Unavailable)?.rows_affected() == 1;
         connection
             .close()
             .await
@@ -264,7 +358,7 @@ impl SystemLifecycleRepository for PostgresSystemLifecycleRepository {
 
     async fn delete(&self, id: SystemId, expected_version: u64) -> Result<bool, PortError> {
         let account_id = self.account_for(id).await?;
-        let mut connection = PgConnection::connect(&self.url)
+        let mut connection = crate::postgres_connection(&self.url)
             .await
             .map_err(|_| PortError::Unavailable)?;
         let deleted = sqlx::query(
@@ -273,7 +367,7 @@ impl SystemLifecycleRepository for PostgresSystemLifecycleRepository {
         .bind(account_id.as_uuid())
         .bind(id.as_uuid())
         .bind(i64::try_from(expected_version).map_err(|_| PortError::Conflict)?)
-        .execute(&mut connection)
+        .execute(&mut *connection)
         .await
         .map_err(|_| PortError::Unavailable)?
         .rows_affected()
@@ -293,24 +387,29 @@ impl SystemLifecycleRepository for PostgresSystemLifecycleRepository {
         outcome: &'static str,
         now: i64,
     ) -> Result<(), PortError> {
-        append_management_audit(&*self.management, actor, id, action, outcome, now).await
+        let account_id = self.account_for(id).await?;
+        append_management_audit(
+            &*self.management,
+            account_id,
+            actor,
+            id,
+            action,
+            outcome,
+            now,
+        )
+        .await
     }
 }
 
 async fn append_management_audit(
     management: &dyn ManagementRepository,
+    account_id: AccountId,
     actor: UserId,
     system_id: SystemId,
     action: &'static str,
     outcome: &'static str,
     now: i64,
 ) -> Result<(), PortError> {
-    let account_id = management
-        .system_registry(system_id)
-        .await
-        .map_err(|_| PortError::Unavailable)?
-        .map(|record| record.account_id)
-        .ok_or(PortError::NotFound)?;
     let id = AuditEventId::new();
     let mut event_hash = [0; 32];
     event_hash[..16].copy_from_slice(id.as_uuid().as_bytes());
@@ -371,6 +470,15 @@ fn parse_lifecycle(value: &str) -> Result<SystemLifecycle, PortError> {
     }
 }
 
+/// Narrows a stored coordinate to the microdegree range the schema enforces.
+#[cfg(feature = "sqlite")]
+fn coordinate(value: Option<i64>) -> Result<Option<i32>, PortError> {
+    value
+        .map(i32::try_from)
+        .transpose()
+        .map_err(|_| PortError::Unavailable)
+}
+
 #[cfg(feature = "sqlite")]
 fn blob(id: Uuid) -> Vec<u8> {
     id.as_bytes().to_vec()
@@ -389,6 +497,14 @@ fn sqlite_record(
         description: row.get("description"),
         commissioning_date: row.get("commissioning_date"),
         timezone: row.get("timezone"),
+        location_label: row.get("location_label"),
+        country_code: row.get("country_code"),
+        latitude_microdegrees: coordinate(row.get("latitude_e6"))?,
+        longitude_microdegrees: coordinate(row.get("longitude_e6"))?,
+        status_interval_seconds: u32::try_from(row.get::<i64, _>("status_interval_seconds"))
+            .map_err(|_| PortError::Unavailable)?,
+        declared_capacity_watts: row.get("declared_capacity_watts"),
+        derived_capacity_watts: row.get("derived_capacity_watts"),
         visibility: parse_visibility(&row.get::<String, _>("visibility"))?,
         lifecycle: parse_lifecycle(&row.get::<String, _>("lifecycle"))?,
         version: u64::try_from(row.get::<i64, _>("version")).map_err(|_| PortError::Unavailable)?,
@@ -409,6 +525,14 @@ fn postgres_record(
         description: row.try_get("description").unwrap_or_default(),
         commissioning_date: row.try_get("commissioning_date").ok().flatten(),
         timezone: row.get("timezone"),
+        location_label: row.get("location_label"),
+        country_code: row.get("country_code"),
+        latitude_microdegrees: row.get("latitude_e6"),
+        longitude_microdegrees: row.get("longitude_e6"),
+        status_interval_seconds: u32::try_from(row.get::<i32, _>("status_interval_seconds"))
+            .map_err(|_| PortError::Unavailable)?,
+        declared_capacity_watts: row.get("declared_capacity_watts"),
+        derived_capacity_watts: row.get("derived_capacity_watts"),
         visibility: parse_visibility(&row.get::<String, _>("visibility"))?,
         lifecycle: parse_lifecycle(&row.get::<String, _>("lifecycle"))?,
         version: u64::try_from(row.get::<i64, _>("version")).map_err(|_| PortError::Unavailable)?,
@@ -418,6 +542,10 @@ fn postgres_record(
 }
 
 #[cfg(feature = "sqlite")]
-fn route_error(_: crate::SqliteRoutingError) -> PortError {
-    PortError::Unavailable
+fn route_error(error: &crate::SqliteRoutingError) -> PortError {
+    if error.is_missing_system() {
+        PortError::NotFound
+    } else {
+        PortError::Unavailable
+    }
 }

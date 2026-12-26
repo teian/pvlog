@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 argon2.workspace = true
 async-trait.workspace = true
+base64.workspace = true
 blake3.workspace = true
 chacha20poly1305.workspace = true
 chrono-tz.workspace = true
@@ -16,6 +17,7 @@ chrono.workspace = true
 openidconnect.workspace = true
 oauth2.workspace = true
 pvlog-domain = { version = "0.1.0", path = "../domain" }
+ring.workspace = true
 secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -96,6 +98,18 @@ name = "system-lifecycle"
 path = "../../../tests/rust/application/system_lifecycle.rs"
 
 [[test]]
+name = "setup-status"
+path = "../../../tests/rust/application/setup_status.rs"
+
+[[test]]
+name = "data-sources"
+path = "../../../tests/rust/application/data_sources.rs"
+
+[[test]]
+name = "timezone-by-country"
+path = "../../../tests/rust/application/timezone_by_country.rs"
+
+[[test]]
 name = "system-configuration"
 path = "../../../tests/rust/application/system_configuration.rs"
 
@@ -106,6 +120,14 @@ path = "../../../tests/rust/application/pagination.rs"
 [[test]]
 name = "import-export"
 path = "../../../tests/rust/application/import_export.rs"
+
+[[test]]
+name = "ingest"
+path = "../../../tests/rust/application/ingest.rs"
+
+[[test]]
+name = "channel-values"
+path = "../../../tests/rust/application/channel_values.rs"
 
 [[test]]
 name = "ingestion-normalization"
@@ -149,3 +171,11 @@ path = "../../../tests/rust/application/equipment_catalog.rs"
 
 [lints]
 workspace = true
+
+[[test]]
+name = "pvoutput-import"
+path = "../../../tests/rust/application/pvoutput_import.rs"
+
+[[test]]
+name = "device-schemas"
+path = "../../../tests/rust/application/device_schemas.rs"

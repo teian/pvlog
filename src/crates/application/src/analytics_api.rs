@@ -56,6 +56,27 @@ pub enum AnalysisExportResult {
     },
 }
 
+/// A stored measurement that can be inspected before submitting a correction.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QualityReviewObservation {
+    pub id: uuid::Uuid,
+    pub version: i64,
+    pub measured_at_epoch_millis: i64,
+    pub source_reference: String,
+    pub generation_power_watts: Option<i64>,
+}
+
+/// Interval coverage and bounded correction candidates for a requested time range.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QualityReview {
+    pub expected_interval_millis: i64,
+    pub expected_intervals: i64,
+    pub measured_intervals: i64,
+    pub observations: Vec<QualityReviewObservation>,
+}
+
 #[async_trait]
 pub trait ModernAnalyticsUseCases: Send + Sync {
     async fn time_series(
@@ -77,6 +98,13 @@ pub trait ModernAnalyticsUseCases: Send + Sync {
         start_epoch_millis: i64,
         end_epoch_millis: i64,
     ) -> Result<Vec<DataQualityIssue>, ModernAnalyticsError>;
+    async fn quality_review(
+        &self,
+        actor: UserId,
+        system_id: SystemId,
+        start_epoch_millis: i64,
+        end_epoch_millis: i64,
+    ) -> Result<QualityReview, ModernAnalyticsError>;
     async fn export(
         &self,
         request: AnalysisExportRequest,

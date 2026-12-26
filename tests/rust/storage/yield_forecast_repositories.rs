@@ -15,8 +15,8 @@ use pvlog_storage::{
     InverterRecord, OperationalRepository, PostgresAccountConfigurationRepository,
     PostgresOperationalRepository, PostgresYieldForecastInputRepository,
     PostgresYieldResultRepository, ProviderRecord, PvStringRecord,
-    SqliteAccountConfigurationRepository, SqliteAccountPoolConfig, SqliteAccountPoolRouter,
-    SqliteAccountProvisioner, SqliteOperationalRepository, SqliteYieldForecastInputRepository,
+    SqliteAccountConfigurationRepository, SqliteOperationalRepository, SqliteSystemPoolConfig,
+    SqliteSystemPoolRouter, SqliteSystemProvisioner, SqliteYieldForecastInputRepository,
     SqliteYieldResultRepository, StoredYieldResult, SystemConfigurationRecord,
     WeatherRunInsertOutcome, WeatherRunRecord, YieldCalculationRunRecord, YieldCalculationState,
     YieldForecastInputRepository, YieldInvalidationReason, YieldInvalidationRecord,
@@ -34,21 +34,23 @@ async fn sqlite_yield_forecast_repository_contract() -> Result<(), Box<dyn Error
     let accounts = directory.path().join("accounts");
     apply_migrations(&DatabaseTarget::Sqlite {
         management_path: management.clone(),
-        accounts_dir: accounts.clone(),
+        systems_dir: accounts.clone(),
     })
     .await?;
-    let account_id = create_sqlite_account(&management, &accounts).await?;
-    let router = SqliteAccountPoolRouter::new(
+    let system_id = SystemId::new();
+    let account_id = create_sqlite_account(&management, &accounts, system_id).await?;
+    let router = SqliteSystemPoolRouter::new(
         management.clone(),
-        accounts,
-        SqliteAccountPoolConfig::default(),
+        accounts.clone(),
+        SqliteSystemPoolConfig::default(),
     )?;
-    let account_route = router.route(account_id).await?;
+    let system_route = router.route(system_id).await?;
     verify_contract(
-        &SqliteAccountConfigurationRepository::new(account_route.clone()),
-        &SqliteOperationalRepository::new(management, account_route.clone()),
-        &SqliteYieldForecastInputRepository::new(account_route.clone()),
-        &SqliteYieldResultRepository::new(account_route),
+        system_id,
+        &SqliteAccountConfigurationRepository::new(system_route.clone()),
+        &SqliteOperationalRepository::new(management, accounts, account_id),
+        &SqliteYieldForecastInputRepository::new(system_route.clone()),
+        &SqliteYieldResultRepository::new(system_route),
     )
     .await
 }
@@ -62,6 +64,7 @@ async fn postgres_yield_forecast_repository_contract_when_configured() -> Result
     apply_migrations(&DatabaseTarget::Postgres { url: url.clone() }).await?;
     let account_id = create_postgres_account(&url).await?;
     verify_contract(
+        SystemId::new(),
         &PostgresAccountConfigurationRepository::new(url.clone(), account_id),
         &PostgresOperationalRepository::new(url.clone(), account_id),
         &PostgresYieldForecastInputRepository::new(url.clone(), account_id),
@@ -72,12 +75,12 @@ async fn postgres_yield_forecast_repository_contract_when_configured() -> Result
 
 #[allow(clippy::too_many_lines)]
 async fn verify_contract(
+    system_id: SystemId,
     configuration: &dyn AccountConfigurationRepository,
     operations: &dyn OperationalRepository,
     inputs: &dyn YieldForecastInputRepository,
     results: &dyn YieldResultRepository,
 ) -> Result<(), Box<dyn Error>> {
-    let system_id = SystemId::new();
     configuration.save_system(&system(system_id)).await?;
     let inverter = inverter(system_id);
     let string_id = inverter.strings[0].id;
@@ -100,6 +103,12 @@ async fn verify_contract(
     let mut overlapping = settings(system_id, string_id, 50, Some(150));
     overlapping.configuration_digest = [9; 32];
     assert!(inputs.insert_forecast_settings(&overlapping).await.is_err());
+
+    // A run must name a configured provider; on SQLite the configuration lives
+    // in management, out of reach of a foreign key.
+    let unconfigured = weather_run(system_id, ProviderId::new(), "revision-1", 1_000, 3_000)?;
+    assert!(inputs.insert_weather_run(&unconfigured).await.is_err());
+    assert_eq!(inputs.weather_run(unconfigured.run.id).await?, None);
 
     let weather = weather_run(system_id, provider_id, "revision-1", 1_000, 3_000)?;
     assert_eq!(
@@ -202,11 +211,11 @@ async fn verify_contract(
             .complete_invalidation(invalidation.id, 6_000)
             .await?
     );
-    assert!(
+    assert_eq!(
         results
             .pending_invalidations(system_id, range(1_000, 3_000)?, 100)
-            .await?
-            .is_empty()
+            .await?,
+        [] as [pvlog_storage::YieldInvalidationRecord; 0]
     );
 
     assert!(
@@ -272,14 +281,18 @@ fn inverter(system_id: SystemId) -> InverterRecord {
         effective_to: None,
         created_at: 1,
         updated_at: 1,
+        firmware_version: None,
+        firmware_changed_at: None,
+        trackers: Vec::new(),
         strings: vec![PvStringRecord {
             id: StringId::new(),
             inverter_id,
             name: "South".to_owned(),
-            panel_count: 20,
+            tracker_number: None,
+            panel_count: Some(20),
             panel_manufacturer: Some("Example".to_owned()),
             panel_model: Some("P400".to_owned()),
-            rated_power_watts: 8_000,
+            rated_power_watts: Some(8_000),
             module_catalog_entry_id: None,
             module_catalog_revision: None,
             value_provenance: EquipmentValueProvenance::Manual,
@@ -288,6 +301,8 @@ fn inverter(system_id: SystemId) -> InverterRecord {
             total_peak_power_watts: Some(8_000),
             orientation_degrees: Some(180),
             tilt_degrees: Some(35),
+            temperature_coefficient_ppm_per_celsius: None,
+            shading: Vec::new(),
             effective_from: 0,
             effective_to: None,
             created_at: 1,
@@ -459,7 +474,8 @@ fn range(start: i64, end: i64) -> Result<TimeRange, Box<dyn Error>> {
 
 async fn create_sqlite_account(
     management_path: &std::path::Path,
-    accounts_dir: &std::path::Path,
+    systems_dir: &std::path::Path,
+    system_id: SystemId,
 ) -> Result<AccountId, Box<dyn Error>> {
     let account_id = AccountId::new();
     let mut management = SqliteConnection::connect_with(
@@ -479,8 +495,8 @@ async fn create_sqlite_account(
     .execute(&mut management)
     .await?;
     management.close().await?;
-    SqliteAccountProvisioner::new(management_path.to_owned(), accounts_dir.to_owned())
-        .provision(account_id)
+    SqliteSystemProvisioner::new(management_path.to_owned(), systems_dir.to_owned())
+        .provision(system_id, account_id)
         .await?;
     Ok(account_id)
 }

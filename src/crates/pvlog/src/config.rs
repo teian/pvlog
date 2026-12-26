@@ -27,6 +27,8 @@ pub struct RuntimeConfig {
     pub auth: AuthConfig,
     /// OpenTelemetry export settings.
     pub telemetry: TelemetryConfig,
+    /// Process log output settings.
+    pub logging: LoggingConfig,
     /// Forward-geocoding provider settings.
     pub geocoding: GeocodingConfig,
     /// Provider-neutral PV yield forecasting controls.
@@ -116,9 +118,19 @@ impl RuntimeConfig {
 
         match self.database.backend {
             DatabaseBackend::Sqlite => {
-                if self.database.sqlite.management_path == self.database.sqlite.accounts_dir {
+                if self.database.sqlite.management_path == self.database.sqlite.systems_dir {
                     issues.push(
-                        "database.sqlite.management_path and accounts_dir must differ".to_owned(),
+                        "database.sqlite.management_path and systems_dir must differ".to_owned(),
+                    );
+                }
+                if self.database.sqlite.accounts_dir == self.database.sqlite.systems_dir {
+                    issues.push(
+                        "database.sqlite.accounts_dir and systems_dir must differ".to_owned(),
+                    );
+                }
+                if !(1..=4_096).contains(&self.database.sqlite.cache_size_mib) {
+                    issues.push(
+                        "database.sqlite.cache_size_mib must be between 1 and 4096".to_owned(),
                     );
                 }
             }
@@ -175,6 +187,7 @@ impl Default for RuntimeConfig {
             security: SecurityConfig::default(),
             auth: AuthConfig::default(),
             telemetry: TelemetryConfig::default(),
+            logging: LoggingConfig::default(),
             geocoding: GeocodingConfig::default(),
             forecasting: ForecastingConfig::default(),
         }
@@ -191,6 +204,7 @@ impl fmt::Debug for RuntimeConfig {
             .field("security", &self.security)
             .field("auth", &self.auth)
             .field("telemetry", &self.telemetry)
+            .field("logging", &self.logging)
             .field("geocoding", &self.geocoding)
             .field("forecasting", &self.forecasting)
             .finish()
@@ -274,15 +288,29 @@ pub enum DatabaseBackend {
 pub struct SqliteConfig {
     /// Instance-wide management database path.
     pub management_path: PathBuf,
-    /// Directory containing opaque per-account database files.
+    /// Directory containing one opaque database file per system.
+    pub systems_dir: PathBuf,
+    /// Directory of the per-account database files of earlier releases.
+    /// `pvlog migrate apply` splits the files it finds there into system
+    /// files; it is not used otherwise.
     pub accounts_dir: PathBuf,
+    /// Page cache of each system database connection in MiB. Rebuilding
+    /// aggregates is faster with more; a process keeps up to four connections
+    /// per system database open.
+    pub cache_size_mib: u32,
+    /// Hours the worker keeps the database of a deleted system in quarantine
+    /// before deleting it for good; `0` keeps it forever.
+    pub quarantine_retention_hours: u32,
 }
 
 impl Default for SqliteConfig {
     fn default() -> Self {
         Self {
             management_path: PathBuf::from("data/management.sqlite3"),
+            systems_dir: PathBuf::from("data/systems"),
             accounts_dir: PathBuf::from("data/accounts"),
+            cache_size_mib: 64,
+            quarantine_retention_hours: 48,
         }
     }
 }
@@ -481,6 +509,78 @@ pub struct TelemetryConfig {
     pub enabled: bool,
     /// Provider-neutral OTLP/HTTP collector endpoint.
     pub otlp_endpoint: Option<Url>,
+}
+
+/// Process log output configuration.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct LoggingConfig {
+    /// Log encoding: `text` for people, `json` for machine collectors.
+    /// When absent, `json` is used in container deployments (environment
+    /// variable `PVLOG_CONTAINER=1` or `/proc/1/cgroup` naming docker or
+    /// kubepods) and `text` everywhere else.
+    pub format: Option<LogFormat>,
+}
+
+/// Encoding of process log lines.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogFormat {
+    /// Human-readable text lines.
+    Text,
+    /// One structured JSON object per line, as expected by container log collectors.
+    Json,
+}
+
+impl LoggingConfig {
+    /// Resolves the effective log format from the ambient environment.
+    ///
+    /// An explicit `logging.format` wins. Otherwise JSON is the default only
+    /// when running in a container (Docker or Kubernetes), and text is the
+    /// default on a developer workstation or a plain host process.
+    #[must_use]
+    pub fn resolved_format(&self) -> LogFormat {
+        let container_override = std::env::var("PVLOG_CONTAINER").ok().map(|value| {
+            !matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "" | "0" | "false" | "no"
+            )
+        });
+        self.resolved_format_with(container_override)
+    }
+
+    /// Resolves the effective log format for an explicit container override.
+    ///
+    /// `container` is `Some` when the override was set, `None` to inspect the
+    /// process for container markers.
+    #[must_use]
+    pub(crate) fn resolved_format_with(&self, container: Option<bool>) -> LogFormat {
+        if let Some(format) = self.format {
+            return format;
+        }
+        if container.unwrap_or_else(container_runtime::detected) {
+            LogFormat::Json
+        } else {
+            LogFormat::Text
+        }
+    }
+}
+
+mod container_runtime {
+    use std::path::Path;
+
+    /// Whether the process runs inside a container runtime that collects
+    /// structured logs (Docker or Kubernetes).
+    ///
+    /// Checks a marker file Kubernetes and Docker create, then
+    /// `/proc/1/cgroup` for runtimes without the marker.
+    pub(crate) fn detected() -> bool {
+        if Path::new("/.dockerenv").exists() || Path::new("/run/.containerenv").exists() {
+            return true;
+        }
+        std::fs::read_to_string("/proc/1/cgroup")
+            .is_ok_and(|contents| contents.contains("docker") || contents.contains("kubepods"))
+    }
 }
 
 /// Provider-neutral address resolution used by explicit user searches.

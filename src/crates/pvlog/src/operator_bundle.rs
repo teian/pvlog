@@ -11,6 +11,12 @@ use sqlx::{Connection as _, SqliteConnection};
 use thiserror::Error;
 
 const MANIFEST: &str = "manifest.json";
+/// Bundle format with one database per system below `systems/`.
+const FORMAT_VERSION: u32 = 2;
+/// Bundle format with one database per account below `accounts/`.
+const LEGACY_FORMAT_VERSION: u32 = 1;
+/// Bundle directory holding the system databases.
+const SYSTEMS: &str = "systems";
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -42,24 +48,24 @@ pub async fn export_bundle(
     export_bundle_scope(target, output, None).await
 }
 
-/// Exports one opaque account database as a transferable bundle.
+/// Exports one opaque system database as a transferable bundle.
 ///
 /// # Errors
 ///
-/// Returns an error for unsafe account filenames, missing data, or failed I/O.
-pub async fn export_account_bundle(
+/// Returns an error for unsafe filenames, missing data, or failed I/O.
+pub async fn export_system_bundle(
     target: &DatabaseTarget,
     output: &Path,
-    account_database: &str,
+    system_database: &str,
 ) -> Result<BundleManifest, BundleError> {
-    if Path::new(account_database)
+    if Path::new(system_database)
         .file_name()
         .and_then(|name| name.to_str())
-        != Some(account_database)
+        != Some(system_database)
     {
-        return Err(BundleError::UnsafePath(account_database.to_owned()));
+        return Err(BundleError::UnsafePath(system_database.to_owned()));
     }
-    export_bundle_scope(target, output, Some(account_database)).await
+    export_bundle_scope(target, output, Some(system_database)).await
 }
 
 /// Packages a consistent `PostgreSQL` archive produced by the deployment backup hook.
@@ -83,7 +89,7 @@ pub fn export_postgres_bundle(
     let bytes = fs::read(archive)?;
     fs::write(output.join(relative), &bytes)?;
     let manifest = BundleManifest {
-        format_version: 1,
+        format_version: FORMAT_VERSION,
         application_version: env!("CARGO_PKG_VERSION").to_owned(),
         scope: "instance".to_owned(),
         source_backend: "postgres".to_owned(),
@@ -100,11 +106,11 @@ pub fn export_postgres_bundle(
 async fn export_bundle_scope(
     target: &DatabaseTarget,
     output: &Path,
-    account_database: Option<&str>,
+    system_database: Option<&str>,
 ) -> Result<BundleManifest, BundleError> {
     let DatabaseTarget::Sqlite {
         management_path,
-        accounts_dir,
+        systems_dir,
     } = target
     else {
         return Err(BundleError::UnsupportedBackend);
@@ -112,25 +118,22 @@ async fn export_bundle_scope(
     if output.exists() {
         return Err(BundleError::OutputExists(output.to_owned()));
     }
-    fs::create_dir_all(output.join("accounts"))?;
-    let mut sources = if account_database.is_none() {
+    fs::create_dir_all(output.join(SYSTEMS))?;
+    let mut sources = if system_database.is_none() {
         vec![(management_path.clone(), PathBuf::from("management.sqlite3"))]
     } else {
         Vec::new()
     };
-    if let Some(account_database) = account_database {
+    if let Some(system_database) = system_database {
         sources.push((
-            accounts_dir.join(account_database),
-            PathBuf::from("accounts").join(account_database),
+            systems_dir.join(system_database),
+            PathBuf::from(SYSTEMS).join(system_database),
         ));
-    } else if accounts_dir.exists() {
-        for entry in fs::read_dir(accounts_dir)? {
+    } else if systems_dir.exists() {
+        for entry in fs::read_dir(systems_dir)? {
             let entry = entry?;
             if entry.file_type()?.is_file() {
-                sources.push((
-                    entry.path(),
-                    PathBuf::from("accounts").join(entry.file_name()),
-                ));
+                sources.push((entry.path(), PathBuf::from(SYSTEMS).join(entry.file_name())));
             }
         }
     }
@@ -140,10 +143,10 @@ async fn export_bundle_scope(
         files.push(snapshot_and_describe(&source, output, &relative).await?);
     }
     let manifest = BundleManifest {
-        format_version: 1,
+        format_version: FORMAT_VERSION,
         application_version: env!("CARGO_PKG_VERSION").to_owned(),
-        scope: account_database
-            .map_or_else(|| "instance".to_owned(), |value| format!("account:{value}")),
+        scope: system_database
+            .map_or_else(|| "instance".to_owned(), |value| format!("system:{value}")),
         source_backend: "sqlite".to_owned(),
         files,
     };
@@ -158,7 +161,10 @@ async fn export_bundle_scope(
 /// Returns an error for malformed, unsupported, missing, or corrupt bundles.
 pub fn verify_bundle(bundle: &Path) -> Result<BundleManifest, BundleError> {
     let manifest: BundleManifest = serde_json::from_slice(&fs::read(bundle.join(MANIFEST))?)?;
-    if manifest.format_version != 1 {
+    if !matches!(
+        manifest.format_version,
+        LEGACY_FORMAT_VERSION | FORMAT_VERSION
+    ) {
         return Err(BundleError::UnsupportedFormat(manifest.format_version));
     }
     for file in &manifest.files {
@@ -184,34 +190,39 @@ pub fn import_bundle(
     dry_run: bool,
 ) -> Result<BundleManifest, BundleError> {
     let manifest = verify_bundle(bundle)?;
+    if manifest.format_version == LEGACY_FORMAT_VERSION && manifest.source_backend == "sqlite" {
+        // Its data files hold one account each, which a system directory
+        // cannot serve.
+        return Err(BundleError::LegacyLayout);
+    }
     if dry_run {
         return Ok(manifest);
     }
     let DatabaseTarget::Sqlite {
         management_path,
-        accounts_dir,
+        systems_dir,
     } = target
     else {
         return Err(BundleError::UnsupportedBackend);
     };
     let checkpoint = management_path.with_extension("import-state.json");
     let resuming = checkpoint.is_file();
-    if (management_path.exists() || accounts_dir.exists()) && !resuming {
+    if (management_path.exists() || systems_dir.exists()) && !resuming {
         return Err(BundleError::DestinationNotEmpty);
     }
     if let Some(parent) = management_path.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::create_dir_all(accounts_dir)?;
+    fs::create_dir_all(systems_dir)?;
     fs::write(&checkpoint, serde_json::to_vec(&manifest)?)?;
     for file in &manifest.files {
         let relative = safe_relative(&file.relative_path)?;
         let destination = if relative == Path::new("management.sqlite3") {
             management_path.clone()
         } else {
-            accounts_dir.join(
+            systems_dir.join(
                 relative
-                    .strip_prefix("accounts")
+                    .strip_prefix(SYSTEMS)
                     .map_err(|_| BundleError::UnsafePath(file.relative_path.clone()))?,
             )
         };
@@ -271,6 +282,10 @@ pub enum BundleError {
     UnsupportedBackend,
     #[error("unsupported bundle format version {0}")]
     UnsupportedFormat(u32),
+    #[error(
+        "the bundle holds one database per account; import it with the release that wrote it and upgrade with `pvlog migrate apply`"
+    )]
+    LegacyLayout,
     #[error("bundle output already exists: {0}")]
     OutputExists(PathBuf),
     #[error("import destination must not contain an existing database")]

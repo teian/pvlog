@@ -1,4 +1,5 @@
 import {
+  fetchDailyValues,
   fetchSeasonal,
   fetchStatistics,
   fetchSystemOverview,
@@ -6,12 +7,16 @@ import {
 } from "@/features/reporting/api/reportingApi";
 import { useQueries, useQuery } from "@tanstack/react-query";
 
-export const useSystemOverviews = (systemIds: string[]) =>
+export const useSystemOverviews = (
+  systemIds: string[],
+  refetchInterval?: number,
+) =>
   useQueries({
     queries: systemIds.map((systemId) => ({
       queryKey: ["system-overview", systemId],
       queryFn: () => fetchSystemOverview(systemId),
       staleTime: 60_000,
+      refetchInterval: refetchInterval ?? false,
     })),
   });
 
@@ -38,6 +43,15 @@ export const useOrderedSystemIds = (systemIds: string[]) => {
   ];
 };
 
+/**
+ * Tells in which timezone the times of a system are shown.
+ *
+ * @param systemId - System the times belong to.
+ * @returns Its IANA timezone, or undefined until the system is loaded.
+ */
+export const useSystemTimezone = (systemId: string): string | undefined =>
+  useSystemOverviews([systemId])[0]?.data?.timezone;
+
 export const useStatisticsReport = (systemId: string) =>
   useQuery({
     queryKey: ["statistics-report", systemId],
@@ -57,4 +71,30 @@ export const useWeatherReport = (systemId: string) =>
     queryKey: ["weather-report", systemId],
     queryFn: () => fetchWeather(systemId),
     enabled: systemId.length > 0,
+  });
+
+/**
+ * Sums the generation of a range of local days.
+ *
+ * @param systemId - System to read.
+ * @param range - First and last date, or null while no sum is needed.
+ * @returns The query with the energy in watt-hours, null when no day reports one.
+ */
+export const useGenerationBetween = (
+  systemId: string,
+  range: { from: string; to: string } | null,
+) =>
+  useQuery({
+    queryKey: ["daily-generation", systemId, range?.from, range?.to],
+    queryFn: () =>
+      fetchDailyValues(systemId, range?.from ?? "", range?.to ?? ""),
+    enabled: systemId.length > 0 && range !== null,
+    select: (days) =>
+      days.reduce<number | null>(
+        (sum, day) =>
+          day.generationEnergyWh === null
+            ? sum
+            : (sum ?? 0) + day.generationEnergyWh,
+        null,
+      ),
   });

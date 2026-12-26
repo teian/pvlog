@@ -48,7 +48,7 @@ test("creates and revokes a least-privilege account API key", async ({
     }),
   );
   await page.goto("/account/api-keys");
-  await expect(page).toHaveURL(/\/account$/u);
+  await expect(page).toHaveURL(/\/account\?tab=api-keys$/u);
   await expect(
     page.getByRole("heading", { name: "Account", exact: true }),
   ).toBeVisible();

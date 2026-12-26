@@ -24,10 +24,16 @@ describe("HomePage", () => {
                     },
                     accountId: "019505c8-7c85-7f0b-9bc3-2a3c4d5e6f70",
                     systemIds: [],
-                    permissions: [],
+                    permissions: [
+                      "system_read",
+                      "telemetry_read",
+                      "instance_manage",
+                    ],
                     connectors: [],
                   }
                 : {
+                    dataState: "current",
+                    systemCount: 1,
                     observedAtEpochMillis: Date.now(),
                     ageSeconds: 0,
                     freshnessThresholdSeconds: 60,
@@ -60,7 +66,7 @@ describe("HomePage", () => {
       "All Systems",
     );
     expect(
-      await screen.findByText("Live data received 0 seconds ago."),
+      await screen.findByText("Live data, last reading 0 seconds ago."),
     ).toBeVisible();
 
     await i18n.changeLanguage("de");
@@ -71,9 +77,11 @@ describe("HomePage", () => {
     for (const label of ["Anlagen", "Statistik", "Jahreszeiten", "Wetter"]) {
       expect(within(navigation).getAllByText(label)[0]).toBeVisible();
     }
+    // Systems are added from the systems list and edited in their settings;
+    // there is no separate "manage" destination any more.
     expect(
-      within(navigation).getByRole("link", { name: "Verwalten" }),
-    ).toBeVisible();
+      within(navigation).queryByRole("link", { name: "Verwalten" }),
+    ).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Verwaltung" })).toBeVisible();
     expect(screen.queryByText("Administration")).not.toBeInTheDocument();
   });

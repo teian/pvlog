@@ -7,8 +7,8 @@ use async_trait::async_trait;
 use pvlog_domain::{AccountId, ProviderId, SystemId, TimeRange, UtcTimestamp, WeatherDataRunId};
 use pvlog_storage::{
     AccountConfigurationRepository, DatabaseTarget, OperationalRepository,
-    SqliteAccountConfigurationRepository, SqliteAccountPoolConfig, SqliteAccountPoolRouter,
-    SqliteAccountProvisioner, SqliteOperationalRepository, SqliteYieldResultRepository,
+    SqliteAccountConfigurationRepository, SqliteOperationalRepository, SqliteSystemPoolConfig,
+    SqliteSystemPoolRouter, SqliteSystemProvisioner, SqliteYieldResultRepository,
     SystemConfigurationRecord, WeatherRunInsertOutcome, YieldInvalidationReason,
     YieldInvalidationRecord, YieldInvalidationState, YieldResultRepository, apply_migrations,
 };
@@ -25,26 +25,25 @@ async fn yield_jobs_are_idempotent_retry_bounded_and_coalesce_invalidations()
 -> Result<(), Box<dyn Error>> {
     let directory = TempDir::new()?;
     let management = directory.path().join("management.sqlite3");
-    let accounts = directory.path().join("accounts");
+    let systems = directory.path().join("systems");
     apply_migrations(&DatabaseTarget::Sqlite {
         management_path: management.clone(),
-        accounts_dir: accounts.clone(),
+        systems_dir: systems.clone(),
     })
     .await?;
-    let account_id = create_account(&management, &accounts).await?;
-    let router = SqliteAccountPoolRouter::new(
-        management.clone(),
-        accounts,
-        SqliteAccountPoolConfig::default(),
-    )?;
-    let account_pool = router.route(account_id).await?;
-    let operational = Arc::new(SqliteOperationalRepository::new(
-        management,
-        account_pool.clone(),
-    ));
-    let results = SqliteYieldResultRepository::new(account_pool.clone());
-    let configuration = SqliteAccountConfigurationRepository::new(account_pool);
     let system_id = SystemId::new();
+    let account_id = create_account(&management, &systems, system_id).await?;
+    let router = SqliteSystemPoolRouter::new(
+        management.clone(),
+        systems.clone(),
+        SqliteSystemPoolConfig::default(),
+    )?;
+    let system_pool = router.route(system_id).await?;
+    let operational = Arc::new(SqliteOperationalRepository::new(
+        management, systems, account_id,
+    ));
+    let results = SqliteYieldResultRepository::new(system_pool.clone());
+    let configuration = SqliteAccountConfigurationRepository::new(system_pool);
     configuration.save_system(&system(system_id)).await?;
 
     let coordinator = YieldJobCoordinator::new(
@@ -226,7 +225,8 @@ fn range(start: i64, end: i64) -> Result<TimeRange, Box<dyn Error>> {
 
 async fn create_account(
     management_path: &std::path::Path,
-    accounts_dir: &std::path::Path,
+    systems_dir: &std::path::Path,
+    system_id: SystemId,
 ) -> Result<AccountId, Box<dyn Error>> {
     let account_id = AccountId::new();
     let mut management = SqliteConnection::connect_with(
@@ -236,14 +236,14 @@ async fn create_account(
             .foreign_keys(true),
     )
     .await?;
-    sqlx::query("INSERT INTO accounts (id,slug,display_name,status,created_at,updated_at) VALUES (?,?,?,'provisioning',1,1)")
+    sqlx::query("INSERT INTO accounts (id,slug,display_name,status,created_at,updated_at) VALUES (?,?,?,'active',1,1)")
         .bind(account_id.as_uuid().as_bytes().as_slice())
         .bind(format!("worker-{account_id}"))
         .bind("Worker forecast")
         .execute(&mut management).await?;
     management.close().await?;
-    SqliteAccountProvisioner::new(management_path.to_owned(), accounts_dir.to_owned())
-        .provision(account_id)
+    SqliteSystemProvisioner::new(management_path.to_owned(), systems_dir.to_owned())
+        .provision(system_id, account_id)
         .await?;
     Ok(account_id)
 }

@@ -8,17 +8,31 @@ import {
   TableHeader,
   TableRow,
 } from "@/shared/components";
+import {
+  formatInstant,
+  formatNumber,
+  formatPercent,
+  formatQuantity,
+  MISSING_VALUE,
+} from "@/shared/lib/format";
 import { useTranslation } from "react-i18next";
 
 /** Forward forecast table properties. */
 export interface ForecastTableProps {
   /** Active locale. */ locale: string;
   /** Modeled series. */ series: YieldSeries;
+  /** IANA timezone of the system. */ timezone: string;
 }
 
-/** Renders a localized, accessible forecast table preserving unavailable values. @param props - Locale and modeled series. @returns Forecast table. */
-export function ForecastTable({ locale, series }: ForecastTableProps) {
+/** Renders a localized, accessible forecast table preserving unavailable values. @param props - Locale, timezone and modeled series. @returns Forecast table. */
+export function ForecastTable({
+  locale,
+  series,
+  timezone,
+}: ForecastTableProps) {
   const { t } = useTranslation();
+  const kilowatts = (watts: number | null) =>
+    formatQuantity(watts === null ? null : watts / 1000, "kW", locale, 2);
   return (
     <Table>
       <TableCaption>{t("forecasting.forward.tableCaption")}</TableCaption>
@@ -34,29 +48,18 @@ export function ForecastTable({ locale, series }: ForecastTableProps) {
         {series.points.map((point) => (
           <TableRow key={point.intervalStart}>
             <TableCell>
-              {new Intl.DateTimeFormat(locale, {
-                dateStyle: "short",
-                timeStyle: "short",
-              }).format(point.intervalStart)}
+              {formatInstant(point.intervalStart, locale, timezone)}
             </TableCell>
             <TableCell className="tabular-nums">
-              {point.centralPowerWatts === null
-                ? t("forecasting.notAvailable")
-                : t("forecasting.powerKw", {
-                    value: (point.centralPowerWatts / 1000).toLocaleString(
-                      locale,
-                    ),
-                  })}
+              {kilowatts(point.centralPowerWatts)}
             </TableCell>
             <TableCell className="tabular-nums">
               {point.lowerPowerWatts === null || point.upperPowerWatts === null
-                ? t("forecasting.notAvailable")
-                : `${(point.lowerPowerWatts / 1000).toLocaleString(locale)}–${(point.upperPowerWatts / 1000).toLocaleString(locale)} kW`}
+                ? MISSING_VALUE
+                : `${formatNumber(point.lowerPowerWatts / 1000, locale, 2)}–${kilowatts(point.upperPowerWatts)}`}
             </TableCell>
             <TableCell>
-              {t("forecasting.percent", {
-                value: (point.coverageBasisPoints / 100).toLocaleString(locale),
-              })}
+              {formatPercent(point.coverageBasisPoints / 10_000, locale)}
             </TableCell>
           </TableRow>
         ))}

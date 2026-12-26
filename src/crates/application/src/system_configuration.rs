@@ -102,12 +102,12 @@ impl SystemConfigurationService {
     ) -> Result<(), SystemConfigurationError> {
         if inverter.system_id != system_id
             || inverter.name.trim().is_empty()
-            || inverter.strings.is_empty()
             || inverter.strings.iter().any(|string| {
                 string.inverter_id != inverter.id
                     || string.name.trim().is_empty()
-                    || string.panel_count == 0
-                    || string.rated_power.value() <= 0
+                    || string.tracker_number.is_some_and(|number| number == 0)
+                    || string.panel_count == Some(0)
+                    || string.rated_power.is_some_and(|watts| watts.value() <= 0)
                     || string.orientation_degrees.is_some_and(|value| value > 359)
                     || string.tilt_degrees.is_some_and(|value| value > 90)
             })

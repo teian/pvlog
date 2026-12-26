@@ -9,7 +9,7 @@ use pvlog_application::{
     AuthorizationBoundaryError, AuthorizationBoundaryPorts, AuthorizedAccountRoute, Clock,
     CreateCustomRole, ExternalIdentityLinkingUseCases, PortError, ProtectedAccountRequest,
     ProtectedSystemRequest, RbacManagementError, RbacRepository, RoleManagementService,
-    UpdateCustomRole, built_in_account_roles,
+    UpdateCustomRole, built_in_account_roles, session_csrf_matches,
 };
 use pvlog_domain::{
     AccountId, ApiScope, AuditEventId, BuiltInRole, MembershipId, Permission, PrincipalId,
@@ -525,7 +525,6 @@ pub struct ManagementSessionBootstrap {
     rbac_repository: Arc<dyn RbacRepository>,
     role_management: RoleManagementService,
     clock: Arc<dyn Clock>,
-    target: DatabaseTarget,
 }
 
 /// Read-only management adapter for account audit HTTP resources.
@@ -550,24 +549,41 @@ pub struct ManagementConnectorApi {
     connectors: Vec<pvlog_api::ConnectorAdminResponse>,
 }
 
+/// How long a successful readiness probe stands for the next requests.
+const READINESS_REUSE: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Readiness adapter that verifies the configured management/database topology.
+///
+/// A probe opens every database file and reads its migrations. Requests that
+/// arrive together wait for one probe, and a success answers the requests of
+/// the next second; a failure is never reused.
 pub struct ManagementReadiness {
     target: DatabaseTarget,
+    last_success: tokio::sync::Mutex<Option<std::time::Instant>>,
 }
 
 impl ManagementReadiness {
     #[must_use]
     pub const fn new(target: DatabaseTarget) -> Self {
-        Self { target }
+        Self {
+            target,
+            last_success: tokio::sync::Mutex::const_new(None),
+        }
     }
 }
 
 #[async_trait]
 impl pvlog_api::ReadinessUseCases for ManagementReadiness {
     async fn ready(&self) -> Result<(), pvlog_api::ReadinessError> {
+        let mut last_success = self.last_success.lock().await;
+        if last_success.is_some_and(|at| at.elapsed() < READINESS_REUSE) {
+            return Ok(());
+        }
         probe_database(&self.target)
             .await
-            .map_err(|_| pvlog_api::ReadinessError::Unavailable)
+            .map_err(|_| pvlog_api::ReadinessError::Unavailable)?;
+        *last_success = Some(std::time::Instant::now());
+        Ok(())
     }
 }
 
@@ -1003,14 +1019,12 @@ impl ManagementSessionBootstrap {
         repository: Arc<dyn ManagementRepository>,
         rbac_repository: Arc<dyn RbacRepository>,
         clock: Arc<dyn Clock>,
-        target: DatabaseTarget,
     ) -> Self {
         Self {
             repository,
             rbac_repository: rbac_repository.clone(),
             role_management: RoleManagementService::new(rbac_repository, clock.clone()),
             clock,
-            target,
         }
     }
 }
@@ -1019,7 +1033,6 @@ async fn provision_personal_account(
     repository: Arc<dyn ManagementRepository>,
     rbac_repository: Arc<dyn RbacRepository>,
     clock: Arc<dyn Clock>,
-    target: DatabaseTarget,
     user: UserRecord,
 ) -> Result<AccountRecord, pvlog_api::SessionApiError> {
     let account_id = AccountId::from_uuid(user.id.as_uuid())
@@ -1027,15 +1040,13 @@ async fn provision_personal_account(
     let granted_at = clock.now();
     let now = i64::try_from(granted_at.epoch_millis())
         .map_err(|_| pvlog_api::SessionApiError::Bootstrap)?;
-    let status = match &target {
-        DatabaseTarget::Sqlite { .. } => "provisioning",
-        DatabaseTarget::Postgres { .. } => "active",
-    };
+    // A personal account holds no data of its own; each system gets its
+    // database when it is created, so the account is active at once.
     let account = AccountRecord {
         id: account_id,
         slug: format!("user-{account_id}"),
         display_name: user.display_name.clone(),
-        status: status.to_owned(),
+        status: "active".to_owned(),
         created_by: Some(user.id),
         created_at: user.created_at,
         updated_at: now,
@@ -1056,35 +1067,6 @@ async fn provision_personal_account(
         })
         .await
         .map_err(|_| pvlog_api::SessionApiError::Bootstrap)?;
-    if let DatabaseTarget::Sqlite {
-        management_path,
-        accounts_dir,
-    } = &target
-    {
-        #[cfg(feature = "sqlite")]
-        {
-            let provisioner = pvlog_storage::SqliteAccountProvisioner::new(
-                management_path.clone(),
-                accounts_dir.clone(),
-            );
-            tokio::task::spawn_blocking(move || {
-                tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(|_| ())?
-                    .block_on(provisioner.provision(account_id))
-                    .map_err(|_| ())
-            })
-            .await
-            .map_err(|_| pvlog_api::SessionApiError::Bootstrap)?
-            .map_err(|()| pvlog_api::SessionApiError::Bootstrap)?;
-        }
-        #[cfg(not(feature = "sqlite"))]
-        {
-            let _ = (management_path, accounts_dir);
-            return Err(pvlog_api::SessionApiError::Bootstrap);
-        }
-    }
     ensure_personal_owner(rbac_repository, user.id, account_id, granted_at, now).await?;
     repository
         .account(account_id)
@@ -1171,7 +1153,6 @@ impl pvlog_api::SessionBootstrapUseCases for ManagementSessionBootstrap {
                     self.repository.clone(),
                     self.rbac_repository.clone(),
                     self.clock.clone(),
-                    self.target.clone(),
                     user.clone(),
                 )
                 .await?,
@@ -1288,8 +1269,14 @@ impl RequestAuthenticator for ManagementRequestAuthenticator {
             .map_err(map_port)?
             .ok_or(RequestAuthenticationError::Invalid)?;
         if state_changing
-            && !csrf_token
-                .is_some_and(|token| constant_time_eq(&record.csrf_digest, &self.digest(&token)))
+            && !csrf_token.is_some_and(|token| {
+                session_csrf_matches(
+                    &self.digest_key,
+                    &session_token,
+                    &record.csrf_digest,
+                    &token,
+                )
+            })
         {
             return Err(RequestAuthenticationError::Invalid);
         }
@@ -1306,15 +1293,6 @@ fn parse_scope(scope: &str) -> Result<ApiScope, RequestAuthenticationError> {
         "integrations_manage" => Ok(ApiScope::IntegrationsManage),
         _ => Err(RequestAuthenticationError::Invalid),
     }
-}
-
-fn constant_time_eq(left: &[u8; 32], right: &[u8; 32]) -> bool {
-    left.iter()
-        .zip(right)
-        .fold(0_u8, |difference, (left, right)| {
-            difference | (left ^ right)
-        })
-        == 0
 }
 
 fn map_port(_: pvlog_storage::ManagementRepositoryError) -> RequestAuthenticationError {

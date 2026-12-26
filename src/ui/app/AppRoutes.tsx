@@ -8,6 +8,7 @@ import {
   HomePage,
   LoginPage,
   RecoveryPage,
+  SystemInvertersPage,
   SystemLayoutPage,
 } from "@/pages";
 import { Alert, AlertDescription, AlertTitle } from "@/shared/components";
@@ -29,9 +30,13 @@ const DataQualityPage = lazy(async () => {
   const page = await import("@/pages/DataQualityPage");
   return { default: page.DataQualityPage };
 });
-const OnboardingPage = lazy(async () => {
-  const page = await import("@/pages/OnboardingPage");
-  return { default: page.OnboardingPage };
+const SetupPage = lazy(async () => {
+  const page = await import("@/pages/SetupPage");
+  return { default: page.SetupPage };
+});
+const SystemSettingsPage = lazy(async () => {
+  const page = await import("@/pages/SystemSettingsPage");
+  return { default: page.SystemSettingsPage };
 });
 const SystemChartsPage = lazy(async () => {
   const page = await import("@/pages/SystemChartsPage");
@@ -42,19 +47,19 @@ const SystemForecastPage = lazy(async () => {
   return { default: page.SystemForecastPage };
 });
 const SeasonalPage = lazy(async () => {
-  const page = await import("@/pages/ReportingPages");
+  const page = await import("@/pages/SeasonalPage");
   return { default: page.SeasonalPage };
 });
 const StatisticsPage = lazy(async () => {
-  const page = await import("@/pages/ReportingPages");
+  const page = await import("@/pages/StatisticsPage");
   return { default: page.StatisticsPage };
 });
 const SystemsPage = lazy(async () => {
-  const page = await import("@/pages/ReportingPages");
+  const page = await import("@/pages/SystemsPage");
   return { default: page.SystemsPage };
 });
 const WeatherPage = lazy(async () => {
-  const page = await import("@/pages/ReportingPages");
+  const page = await import("@/pages/WeatherPage");
   return { default: page.WeatherPage };
 });
 
@@ -87,12 +92,12 @@ export function AppRoutes() {
           <Route element={<ForbiddenPage />} path="/forbidden" />
           <Route element={accountElement} path="/account" />
           <Route
-            element={<Navigate replace to="/account" />}
+            element={<Navigate replace to="/account?tab=api-keys" />}
             path="/account/api-keys"
           />
           <Route
             element={
-              <ProtectedRoute>
+              <ProtectedRoute destination="administration">
                 <AdministrationPage />
               </ProtectedRoute>
             }
@@ -100,15 +105,31 @@ export function AppRoutes() {
           />
           <Route
             element={
-              <ProtectedRoute permission="system_manage">
-                <OnboardingPage />
+              <ProtectedRoute destination="setup">
+                <SetupPage />
               </ProtectedRoute>
             }
-            path="/onboarding"
+            path="/setup"
           />
           <Route
             element={
-              <ProtectedRoute permission="system_read">
+              <ProtectedRoute destination="setup">
+                <SetupPage />
+              </ProtectedRoute>
+            }
+            path="/setup/:systemId"
+          />
+          <Route
+            element={<Navigate replace to="/setup" />}
+            path="/onboarding"
+          />
+          <Route
+            element={<Navigate replace to="/systems" />}
+            path="/systems/manage"
+          />
+          <Route
+            element={
+              <ProtectedRoute destination="systems">
                 <SystemsPage />
               </ProtectedRoute>
             }
@@ -116,7 +137,7 @@ export function AppRoutes() {
           />
           <Route
             element={
-              <ProtectedRoute permission="telemetry_read">
+              <ProtectedRoute destination="reports">
                 <StatisticsPage />
               </ProtectedRoute>
             }
@@ -124,7 +145,7 @@ export function AppRoutes() {
           />
           <Route
             element={
-              <ProtectedRoute permission="telemetry_read">
+              <ProtectedRoute destination="reports">
                 <SeasonalPage />
               </ProtectedRoute>
             }
@@ -132,7 +153,7 @@ export function AppRoutes() {
           />
           <Route
             element={
-              <ProtectedRoute permission="telemetry_read">
+              <ProtectedRoute destination="reports">
                 <WeatherPage />
               </ProtectedRoute>
             }
@@ -140,15 +161,17 @@ export function AppRoutes() {
           />
           <Route
             element={
-              <ProtectedRoute permission="telemetry_read">
+              <ProtectedRoute destination="system">
                 <SystemLayoutPage />
               </ProtectedRoute>
             }
             path="/systems/:systemId"
           >
             <Route element={<SystemChartsPage />} index />
+            <Route element={<SystemInvertersPage />} path="inverters" />
             <Route element={<SystemForecastPage />} path="forecast" />
             <Route element={<DataQualityPage />} path="data-quality" />
+            <Route element={<SystemSettingsPage />} path="settings/:section?" />
           </Route>
           <Route
             element={

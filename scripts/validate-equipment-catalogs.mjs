@@ -13,6 +13,7 @@ const definitions = await readJson(
 const catalogs = [
   ["inverter-catalog-v1.schema.json", "inverter-catalog-v1.json"],
   ["pv-module-catalog-v1.schema.json", "pv-module-catalog-v1.json"],
+  ["device-schemas-v1.schema.json", "device-schemas-v1.json"],
 ];
 
 const ajv = new Ajv2020({ allErrors: true, strict: true });

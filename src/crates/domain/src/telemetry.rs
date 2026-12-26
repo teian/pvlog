@@ -58,11 +58,35 @@ pub struct MeasurementValues {
     pub generation_energy: Option<EnergyReading>,
     pub consumption_power: Option<Watts>,
     pub consumption_energy: Option<EnergyReading>,
+    /// Lifetime generation counter as the source reported it.
+    ///
+    /// New members are left out of the serialized form while absent, so the
+    /// payload hash of a reading that does not use them stays what it was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generation_lifetime: Option<WattHours>,
+    /// Lifetime consumption counter as the source reported it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub consumption_lifetime: Option<WattHours>,
     pub grid: Option<GridFlow>,
+    /// Power drawn from the grid; never negative.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grid_import_power: Option<Watts>,
+    /// Power fed into the grid; never negative.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grid_export_power: Option<Watts>,
+    /// Energy drawn from the grid during the interval.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grid_import_energy: Option<WattHours>,
+    /// Energy fed into the grid during the interval.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grid_export_energy: Option<WattHours>,
     pub voltage: Option<MilliVolts>,
     pub temperature: Option<MilliDegreesCelsius>,
     pub battery: Option<BatteryReading>,
     pub extended: BTreeMap<ChannelId, ExtendedValue>,
+    /// Short text the source attached to the reading, such as a status.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 /// Whether energy is an interval quantity or a monotonically interpreted counter.

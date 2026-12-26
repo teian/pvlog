@@ -68,6 +68,50 @@ name = "series-scopes"
 path = "../../../tests/rust/pvlog/series_scopes.rs"
 
 [[test]]
+name = "equipment-yields"
+path = "../../../tests/rust/pvlog/equipment_yields.rs"
+
+[[test]]
+name = "data-sources"
+path = "../../../tests/rust/pvlog/data_sources.rs"
+
+[[test]]
+name = "setup"
+path = "../../../tests/rust/pvlog/setup.rs"
+
+[[test]]
+name = "ingest"
+path = "../../../tests/rust/pvlog/ingest.rs"
+
+[[test]]
+name = "device-events"
+path = "../../../tests/rust/pvlog/device_events.rs"
+
+[[test]]
+name = "equipment-discovery"
+path = "../../../tests/rust/pvlog/equipment_discovery.rs"
+
+[[test]]
+name = "channel-aggregates"
+path = "../../../tests/rust/pvlog/channel_aggregates.rs"
+
+[[test]]
+name = "telemetry-fields"
+path = "../../../tests/rust/pvlog/telemetry_fields.rs"
+
+[[test]]
+name = "system-cycles"
+path = "../../../tests/rust/pvlog/system_cycles.rs"
+
+[[test]]
+name = "inverter-validation"
+path = "../../../tests/rust/pvlog/inverter_validation.rs"
+
+[[test]]
+name = "inverter-string-identity"
+path = "../../../tests/rust/pvlog/inverter_string_identity.rs"
+
+[[test]]
 name = "runtime-smoke"
 path = "../../../tests/rust/smoke/runtime_smoke.rs"
 
@@ -96,3 +140,15 @@ path = "src/lib.rs"
 
 [lints]
 workspace = true
+
+[[test]]
+name = "history-imports"
+path = "../../../tests/rust/pvlog/history_imports.rs"
+
+[[test]]
+name = "device-schemas"
+path = "../../../tests/rust/pvlog/device_schemas.rs"
+
+[[test]]
+name = "migration-details"
+path = "../../../tests/rust/pvlog/migration_details.rs"

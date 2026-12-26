@@ -5,10 +5,7 @@
 //! produced and the pieces are summed; averaging one rate across a range would
 //! move historical revenue every time a new period begins.
 
-use pvlog_domain::SystemId;
 use serde::{Deserialize, Serialize};
-#[cfg(feature = "sqlite")]
-use sqlx::Row;
 
 /// One contiguous tariff period. An open `effective_to` marks the current one.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -93,37 +90,4 @@ pub fn overlaps(
         candidate.effective_from_epoch_millis < period_end
             && period.effective_from_epoch_millis < candidate_end
     })
-}
-
-/// Reads every tariff period of a system, newest first.
-///
-/// # Errors
-///
-/// Returns an error when the account database cannot be queried.
-#[cfg(feature = "sqlite")]
-pub async fn periods(
-    connection: &mut sqlx::SqliteConnection,
-    system_id: SystemId,
-) -> Result<Vec<TariffPeriod>, sqlx::Error> {
-    let rows = sqlx::query(
-        "SELECT id,name,direction,currency_code,minor_units_per_kwh,effective_from,effective_to \
-         FROM tariffs WHERE system_id=? ORDER BY effective_from DESC",
-    )
-    .bind(system_id.as_uuid().as_bytes().to_vec())
-    .fetch_all(&mut *connection)
-    .await?;
-    Ok(rows
-        .iter()
-        .filter_map(|row| {
-            Some(TariffPeriod {
-                id: uuid::Uuid::from_slice(&row.get::<Vec<u8>, _>("id")).ok()?,
-                name: row.get("name"),
-                direction: row.get("direction"),
-                currency_code: row.get("currency_code"),
-                minor_units_per_kwh: row.get("minor_units_per_kwh"),
-                effective_from_epoch_millis: row.get("effective_from"),
-                effective_to_epoch_millis: row.try_get("effective_to").ok().flatten(),
-            })
-        })
-        .collect())
 }

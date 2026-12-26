@@ -19,6 +19,7 @@ const dataQualityIssueSchema = z.object({
   endEpochMillis: z.number().int(),
   sourceReferences: z.array(z.string()),
   reasonCode: z.string().nullable().optional(),
+  generationPowerWatts: z.number().nullable().optional(),
 });
 
 /** A single reported data-quality issue. */
@@ -91,4 +92,38 @@ export async function correctObservation(
   if (!response.ok)
     throw new Error(`correction_failed:${String(response.status)}`);
   return versionedObservationSchema.parse(await response.json());
+}
+
+const reviewSchema = z.object({
+  expectedIntervalMillis: z.number().int().positive(),
+  expectedIntervals: z.number().int().positive(),
+  measuredIntervals: z.number().int().nonnegative(),
+  observations: z.array(
+    z.object({
+      id: z.uuid(),
+      version: z.number().int().positive(),
+      measuredAtEpochMillis: z.number(),
+      sourceReference: z.string(),
+      generationPowerWatts: z.number().nullable(),
+    }),
+  ),
+});
+export type QualityReview = z.infer<typeof reviewSchema>;
+/** Reads interval coverage and editable observation references. */
+export async function fetchQualityReview(
+  systemId: string,
+  start: number,
+  end: number,
+  signal?: AbortSignal,
+): Promise<QualityReview> {
+  const query = new URLSearchParams({
+    startEpochMillis: String(start),
+    endEpochMillis: String(end),
+  });
+  const response = await fetch(
+    `/api/v1/systems/${systemId}/data-quality/review?${query}`,
+    { credentials: "same-origin", signal: signal ?? null },
+  );
+  if (!response.ok) throw new Error(`quality_review_failed:${response.status}`);
+  return reviewSchema.parse(await response.json());
 }

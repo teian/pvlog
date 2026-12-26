@@ -10,7 +10,7 @@ use pvlog_domain::{
 };
 use pvlog_storage::{
     AccountRecord, ApiCredentialRecord, AuthorizationGrant, DatabaseTarget, ManagementRepository,
-    MembershipRecord, SqliteAccountProvisioner, SqliteManagementRepository, SqliteRbacRepository,
+    MembershipRecord, SqliteManagementRepository, SqliteRbacRepository, SqliteSystemProvisioner,
     SystemRegistryRecord, UserRecord, apply_migrations,
 };
 use tempfile::TempDir;
@@ -18,13 +18,14 @@ use tempfile::TempDir;
 const NOW: i64 = 1_780_000_000_000;
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn instance_administrator_receives_every_permission_in_session_bootstrap()
 -> Result<(), Box<dyn Error>> {
     let directory = TempDir::new()?;
     let management_path = directory.path().join("management.sqlite3");
     let target = DatabaseTarget::Sqlite {
         management_path: management_path.clone(),
-        accounts_dir: directory.path().join("accounts"),
+        systems_dir: directory.path().join("systems"),
     };
     apply_migrations(&target).await?;
     let management = Arc::new(SqliteManagementRepository::new(management_path.clone()));
@@ -67,18 +68,30 @@ async fn instance_administrator_receives_every_permission_in_session_bootstrap()
     })
     .await?;
 
-    let session = ManagementSessionBootstrap::new(
-        management.clone(),
-        rbac.clone(),
-        Arc::new(FixedClock),
-        target,
-    )
-    .bootstrap(user_id)
-    .await
-    .map_err(|error| std::io::Error::other(format!("session bootstrap failed: {error:?}")))?;
+    let session =
+        ManagementSessionBootstrap::new(management.clone(), rbac.clone(), Arc::new(FixedClock))
+            .bootstrap(user_id)
+            .await
+            .map_err(|error| {
+                std::io::Error::other(format!("session bootstrap failed: {error:?}"))
+            })?;
 
     let personal_account_id = AccountId::from_uuid(user_id.as_uuid())?;
     assert_eq!(session.account_id, Some(personal_account_id));
+    // The personal account holds no data of its own: it is active at once and
+    // no database is created until its first system is.
+    assert_eq!(
+        management
+            .account(personal_account_id)
+            .await?
+            .map(|account| account.status),
+        Some("active".to_owned())
+    );
+    let systems_dir = directory.path().join("systems");
+    assert!(
+        !systems_dir.exists() || std::fs::read_dir(&systems_dir)?.next().is_none(),
+        "signing in creates no system database"
+    );
     assert!(
         management
             .active_membership(personal_account_id, user_id)
@@ -129,10 +142,10 @@ async fn system_requests_resolve_registry_then_authorize_before_routing()
 -> Result<(), Box<dyn Error>> {
     let directory = TempDir::new()?;
     let management_path = directory.path().join("management.sqlite3");
-    let accounts_dir = directory.path().join("accounts");
+    let systems_dir = directory.path().join("systems");
     apply_migrations(&DatabaseTarget::Sqlite {
         management_path: management_path.clone(),
-        accounts_dir: accounts_dir.clone(),
+        systems_dir: systems_dir.clone(),
     })
     .await?;
     let repository = Arc::new(SqliteManagementRepository::new(management_path.clone()));
@@ -171,8 +184,8 @@ async fn system_requests_resolve_registry_then_authorize_before_routing()
             updated_at: NOW,
         })
         .await?;
-    SqliteAccountProvisioner::new(management_path, accounts_dir)
-        .provision(account_id)
+    SqliteSystemProvisioner::new(management_path, systems_dir)
+        .provision(system_id, account_id)
         .await?;
     repository
         .save_system_registry(&SystemRegistryRecord {

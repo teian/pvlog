@@ -34,30 +34,40 @@ mod authentication;
 mod authorization;
 mod channels;
 mod connectors;
+mod daily_summaries;
 mod dashboard;
+mod data_sources;
+mod device_events;
+mod device_schemas;
+mod discovery;
+mod equipment;
 mod equipment_catalog;
 mod forecasting;
 mod geocoding;
+mod history_imports;
 mod identities;
+mod ingest;
 mod insights;
 mod inverters;
 mod local_password;
 mod managed_resources;
 mod notifications;
+mod passkeys;
 mod problem;
 mod rbac;
 mod readiness;
 mod reporting;
 mod sessions;
+mod setup;
 mod sharing;
 mod systems;
 mod telemetry;
 mod user_lifecycle;
 
 pub use administration::{
-    AccountSummary, AdministrationApiError, AdministrationApiUseCases, BackupResult,
-    ConnectionTestResult, EmailEncryption, EmailNotificationSettings, RetentionBackupSettings,
-    WeatherFeedSettings, administration_router,
+    AccountSummary, AdministrationApiError, AdministrationApiUseCases, BackupFrequency,
+    BackupResult, ConnectionTestResult, EmailEncryption, EmailNotificationSettings,
+    RetentionBackupSettings, WeatherFeedSettings, administration_router,
 };
 pub use analytics::analytics_router;
 pub use api_keys::{
@@ -74,14 +84,41 @@ pub use authorization::{
     principal_identity,
 };
 pub use channels::{
-    ChannelApiError, ChannelApiUseCases, ChannelBindingInput, ChannelResponse, channels_router,
+    ChannelAggregateBucket, ChannelAggregateQuery, ChannelAggregateResponse, ChannelApiError,
+    ChannelApiUseCases, ChannelBindingInput, ChannelResponse, channels_router,
 };
 pub use connectors::{
     ConnectorAdminError, ConnectorAdminResponse, ConnectorAdminUseCases, connectors_router,
 };
+pub use daily_summaries::{
+    ComputedSummaryResponse, DailySummaryApiError, DailySummaryApiUseCases, DailyValueResponse,
+    SummarySource, SuppliedDeviceSummaryResponse, SuppliedSummaryResponse, daily_summaries_router,
+};
 pub use dashboard::{
     DashboardAlertResponse, DashboardApiError, DashboardApiUseCases, DashboardIngestionResponse,
     DashboardResponse, DashboardRestriction, dashboard_router,
+};
+pub use data_sources::{
+    CreateDataSourceInput, DataSourceApiError, DataSourceApiUseCases, DataSourceConfiguration,
+    DataSourceResponse, IssuedDataSource, RenameDataSourceInput, TestReadingResponse,
+    data_sources_router,
+};
+pub use device_events::{
+    DEFAULT_DEVICE_EVENT_LIMIT, DEFAULT_ENERGY_SAMPLE_LIMIT, DeviceEventApiError,
+    DeviceEventApiUseCases, DeviceEventDetails, DeviceEventInput, DeviceEventQuery,
+    DeviceEventResponse, DeviceEventsAccepted, EnergySampleResponse, MAXIMUM_DEVICE_EVENT_LIMIT,
+    MAXIMUM_DEVICE_EVENTS_PER_REQUEST, MAXIMUM_ENERGY_SAMPLE_LIMIT, device_events_router,
+};
+pub use device_schemas::{
+    DeviceSchemaApiError, DeviceSchemaApiUseCases, DeviceSchemaInput, DeviceSchemaListQuery,
+    DeviceSchemaListResponse, device_schemas_router,
+};
+pub use discovery::{
+    AdoptProposalInput, AdoptedEquipmentResponse, AdoptedStringInput, AdoptedStringResponse,
+    DiscoveryApiError, DiscoveryApiUseCases, DiscoveryProposalResponse, discovery_router,
+};
+pub use equipment::{
+    EquipmentApiError, EquipmentApiUseCases, EquipmentInput, EquipmentResponse, equipment_router,
 };
 pub use equipment_catalog::{
     CatalogPageResponse, EquipmentCatalogApiError, equipment_catalog_router,
@@ -95,22 +132,36 @@ pub use forecasting::{
     forecasting_router,
 };
 pub use geocoding::{GeocodingApi, GeocodingError, GeocodingResult, geocoding_router};
+pub use history_imports::{
+    HistoryImportApiError, HistoryImportApiUseCases, HistoryImportReport, HistoryImportResponse,
+    HistoryImportResult, HistoryImportUpload, ImportOverlap, MAXIMUM_IMPORT_FILE_BYTES,
+    MAXIMUM_LISTED_REJECTIONS, RejectedImportRow, history_imports_router,
+};
 pub use identities::{
     IdentityApiError, IdentityApiUseCases, LinkedIdentityResponse, identities_router,
+};
+pub use ingest::{
+    IngestApiError, IngestApiUseCases, IngestCounts, IngestMark, IngestMarks, IngestResponse,
+    IngestWriter, ingest_router,
 };
 pub use insights::{
     BestBucket, InsightApiError, InsightApiUseCases, InsightRange, PreviousPeriod, RangeSummary,
     RevenueSummary, StringContribution, WeatherClassShare, WeatherMonth, insights_router,
 };
 pub use inverters::{
-    InverterApiError, InverterApiUseCases, InverterInput, InverterResponse, PvStringInput,
-    PvStringResponse, inverters_router,
+    InverterApiError, InverterApiUseCases, InverterInput, InverterResponse, InverterTrackerId,
+    InverterTrackerInput, InverterTrackerResponse, PvStringInput, PvStringResponse,
+    inverters_router,
 };
 pub use local_password::local_password_router;
 pub use managed_resources::managed_resources_router;
 pub use notifications::{
     NotificationApiError, NotificationApiUseCases, authorized_notifications_router,
     notifications_router,
+};
+pub use passkeys::{
+    AuthPreferenceResponse, PasskeyApiError, PasskeyApiUseCases, PasskeyResponse, passkey_response,
+    passkeys_router,
 };
 pub use problem::Problem;
 pub use rbac::{
@@ -120,18 +171,23 @@ pub use rbac::{
 pub use readiness::{ReadinessError, ReadinessResponse, ReadinessUseCases, readiness_router};
 pub use reporting::{
     MonthlyProductionResponse, ReportingApiError, ReportingApiUseCases, SeasonProductionResponse,
-    SeasonalResponse, StatisticsResponse, SystemOverviewResponse, WeatherForecastPointResponse,
-    WeatherForecastResponse, reporting_router,
+    SeasonalMonthResponse, SeasonalResponse, StatisticsResponse, SystemOverviewResponse,
+    WeatherForecastPointResponse, WeatherForecastResponse, YearlyProductionResponse,
+    reporting_router,
 };
 pub use sessions::{
     SessionApiError, SessionBootstrap, SessionBootstrapUseCases, SessionConnector, SessionUser,
     sessions_router,
 };
+pub use setup::{
+    DataState, FirstDataResponse, SetupApiError, SetupApiUseCases, SetupStatusResponse,
+    VerifiedReading, setup_router,
+};
 pub use sharing::{
     PublicDirectoryEntry, PublicSystem, SharingApiError, SharingApiUseCases, SharingInput,
     SharingState, sharing_router,
 };
-pub use systems::systems_router;
+pub use systems::{systems_router, systems_router_with_equipment};
 pub use telemetry::telemetry_router;
 pub use user_lifecycle::user_lifecycle_router;
 

@@ -32,8 +32,8 @@ Generate the two PVLog secrets independently:
 openssl rand -hex 32
 ```
 
-Start the SQLite profile, which persists `management.sqlite3` and opaque
-per-account database files in the `sqlite-data` volume:
+Start the SQLite profile, which persists `management.sqlite3` and one opaque
+database file per system in the `sqlite-data` volume:
 
 ```sh
 docker compose --env-file .env --profile sqlite up -d

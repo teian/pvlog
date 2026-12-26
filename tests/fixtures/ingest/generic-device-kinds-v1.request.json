@@ -1,0 +1,483 @@
+{
+  "schemaVersion": 1,
+  "source": {
+    "name": "fronius",
+    "version": "1.4.0"
+  },
+  "devices": [
+    {
+      "id": "FRONIUS-SN-1",
+      "kind": "inverter",
+      "manufacturer": "Fronius",
+      "familyId": "symo-gen24",
+      "configuredName": "Roof",
+      "reportedName": "Fronius Symo GEN24 10.0",
+      "model": "Symo GEN24 10.0",
+      "firmware": "1.24.3-1",
+      "transport": "solar-api",
+      "rating": {
+        "acPowerW": 10000,
+        "mpptCount": 2
+      }
+    },
+    {
+      "id": "GRID-METER-1",
+      "kind": "meter",
+      "manufacturer": "Eastron",
+      "reportedName": "Grid meter",
+      "model": "SDM630",
+      "firmware": "1.0.0",
+      "transport": "modbus",
+      "role": "grid"
+    },
+    {
+      "id": "CONSUMPTION-METER-1",
+      "kind": "meter",
+      "manufacturer": "Eastron",
+      "model": "SDM120",
+      "role": "consumption"
+    },
+    {
+      "id": "BAT-1",
+      "kind": "battery",
+      "manufacturer": "BYD",
+      "model": "Battery-Box Premium HVS 10.2",
+      "firmware": "3.22",
+      "transport": "modbus",
+      "rating": {
+        "capacityWh": 10240
+      }
+    },
+    {
+      "id": "BAT-2",
+      "kind": "battery",
+      "manufacturer": "Pylontech",
+      "model": "US5000",
+      "rating": {
+        "capacityWh": 4800
+      }
+    },
+    {
+      "id": "SENSOR-1",
+      "kind": "sensor",
+      "manufacturer": "Example",
+      "model": "TempSensor",
+      "transport": "mqtt"
+    }
+  ],
+  "measurements": [
+    {
+      "measuredAt": 1800000000,
+      "devices": [
+        {
+          "id": "FRONIUS-SN-1",
+          "ac": [
+            {
+              "phase": 1,
+              "powerW": 8000,
+              "currentMa": 34800,
+              "voltageMv": 230100
+            },
+            {
+              "phase": 2,
+              "powerW": 7900,
+              "currentMa": 34400,
+              "voltageMv": 229900
+            },
+            {
+              "phase": 3,
+              "powerW": 8100,
+              "currentMa": 35200,
+              "voltageMv": 230400
+            }
+          ],
+          "acTotal": {
+            "powerW": 24000,
+            "apparentVa": 24100,
+            "reactiveVar": 500,
+            "frequencyMhz": 49980,
+            "powerFactorBasisPoints": 9980
+          },
+          "gridFrequencyMhz": 49980,
+          "gridImportPowerW": 0,
+          "gridExportPowerW": 19000,
+          "energyTodayWh": 4200,
+          "energyLifetimeWh": 10000000,
+          "energyImportWh": 8400000,
+          "energyImportTodayWh": 1200,
+          "energyExportWh": 5200000,
+          "energyExportTodayWh": 900,
+          "energyProductionWh": 10000000,
+          "energyProductionTodayWh": 4200,
+          "operatingTimeS": 86400000,
+          "feedInTimeS": 80000000,
+          "status": {
+            "state": "running",
+            "code": 7,
+            "text": "Running"
+          },
+          "gridRelayStatusCode": 51,
+          "temperatureMillicelsius": 41500,
+          "signalPermille": 800,
+          "trackers": [
+            {
+              "number": 1,
+              "powerW": 1300,
+              "currentMa": 3400,
+              "voltageMv": 384120,
+              "energyLifetimeWh": 3000000,
+              "temperatureMillicelsius": 37000,
+              "state": "running"
+            },
+            {
+              "number": 5,
+              "powerW": 1150,
+              "currentMa": 3050,
+              "voltageMv": 377000
+            }
+          ],
+          "battery": {
+            "stateOfChargePermille": 815,
+            "sohPermille": 960,
+            "voltageMv": 51200,
+            "currentMa": -4300,
+            "powerW": -220,
+            "temperatureMillicelsius": 24000,
+            "capacityWh": 10240,
+            "cycleCount": 500,
+            "chargeEnergyWh": 2000000,
+            "chargeEnergyTodayWh": 2500,
+            "dischargeEnergyWh": 1800000,
+            "dischargeEnergyTodayWh": 2100
+          },
+          "extra": {
+            "dc.isolation": {
+              "value": 1.25,
+              "unit": "MΩ"
+            }
+          }
+        },
+        {
+          "id": "GRID-METER-1",
+          "role": "grid",
+          "ac": [
+            {
+              "phase": 1,
+              "powerW": 700,
+              "currentMa": 3040,
+              "voltageMv": 230200
+            },
+            {
+              "phase": 2,
+              "powerW": 700,
+              "currentMa": 3040,
+              "voltageMv": 230100
+            },
+            {
+              "phase": 3,
+              "powerW": 700,
+              "currentMa": 3040,
+              "voltageMv": 230300
+            }
+          ],
+          "acTotal": {
+            "powerW": 2100,
+            "apparentVa": 2120,
+            "reactiveVar": 100,
+            "frequencyMhz": 49980,
+            "powerFactorBasisPoints": 9950
+          },
+          "gridFrequencyMhz": 49980,
+          "gridImportPowerW": 2100,
+          "gridExportPowerW": 0,
+          "energyImportWh": 8400000,
+          "energyImportTodayWh": 1200,
+          "energyExportWh": 5200000,
+          "energyExportTodayWh": 900,
+          "status": {
+            "state": "running",
+            "code": 7,
+            "text": "Running"
+          },
+          "temperatureMillicelsius": 31000
+        },
+        {
+          "id": "CONSUMPTION-METER-1",
+          "role": "consumption",
+          "acTotal": {
+            "powerW": 420,
+            "frequencyMhz": 49980
+          },
+          "energyConsumptionWh": 4200000,
+          "energyConsumptionTodayWh": 600,
+          "status": {
+            "state": "running",
+            "code": 7
+          },
+          "temperatureMillicelsius": 29500
+        },
+        {
+          "id": "BAT-1",
+          "battery": {
+            "stateOfChargePermille": 815,
+            "sohPermille": 960,
+            "voltageMv": 51200,
+            "currentMa": -4300,
+            "powerW": -220,
+            "temperatureMillicelsius": 24000,
+            "capacityWh": 10240,
+            "cycleCount": 500,
+            "chargeEnergyWh": 2000000,
+            "chargeEnergyTodayWh": 2500,
+            "dischargeEnergyWh": 1800000,
+            "dischargeEnergyTodayWh": 2100
+          },
+          "status": {
+            "state": "standby",
+            "code": 5,
+            "text": "Standby"
+          }
+        },
+        {
+          "id": "BAT-2",
+          "battery": {
+            "stateOfChargePermille": 755,
+            "sohPermille": 940,
+            "voltageMv": 48800,
+            "currentMa": -1200,
+            "powerW": -100,
+            "temperatureMillicelsius": 22000,
+            "capacityWh": 4800,
+            "cycleCount": 300,
+            "chargeEnergyWh": 1000000,
+            "dischargeEnergyWh": 900000
+          }
+        },
+        {
+          "id": "SENSOR-1",
+          "status": {
+            "state": "fault",
+            "code": 42,
+            "text": "Sensor fault"
+          }
+        }
+      ]
+    },
+    {
+      "measuredAt": 1800000300,
+      "devices": [
+        {
+          "id": "FRONIUS-SN-1",
+          "ac": [
+            {
+              "phase": 1,
+              "powerW": 8100,
+              "currentMa": 34810,
+              "voltageMv": 230100
+            },
+            {
+              "phase": 2,
+              "powerW": 8000,
+              "currentMa": 34410,
+              "voltageMv": 229900
+            },
+            {
+              "phase": 3,
+              "powerW": 8200,
+              "currentMa": 35210,
+              "voltageMv": 230400
+            }
+          ],
+          "gridImportPowerW": 0,
+          "gridExportPowerW": 19200,
+          "energyTodayWh": 4400,
+          "energyLifetimeWh": 10000200,
+          "energyImportWh": 8400036,
+          "energyExportWh": 5200012,
+          "energyProductionWh": 10000200,
+          "status": {
+            "state": "running",
+            "code": 7,
+            "text": "Running"
+          },
+          "trackers": [
+            {
+              "number": 1,
+              "powerW": 1315,
+              "currentMa": 3401,
+              "voltageMv": 384120,
+              "energyLifetimeWh": 3000060,
+              "temperatureMillicelsius": 37250,
+              "state": "running"
+            },
+            {
+              "number": 5,
+              "powerW": 1165,
+              "voltageMv": 377000,
+              "state": "limited"
+            }
+          ],
+          "battery": {
+            "stateOfChargePermille": 810,
+            "sohPermille": 960,
+            "voltageMv": 51200,
+            "currentMa": -4200,
+            "powerW": -210,
+            "temperatureMillicelsius": 24000,
+            "capacityWh": 10240,
+            "cycleCount": 501,
+            "chargeEnergyWh": 2000060,
+            "chargeEnergyTodayWh": 2540,
+            "dischargeEnergyWh": 1800050,
+            "dischargeEnergyTodayWh": 2140
+          }
+        },
+        {
+          "id": "GRID-METER-1",
+          "role": "grid",
+          "acTotal": {
+            "powerW": 2100,
+            "frequencyMhz": 49981
+          },
+          "gridImportPowerW": 2100,
+          "gridExportPowerW": 0,
+          "energyImportWh": 8400036,
+          "energyExportWh": 5200012,
+          "status": {
+            "state": "running",
+            "code": 7,
+            "text": "Running"
+          }
+        },
+        {
+          "id": "CONSUMPTION-METER-1",
+          "role": "consumption",
+          "acTotal": {
+            "powerW": 432,
+            "frequencyMhz": 49981
+          },
+          "energyConsumptionWh": 4200006,
+          "status": {
+            "state": "running",
+            "code": 7
+          }
+        },
+        {
+          "id": "BAT-1",
+          "battery": {
+            "stateOfChargePermille": 810,
+            "sohPermille": 960,
+            "voltageMv": 51200,
+            "currentMa": -4200,
+            "powerW": -210,
+            "temperatureMillicelsius": 24000,
+            "capacityWh": 10240,
+            "cycleCount": 501,
+            "chargeEnergyWh": 2000060,
+            "chargeEnergyTodayWh": 2540,
+            "dischargeEnergyWh": 1800050,
+            "dischargeEnergyTodayWh": 2140
+          },
+          "status": {
+            "state": "standby",
+            "code": 5,
+            "text": "Standby"
+          }
+        },
+        {
+          "id": "BAT-2",
+          "battery": {
+            "stateOfChargePermille": 755,
+            "sohPermille": 940,
+            "voltageMv": 48800,
+            "currentMa": -1200,
+            "powerW": -100,
+            "temperatureMillicelsius": 22000,
+            "capacityWh": 4800,
+            "cycleCount": 300,
+            "chargeEnergyWh": 1000000,
+            "dischargeEnergyWh": 900000
+          }
+        },
+        {
+          "id": "SENSOR-1",
+          "status": {
+            "state": "fault",
+            "code": 42,
+            "text": "Sensor fault"
+          }
+        }
+      ]
+    }
+  ],
+  "energySamples": [
+    {
+      "deviceId": "FRONIUS-SN-1",
+      "measuredAt": 1799999400,
+      "energyLifetimeWh": 9999600,
+      "powerW": 23800
+    },
+    {
+      "deviceId": "GRID-METER-1",
+      "measuredAt": 1799999400,
+      "energyLifetimeWh": 8400000,
+      "powerW": 0
+    },
+    {
+      "deviceId": "FRONIUS-SN-1",
+      "measuredAt": 1800000000,
+      "energyLifetimeWh": 10000000,
+      "powerW": 24000
+    }
+  ],
+  "dailySummaries": [
+    {
+      "deviceId": "FRONIUS-SN-1",
+      "date": "2027-01-14",
+      "energyWh": 5200,
+      "energyLifetimeWh": 9995800,
+      "complete": true
+    },
+    {
+      "deviceId": "GRID-METER-1",
+      "date": "2027-01-14",
+      "energyWh": 1200,
+      "energyLifetimeWh": 8400000,
+      "complete": true
+    },
+    {
+      "deviceId": "SENSOR-1",
+      "date": "2027-01-15",
+      "energyWh": 0,
+      "complete": false,
+      "temperatureMinMillicelsius": 12000,
+      "temperatureMaxMillicelsius": 36000,
+      "weatherCondition": "clear"
+    }
+  ],
+  "events": [
+    {
+      "deviceId": "FRONIUS-SN-1",
+      "eventId": "evt-1",
+      "occurredAt": 1799996400,
+      "code": 10100,
+      "type": "Parameter",
+      "category": "Info",
+      "group": "Power",
+      "message": "Grid voltage setpoint",
+      "oldValue": "230.0 V",
+      "newValue": "235.0 V",
+      "userGroup": "Installer"
+    },
+    {
+      "deviceId": "BAT-1",
+      "eventId": 7,
+      "occurredAt": 1799998200,
+      "code": 3501,
+      "type": "Event",
+      "category": "Error",
+      "group": "Battery",
+      "message": "Cell imbalance"
+    }
+  ]
+}

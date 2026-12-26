@@ -1,0 +1,22 @@
+{
+  "extends": "../../../tsconfig.app.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "../../../node_modules/.cache/tsconfig.design-preview.tsbuildinfo",
+    "paths": {
+      "@/*": ["../../../src/ui/*"]
+    }
+  },
+  "include": [
+    "env.d.ts",
+    "types.ts",
+    "main.tsx",
+    "PreviewApp.tsx",
+    "components/**/*.tsx",
+    "pages/**/*.tsx",
+    "data/**/*.ts",
+    "utils/**/*.ts",
+    "hooks/**/*.ts",
+    "demo/**/*.ts",
+    "demo/**/*.tsx"
+  ]
+}

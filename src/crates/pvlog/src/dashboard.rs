@@ -9,7 +9,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use pvlog_api::{
     DashboardAlertResponse, DashboardApiError, DashboardApiUseCases, DashboardIngestionResponse,
-    DashboardResponse, DashboardRestriction,
+    DashboardResponse, DashboardRestriction, DataState,
 };
 use pvlog_application::Clock;
 use pvlog_domain::{AccountId, SystemId, UserId};
@@ -105,6 +105,7 @@ impl DashboardApiUseCases for StorageDashboardApi {
         let now = i64::try_from(self.clock.now().epoch_millis())
             .map_err(|_| DashboardApiError::Unavailable)?;
         let visible = self.visible_systems(actor, restriction).await?;
+        let system_count = u64::try_from(visible.len()).unwrap_or(u64::MAX);
 
         let mut newest = SystemSnapshot::default();
         let mut accepted_today = 0_u64;
@@ -115,7 +116,7 @@ impl DashboardApiUseCases for StorageDashboardApi {
             if snapshot.observed_at_epoch_millis > newest.observed_at_epoch_millis {
                 newest = snapshot;
             }
-            alerts.extend(self.open_alerts(account_id, system_id).await?);
+            alerts.extend(self.open_alerts(system_id).await?);
         }
         alerts.sort_by(|left, right| {
             right
@@ -126,6 +127,14 @@ impl DashboardApiUseCases for StorageDashboardApi {
 
         let age_millis = now.saturating_sub(newest.observed_at_epoch_millis).max(0);
         Ok(DashboardResponse {
+            // No reading is not a reading of age zero: without one, nothing
+            // here may be presented as live.
+            data_state: DataState::at(
+                (newest.observed_at_epoch_millis != 0).then_some(newest.observed_at_epoch_millis),
+                u32::try_from(FRESHNESS_THRESHOLD_SECONDS / 3).unwrap_or(u32::MAX),
+                now,
+            ),
+            system_count,
             observed_at_epoch_millis: newest.observed_at_epoch_millis,
             age_seconds: if newest.observed_at_epoch_millis == 0 {
                 0
@@ -152,26 +161,26 @@ impl DashboardApiUseCases for StorageDashboardApi {
 }
 
 impl StorageDashboardApi {
-    /// Routes to the `SQLite` database of the given account, mapping any routing failure to unavailable.
+    /// Routes to the `SQLite` database of the given system, mapping any routing failure to unavailable.
     #[cfg(feature = "sqlite")]
-    async fn sqlite_account(
+    async fn sqlite_system(
         &self,
         management_path: &std::path::Path,
-        accounts_dir: &std::path::Path,
-        account_id: AccountId,
-    ) -> Result<pvlog_storage::RoutedSqliteAccount, DashboardApiError> {
-        pvlog_storage::SqliteAccountPoolRouter::new(
+        systems_dir: &std::path::Path,
+        system_id: SystemId,
+    ) -> Result<pvlog_storage::RoutedSqliteSystem, DashboardApiError> {
+        pvlog_storage::SqliteSystemPoolRouter::shared(
             management_path.to_path_buf(),
-            accounts_dir.to_path_buf(),
-            pvlog_storage::SqliteAccountPoolConfig::default(),
+            systems_dir.to_path_buf(),
         )
         .map_err(|_| DashboardApiError::Unavailable)?
-        .route(account_id)
+        .route(system_id)
         .await
         .map_err(|_| DashboardApiError::Unavailable)
     }
 
     /// Reads the latest observation, accepted count over the last day and coverage for a system; empty for `PostgreSQL` or no data.
+    #[allow(clippy::too_many_lines)]
     async fn snapshot(
         &self,
         account_id: AccountId,
@@ -181,12 +190,12 @@ impl StorageDashboardApi {
         match &self.target {
             DatabaseTarget::Sqlite {
                 management_path,
-                accounts_dir,
+                systems_dir,
             } => {
                 #[cfg(feature = "sqlite")]
                 {
                     let account = self
-                        .sqlite_account(management_path, accounts_dir, account_id)
+                        .sqlite_system(management_path, systems_dir, system_id)
                         .await?;
                     let mut connection = account
                         .acquire()
@@ -246,29 +255,95 @@ impl StorageDashboardApi {
                 }
                 #[cfg(not(feature = "sqlite"))]
                 {
-                    let _ = (management_path, accounts_dir, account_id, system_id, now);
+                    let _ = (management_path, systems_dir, account_id, system_id, now);
                     Ok(SystemSnapshot::default())
                 }
             }
-            DatabaseTarget::Postgres { .. } => Ok(SystemSnapshot::default()),
+            DatabaseTarget::Postgres { url } => {
+                #[cfg(feature = "postgres")]
+                {
+                    let mut connection = pvlog_storage::postgres_connection(url)
+                        .await
+                        .map_err(|_| DashboardApiError::Unavailable)?;
+                    let latest = sqlx::query(
+                        "SELECT measured_at,generation_power_watts,consumption_power_watts,\
+                         net_grid_power_watts,battery_state_basis_points::BIGINT \
+                         AS battery_state_basis_points FROM telemetry.hot_observations \
+                         WHERE account_id=$1 AND system_id=$2 ORDER BY measured_at DESC LIMIT 1",
+                    )
+                    .bind(account_id.as_uuid())
+                    .bind(system_id.as_uuid())
+                    .fetch_optional(&mut *connection)
+                    .await
+                    .map_err(|_| DashboardApiError::Unavailable)?;
+                    let accepted: i64 = sqlx::query_scalar(
+                        "SELECT COUNT(*) FROM telemetry.hot_observations \
+                         WHERE account_id=$1 AND system_id=$2 AND received_at>=$3",
+                    )
+                    .bind(account_id.as_uuid())
+                    .bind(system_id.as_uuid())
+                    .bind(now - MILLIS_PER_DAY)
+                    .fetch_one(&mut *connection)
+                    .await
+                    .map_err(|_| DashboardApiError::Unavailable)?;
+                    let coverage: Option<i64> = sqlx::query_scalar(
+                        "SELECT coverage_basis_points::BIGINT FROM telemetry.lifetime_summaries \
+                         WHERE account_id=$1 AND system_id=$2",
+                    )
+                    .bind(account_id.as_uuid())
+                    .bind(system_id.as_uuid())
+                    .fetch_optional(&mut *connection)
+                    .await
+                    .map_err(|_| DashboardApiError::Unavailable)?
+                    .flatten();
+                    connection
+                        .close()
+                        .await
+                        .map_err(|_| DashboardApiError::Unavailable)?;
+                    Ok(
+                        latest.map_or_else(SystemSnapshot::default, |row| SystemSnapshot {
+                            observed_at_epoch_millis: row.get("measured_at"),
+                            generation_watts: row.try_get("generation_power_watts").ok().flatten(),
+                            consumption_watts: row
+                                .try_get("consumption_power_watts")
+                                .ok()
+                                .flatten(),
+                            grid_watts: row.try_get("net_grid_power_watts").ok().flatten(),
+                            battery_basis_points: row
+                                .try_get("battery_state_basis_points")
+                                .ok()
+                                .flatten(),
+                            coverage_basis_points: coverage
+                                .and_then(|value| u16::try_from(value).ok())
+                                .unwrap_or_default()
+                                .min(10_000),
+                            accepted_today: u64::try_from(accepted).unwrap_or_default(),
+                        }),
+                    )
+                }
+                #[cfg(not(feature = "postgres"))]
+                {
+                    let _ = (url, account_id, system_id, now);
+                    Ok(SystemSnapshot::default())
+                }
+            }
         }
     }
 
     /// Loads the system's most recent active alerts; yields none for `PostgreSQL`.
     async fn open_alerts(
         &self,
-        account_id: AccountId,
         system_id: SystemId,
     ) -> Result<Vec<DashboardAlertResponse>, DashboardApiError> {
         match &self.target {
             DatabaseTarget::Sqlite {
                 management_path,
-                accounts_dir,
+                systems_dir,
             } => {
                 #[cfg(feature = "sqlite")]
                 {
                     let account = self
-                        .sqlite_account(management_path, accounts_dir, account_id)
+                        .sqlite_system(management_path, systems_dir, system_id)
                         .await?;
                     let mut connection = account
                         .acquire()
@@ -296,7 +371,7 @@ impl StorageDashboardApi {
                 }
                 #[cfg(not(feature = "sqlite"))]
                 {
-                    let _ = (management_path, accounts_dir, account_id, system_id);
+                    let _ = (management_path, systems_dir, account_id, system_id);
                     Ok(Vec::new())
                 }
             }
@@ -311,8 +386,7 @@ fn uuid_text(bytes: Option<&[u8]>) -> String {
     bytes
         .and_then(|value| <[u8; 16]>::try_from(value).ok())
         .map(uuid::Uuid::from_bytes)
-        .map(|value| value.to_string())
-        .unwrap_or_default()
+        .map_or_default(|value| value.to_string())
 }
 
 /// Encodes a system identifier as the 16-byte blob used by `SQLite` keys.
