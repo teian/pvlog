@@ -68,6 +68,10 @@ name = "series-scopes"
 path = "../../../tests/rust/pvlog/series_scopes.rs"
 
 [[test]]
+name = "equipment-yields"
+path = "../../../tests/rust/pvlog/equipment_yields.rs"
+
+[[test]]
 name = "data-sources"
 path = "../../../tests/rust/pvlog/data_sources.rs"
 

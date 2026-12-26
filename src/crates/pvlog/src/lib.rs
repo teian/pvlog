@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod administration;
+mod aggregate_store;
 pub mod aggregation;
 pub mod analytics;
 pub mod analytics_series;
@@ -23,6 +24,7 @@ pub mod forecasting;
 pub mod geocoding;
 pub mod history_imports;
 pub mod ingest;
+mod insight_store;
 pub mod insights;
 pub mod inverters;
 pub mod migration_cli;

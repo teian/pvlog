@@ -14,9 +14,15 @@ use chrono::{DateTime, Datelike as _, NaiveDate, TimeZone as _, Timelike as _, U
 use chrono_tz::Tz;
 use pvlog_domain::SystemId;
 use pvlog_storage::{DatabaseTarget, ManagementRepository};
-#[cfg(feature = "sqlite")]
-use sqlx::{Connection as _, Row};
+use sqlx::Connection as _;
 use thiserror::Error;
+use uuid::Uuid;
+
+#[cfg(feature = "postgres")]
+use crate::aggregate_store::PostgresAggregates;
+#[cfg(feature = "sqlite")]
+use crate::aggregate_store::SqliteAggregates;
+use crate::aggregate_store::{AggregateScope, AggregateStore, Progress, RunningRebuild};
 
 /// Stored resolutions. Quarter-hours hold barely fewer rows than the readings
 /// at the usual cadence of a few minutes, so [`quarter_hours`] works them out
@@ -51,48 +57,45 @@ impl Resolution {
 }
 
 /// One accepted observation reduced to the columns aggregates need.
-///
-/// Columns that may be empty have to be read as `Option<i64>`: `SQLite` turns a
-/// missing value read as a plain `i64` into zero instead of an error.
-#[derive(Clone, Copy, Debug)]
-struct Sample {
-    measured_at: i64,
-    generation_power_watts: Option<i64>,
-    generation_energy_wh: Option<i64>,
-    consumption_energy_wh: Option<i64>,
-    grid_import_energy_wh: Option<i64>,
-    grid_export_energy_wh: Option<i64>,
-    temperature_millidegrees_c: Option<i64>,
-    voltage_millivolts: Option<i64>,
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Sample {
+    pub(crate) measured_at: i64,
+    pub(crate) generation_power_watts: Option<i64>,
+    pub(crate) generation_energy_wh: Option<i64>,
+    pub(crate) consumption_energy_wh: Option<i64>,
+    pub(crate) grid_import_energy_wh: Option<i64>,
+    pub(crate) grid_export_energy_wh: Option<i64>,
+    pub(crate) temperature_millidegrees_c: Option<i64>,
+    pub(crate) voltage_millivolts: Option<i64>,
     /// Energy the battery held when the sample was taken.
-    battery_energy_wh: Option<i64>,
-    quality_flags: i64,
+    pub(crate) battery_energy_wh: Option<i64>,
+    pub(crate) quality_flags: i64,
 }
 
 /// Accumulated state for one local-calendar bucket.
 #[derive(Clone, Debug, Default)]
-struct Bucket {
-    start: i64,
-    end: i64,
-    generation_energy_wh: i64,
+pub(crate) struct Bucket {
+    pub(crate) start: i64,
+    pub(crate) end: i64,
+    pub(crate) generation_energy_wh: i64,
     /// Consumption and grid sums stay absent until a sample reports them: a
     /// system without a meter consumed and imported an unknown amount, not zero.
-    consumption_energy_wh: Option<i64>,
-    grid_import_energy_wh: Option<i64>,
-    grid_export_energy_wh: Option<i64>,
-    minimum_temperature: Option<i64>,
-    maximum_temperature: Option<i64>,
-    voltage_sum: i64,
-    voltage_points: i64,
+    pub(crate) consumption_energy_wh: Option<i64>,
+    pub(crate) grid_import_energy_wh: Option<i64>,
+    pub(crate) grid_export_energy_wh: Option<i64>,
+    pub(crate) minimum_temperature: Option<i64>,
+    pub(crate) maximum_temperature: Option<i64>,
+    pub(crate) voltage_sum: i64,
+    pub(crate) voltage_points: i64,
     /// Stored battery energy at the first and the last sample that reported it.
-    first_battery_energy_wh: Option<i64>,
-    last_battery_energy_wh: Option<i64>,
-    minimum_watts: Option<i64>,
-    maximum_watts: Option<i64>,
-    first_watts: Option<i64>,
-    last_watts: Option<i64>,
-    points: i64,
-    quality_flags: i64,
+    pub(crate) first_battery_energy_wh: Option<i64>,
+    pub(crate) last_battery_energy_wh: Option<i64>,
+    pub(crate) minimum_watts: Option<i64>,
+    pub(crate) maximum_watts: Option<i64>,
+    pub(crate) first_watts: Option<i64>,
+    pub(crate) last_watts: Option<i64>,
+    pub(crate) points: i64,
+    pub(crate) quality_flags: i64,
 }
 
 impl Bucket {
@@ -172,22 +175,22 @@ impl Bucket {
 
     /// Change of the energy the battery holds across the bucket: positive when
     /// it was charged. Absent when no sample reported the stored energy.
-    fn battery_energy_delta(&self) -> Option<i64> {
+    pub(crate) fn battery_energy_delta(&self) -> Option<i64> {
         Some(self.last_battery_energy_wh? - self.first_battery_energy_wh?)
     }
 
     /// Mean of the reported voltages, absent when none was reported.
-    fn mean_voltage(&self) -> Option<i64> {
+    pub(crate) fn mean_voltage(&self) -> Option<i64> {
         (self.voltage_points > 0).then(|| self.voltage_sum / self.voltage_points)
     }
 
     /// Expected sample count for the bucket at the system's reporting cadence.
-    fn expected(&self, interval_millis: i64) -> i64 {
+    pub(crate) fn expected(&self, interval_millis: i64) -> i64 {
         ((self.end - self.start) / interval_millis.max(1)).max(self.points)
     }
 
     /// Returns the share of expected samples actually received in basis points, clamped to 0..=10000.
-    fn coverage(&self, interval_millis: i64) -> i32 {
+    pub(crate) fn coverage(&self, interval_millis: i64) -> i32 {
         let expected = self.expected(interval_millis);
         if expected <= 0 {
             return 0;
@@ -228,47 +231,50 @@ pub async fn run_cycle(
     Ok(report)
 }
 
-/// Rebuilds the plant-wide rollups and summaries of every system once.
+/// Rebuilds the plant-wide, inverter and string aggregates of every system once.
 async fn plant_cycle(
     target: &DatabaseTarget,
     management: &dyn ManagementRepository,
 ) -> Result<AggregationReport, AggregationError> {
     let mut report = AggregationReport::default();
-    let DatabaseTarget::Sqlite {
-        management_path,
-        systems_dir,
-    } = target
-    else {
-        // Plant-wide aggregation from readings is not implemented for
-        // PostgreSQL yet; channel aggregates are.
-        return Ok(report);
-    };
-    #[cfg(not(feature = "sqlite"))]
-    {
-        let _ = (management_path, systems_dir, management);
-        return Ok(report);
-    }
-    #[cfg(feature = "sqlite")]
-    {
-        let router = pvlog_storage::SqliteSystemPoolRouter::shared(
-            management_path.clone(),
-            systems_dir.clone(),
-        )
+    let systems = management
+        .registered_systems()
+        .await
         .map_err(|_| AggregationError::Unavailable)?;
-        for system in management
-            .registered_systems()
-            .await
-            .map_err(|_| AggregationError::Unavailable)?
-        {
-            // A system whose database is not routable is left for a later
-            // cycle; it must not hold back the other systems.
-            let Ok(database) = router.route(system.system_id).await else {
-                continue;
-            };
-            report.merge(rebuild_system(&database, system.system_id).await?);
+    match target {
+        DatabaseTarget::Sqlite {
+            management_path,
+            systems_dir,
+        } => {
+            #[cfg(feature = "sqlite")]
+            {
+                let router = pvlog_storage::SqliteSystemPoolRouter::shared(
+                    management_path.clone(),
+                    systems_dir.clone(),
+                )
+                .map_err(|_| AggregationError::Unavailable)?;
+                for system in systems {
+                    // A system whose database is not routable is left for a
+                    // later cycle; it must not hold back the other systems.
+                    let Ok(database) = router.route(system.system_id).await else {
+                        continue;
+                    };
+                    report.merge(rebuild_sqlite(&database, system.system_id).await?);
+                }
+            }
+            #[cfg(not(feature = "sqlite"))]
+            let _ = (management_path, systems_dir, systems);
         }
-        Ok(report)
+        DatabaseTarget::Postgres { url } => {
+            #[cfg(feature = "postgres")]
+            for system in systems {
+                report.merge(rebuild_postgres(url, system.account_id, system.system_id).await?);
+            }
+            #[cfg(not(feature = "postgres"))]
+            let _ = (url, systems);
+        }
     }
+    Ok(report)
 }
 
 /// Counts produced by one aggregation cycle.
@@ -290,128 +296,60 @@ impl AggregationReport {
     }
 }
 
-/// Rebuilds the rollups and daily summaries of one system for one local year of
-/// its pending range and records where the next cycle continues; see
-/// [`rebuild_run`] for what is pending.
+/// Rebuilds the next local year of a system in its `SQLite` database.
 #[cfg(feature = "sqlite")]
-async fn rebuild_system(
-    account: &pvlog_storage::RoutedSqliteSystem,
+async fn rebuild_sqlite(
+    database: &pvlog_storage::RoutedSqliteSystem,
     system_id: SystemId,
 ) -> Result<AggregationReport, AggregationError> {
-    let mut connection = account
+    let system = system_id.as_uuid();
+    let mut connection = database
         .acquire()
         .await
         .map_err(|_| AggregationError::Unavailable)?;
-    let blob = system_id.as_uuid().as_bytes().to_vec();
-
-    let Some(system) =
-        sqlx::query("SELECT timezone,status_interval_seconds FROM systems WHERE id=?")
-            .bind(blob.clone())
-            .fetch_optional(&mut *connection)
-            .await
-            .map_err(|_| AggregationError::Unavailable)?
-    else {
+    let mut store = SqliteAggregates::new(&mut connection, system.as_bytes());
+    let Some(rebuild) = next_rebuild(&mut store).await? else {
         return Ok(AggregationReport::default());
     };
-    let timezone: String = system.get("timezone");
-    let zone: Tz = timezone.parse().map_err(|_| AggregationError::Timezone)?;
-    let interval_millis: i64 = system
-        .get::<i64, _>("status_interval_seconds")
-        .saturating_mul(1_000);
-
-    let Some(run) = rebuild_run(&mut connection, &blob, zone).await? else {
-        return Ok(AggregationReport::default());
-    };
-    // One local year at a time, each in its own transaction: a rebuild of years
-    // of history neither holds everything in memory nor writes it in one go.
-    // Within the year the readings are read one local day at a time; the
-    // months and the year grow from the days and are written at the end.
-    let chunk_end = next_year_start(zone, run.next_start)?.min(run.range_end);
-    let context = |scope_kind: &'static str, scope_id: Vec<u8>| AggregateContext {
-        blob: blob.clone(),
-        scope_kind,
-        scope_id,
-        timezone: timezone.clone(),
-        zone,
-        interval_millis,
-        calculated_at: run.calculated_at,
-    };
-    let mut report = AggregationReport::default();
-    let mut transaction = connection
-        .begin()
-        .await
-        .map_err(|_| AggregationError::Unavailable)?;
-    let mut coarse: BTreeMap<(&'static str, Vec<u8>), CoarseBuckets> = BTreeMap::new();
-    let mut day_from = run.next_start;
-    while day_from < chunk_end {
-        let (_, _, day_end) = window(zone, Resolution::Day, local_time(zone, day_from)?)?;
-        let day_to = day_end.min(chunk_end);
-        let touched = day_to > run.touched.0 && day_from < run.touched.1;
-        if let Some(samples) = plant_samples(&mut transaction, &blob, day_from, day_to).await? {
-            report.systems_rebuilt = 1;
-            // The system bucket keeps using the plant-wide columns; per-string
-            // buckets come from the channels bound to each string, and an
-            // inverter is the sum of the strings beneath it.
-            let scopes =
-                metered_scopes(&mut transaction, &blob, day_from, day_to, interval_millis).await?;
-            for (scope_kind, scope_id, scope_samples) in
-                std::iter::once(("system", blob.clone(), samples)).chain(scopes)
-            {
-                let written = write_aggregates(
-                    &mut transaction,
-                    &context(scope_kind, scope_id.clone()),
-                    &scope_samples,
-                    coarse.entry((scope_kind, scope_id)).or_default(),
-                    touched,
-                )
-                .await?;
-                report.merge(written);
-            }
-        }
-        day_from = day_to;
-    }
-    for ((scope_kind, scope_id), buckets) in coarse {
-        let rollups: Vec<(Resolution, Bucket)> = buckets.0.into_values().collect();
-        write_rollups(&mut transaction, &context(scope_kind, scope_id), &rollups).await?;
-        report.rollups_written += u64::try_from(rollups.len()).unwrap_or(u64::MAX);
-    }
-    if chunk_end < run.range_end {
-        sqlx::query(
-            "INSERT INTO aggregation_progress (system_id,next_start,range_end,calculated_at) \
-             VALUES (?,?,?,?) ON CONFLICT(system_id) DO UPDATE SET next_start=excluded.next_start",
-        )
-        .bind(blob.clone())
-        .bind(chunk_end)
-        .bind(run.range_end)
-        .bind(run.calculated_at)
-        .execute(&mut *transaction)
-        .await
-        .map_err(|_| AggregationError::Unavailable)?;
-    } else {
-        sqlx::query("DELETE FROM aggregation_progress WHERE system_id=?")
-            .bind(blob.clone())
-            .execute(&mut *transaction)
-            .await
-            .map_err(|_| AggregationError::Unavailable)?;
-        rebuild_lifetime(&mut transaction, &blob, run.calculated_at).await?;
-    }
-    transaction
-        .commit()
-        .await
-        .map_err(|_| AggregationError::Unavailable)?;
+    let mut transaction = connection.begin().await?;
+    let mut store = SqliteAggregates::new(&mut transaction, system.as_bytes());
+    let report = rebuild_year(&mut store, system, &rebuild).await?;
+    transaction.commit().await?;
     Ok(report)
 }
 
-/// Where a rebuild of a system's aggregates stands.
-#[cfg(feature = "sqlite")]
-struct RebuildRun {
-    /// Start of the next local year to rebuild.
-    next_start: i64,
-    /// End of the last local year to rebuild.
-    range_end: i64,
-    /// Time stamped on everything the rebuild writes; readings received later
-    /// are pending for the next rebuild.
-    calculated_at: i64,
+/// Rebuilds the next local year of a system in the `PostgreSQL` database.
+#[cfg(feature = "postgres")]
+async fn rebuild_postgres(
+    url: &str,
+    account_id: pvlog_domain::AccountId,
+    system_id: SystemId,
+) -> Result<AggregationReport, AggregationError> {
+    let (account, system) = (account_id.as_uuid(), system_id.as_uuid());
+    let mut connection = pvlog_storage::postgres_connection(url).await?;
+    let mut store = PostgresAggregates::new(&mut connection, account, system);
+    let Some(rebuild) = next_rebuild(&mut store).await? else {
+        return Ok(AggregationReport::default());
+    };
+    // Outside the transaction: creating a partition locks the whole table.
+    store
+        .prepare_partitions(rebuild.run.next_start, rebuild.year_end)
+        .await?;
+    let mut transaction = connection.begin().await?;
+    let mut store = PostgresAggregates::new(&mut transaction, account, system);
+    let report = rebuild_year(&mut store, system, &rebuild).await?;
+    transaction.commit().await?;
+    Ok(report)
+}
+
+/// One local year of a system's aggregates that is due.
+struct Rebuild {
+    timezone: String,
+    zone: Tz,
+    interval_millis: i64,
+    run: RunningRebuild,
+    /// End of the local year this cycle rebuilds.
+    year_end: i64,
     /// Local days that received readings, as `[start, end)`. Outside them the
     /// hour and day aggregates are already current; their readings are still
     /// read for the month and year they belong to.
@@ -421,82 +359,122 @@ struct RebuildRun {
 /// Continues the running rebuild of a system, or starts one for the local
 /// years touched by readings received since the last rebuild, or by every
 /// reading after a channel binding changed. `None` when nothing is pending.
-#[cfg(feature = "sqlite")]
-async fn rebuild_run(
-    connection: &mut sqlx::SqliteConnection,
-    blob: &[u8],
-    zone: Tz,
-) -> Result<Option<RebuildRun>, AggregationError> {
-    if let Some(row) = sqlx::query(
-        "SELECT next_start,range_end,calculated_at FROM aggregation_progress WHERE system_id=?",
-    )
-    .bind(blob.to_vec())
-    .fetch_optional(&mut *connection)
-    .await
-    .map_err(|_| AggregationError::Unavailable)?
-    {
-        let (next_start, range_end) = (row.get("next_start"), row.get("range_end"));
-        return Ok(Some(RebuildRun {
-            next_start,
-            range_end,
-            calculated_at: row.get("calculated_at"),
-            touched: (next_start, range_end),
-        }));
-    }
-    let watermark: Option<i64> = sqlx::query_scalar(
-        "SELECT MAX(calculated_at) FROM telemetry_rollups WHERE system_id=? AND scope_kind='system'",
-    )
-    .bind(blob.to_vec())
-    .fetch_one(&mut *connection)
-    .await
-    .map_err(|_| AggregationError::Unavailable)?;
-    // A binding changed after the last rebuild re-attributes history, so every
-    // retained observation is pending again, not only the newly received ones.
-    let rebound: Option<i64> =
-        sqlx::query_scalar("SELECT MAX(updated_at) FROM channel_definitions WHERE system_id=?")
-            .bind(blob.to_vec())
-            .fetch_one(&mut *connection)
-            .await
-            .map_err(|_| AggregationError::Unavailable)?;
-    let watermark = match (watermark, rebound) {
-        (Some(built), Some(changed)) if changed > built => None,
-        (built, _) => built,
-    };
-    let pending: Option<(Option<i64>, Option<i64>)> = sqlx::query(
-        "SELECT MIN(measured_at) AS first, MAX(measured_at) AS last FROM telemetry_hot \
-         WHERE system_id=? AND received_at>?",
-    )
-    .bind(blob.to_vec())
-    .bind(watermark.unwrap_or(i64::MIN))
-    .fetch_optional(&mut *connection)
-    .await
-    .map_err(|_| AggregationError::Unavailable)?
-    .map(|row| {
-        (
-            row.try_get("first").ok().flatten(),
-            row.try_get("last").ok().flatten(),
-        )
-    });
-    let (Some(Some(first)), Some(Some(last))) = (
-        pending.map(|(first, _)| first),
-        pending.map(|(_, last)| last),
-    ) else {
+async fn next_rebuild(store: &mut dyn AggregateStore) -> Result<Option<Rebuild>, AggregationError> {
+    let Some(settings) = store.settings().await? else {
         return Ok(None);
     };
-    // Yearly buckets are the coarsest, so whole local years cover every finer
-    // bucket the touched observations belong to.
-    let (_, first_day, _) = window(zone, Resolution::Day, local_time(zone, first)?)?;
-    let (_, _, last_day_end) = window(zone, Resolution::Day, local_time(zone, last)?)?;
-    Ok(Some(RebuildRun {
-        next_start: year_start(zone, first)?,
-        range_end: next_year_start(zone, last)?,
-        calculated_at: Utc::now().timestamp_millis(),
-        touched: (first_day, last_day_end),
+    let zone: Tz = settings
+        .timezone
+        .parse()
+        .map_err(|_| AggregationError::Timezone)?;
+    let (run, touched) = match store.progress().await? {
+        Progress::Running(run) => (run, (run.next_start, run.range_end)),
+        Progress::Built(built) => {
+            // A binding changed after the last rebuild re-attributes history,
+            // so every retained observation is pending again, not only the
+            // newly received ones.
+            let changed = store.channels_changed_at().await?;
+            let current = built.filter(|built| changed.is_none_or(|changed| changed <= *built));
+            let Some((first, last)) = store.readings_received_after(current).await? else {
+                return Ok(None);
+            };
+            // Yearly buckets are the coarsest, so whole local years cover every
+            // finer bucket the touched observations belong to.
+            let (_, first_day, _) = window(zone, Resolution::Day, local_time(zone, first)?)?;
+            let (_, _, last_day_end) = window(zone, Resolution::Day, local_time(zone, last)?)?;
+            let run = RunningRebuild {
+                next_start: year_start(zone, first)?,
+                range_end: next_year_start(zone, last)?,
+                calculated_at: Utc::now().timestamp_millis(),
+            };
+            (run, (first_day, last_day_end))
+        }
+    };
+    Ok(Some(Rebuild {
+        timezone: settings.timezone,
+        zone,
+        interval_millis: settings.interval_millis,
+        run,
+        year_end: next_year_start(zone, run.next_start)?.min(run.range_end),
+        touched,
     }))
 }
 
+/// Rebuilds the rollups and daily summaries of one system for one local year
+/// and records where the next cycle continues.
+///
+/// Each year is one transaction: a rebuild of years of history neither holds
+/// everything in memory nor writes it in one go. Within the year the readings
+/// are read one local day at a time; the months and the year grow from the
+/// days and are written at the end.
+async fn rebuild_year(
+    store: &mut dyn AggregateStore,
+    system: Uuid,
+    rebuild: &Rebuild,
+) -> Result<AggregationReport, AggregationError> {
+    let Rebuild {
+        zone,
+        interval_millis,
+        run,
+        year_end,
+        touched,
+        ..
+    } = *rebuild;
+    let scope = |kind: &'static str, id: Uuid| AggregateScope {
+        kind,
+        id,
+        timezone: &rebuild.timezone,
+        interval_millis,
+        calculated_at: run.calculated_at,
+    };
+    let mut report = AggregationReport::default();
+    let mut coarse: BTreeMap<(&'static str, Uuid), CoarseBuckets> = BTreeMap::new();
+    let mut day_from = run.next_start;
+    while day_from < year_end {
+        let (_, _, day_end) = window(zone, Resolution::Day, local_time(zone, day_from)?)?;
+        let day_to = day_end.min(year_end);
+        let received = day_to > touched.0 && day_from < touched.1;
+        let samples = store.plant_samples(day_from, day_to).await?;
+        if !samples.is_empty() {
+            report.systems_rebuilt = 1;
+            // The system bucket keeps using the plant-wide columns; per-string
+            // buckets come from the channels bound to each string, and an
+            // inverter is the sum of the strings beneath it.
+            let scopes = metered_scopes(store, day_from, day_to, interval_millis).await?;
+            for (kind, id, samples) in std::iter::once(("system", system, samples)).chain(scopes) {
+                let written = write_aggregates(
+                    store,
+                    zone,
+                    &scope(kind, id),
+                    &samples,
+                    coarse.entry((kind, id)).or_default(),
+                    received,
+                )
+                .await?;
+                report.merge(written);
+            }
+        }
+        day_from = day_to;
+    }
+    for ((kind, id), buckets) in coarse {
+        let rollups: Vec<(Resolution, Bucket)> = buckets.0.into_values().collect();
+        store.write_rollups(&scope(kind, id), &rollups).await?;
+        report.rollups_written += u64::try_from(rollups.len()).unwrap_or(u64::MAX);
+    }
+    if year_end < run.range_end {
+        store
+            .continue_later(RunningRebuild {
+                next_start: year_end,
+                ..run
+            })
+            .await?;
+    } else {
+        store.complete(run.calculated_at).await?;
+    }
+    Ok(report)
+}
+
 /// One quarter-hour of a scope, worked out from the stored readings.
-#[cfg(feature = "sqlite")]
 #[derive(Clone, Copy, Debug)]
 pub struct QuarterHour {
     pub start: i64,
@@ -513,9 +491,8 @@ pub struct QuarterHour {
     pub coverage_basis_points: i32,
 }
 
-/// Works out the quarter-hours of one scope that start in `[from, to)`,
-/// oldest first, from the same readings and in the same way as the stored
-/// rollups of the other resolutions.
+/// Works out the quarter-hours of one scope that start in `[from, to)`, oldest
+/// first, from the readings in a system's `SQLite` database.
 ///
 /// # Errors
 ///
@@ -529,36 +506,61 @@ pub async fn quarter_hours(
     from: i64,
     to: i64,
 ) -> Result<Vec<QuarterHour>, AggregationError> {
+    let scope_id = Uuid::from_slice(scope_id).map_err(|_| AggregationError::Unavailable)?;
+    let mut store = SqliteAggregates::new(connection, system);
+    scope_quarter_hours(&mut store, scope_kind, scope_id, from, to).await
+}
+
+/// Works out the quarter-hours of one scope that start in `[from, to)`, oldest
+/// first, from the readings in the `PostgreSQL` database.
+///
+/// # Errors
+///
+/// Returns an error when the readings or the system's timezone cannot be read.
+#[cfg(feature = "postgres")]
+pub async fn postgres_quarter_hours(
+    connection: &mut sqlx::PgConnection,
+    account_id: pvlog_domain::AccountId,
+    system_id: SystemId,
+    scope_kind: &str,
+    scope_id: Uuid,
+    from: i64,
+    to: i64,
+) -> Result<Vec<QuarterHour>, AggregationError> {
+    let mut store = PostgresAggregates::new(connection, account_id.as_uuid(), system_id.as_uuid());
+    scope_quarter_hours(&mut store, scope_kind, scope_id, from, to).await
+}
+
+/// Works out the quarter-hours of one scope that start in `[from, to)`,
+/// oldest first, from the same readings and in the same way as the stored
+/// rollups of the other resolutions.
+async fn scope_quarter_hours(
+    store: &mut dyn AggregateStore,
+    scope_kind: &str,
+    scope_id: Uuid,
+    from: i64,
+    to: i64,
+) -> Result<Vec<QuarterHour>, AggregationError> {
     if to <= from {
         return Ok(Vec::new());
     }
-    let Some(settings) =
-        sqlx::query("SELECT timezone,status_interval_seconds FROM systems WHERE id=?")
-            .bind(system.to_vec())
-            .fetch_optional(&mut *connection)
-            .await
-            .map_err(|_| AggregationError::Unavailable)?
-    else {
+    let Some(settings) = store.settings().await? else {
         return Ok(Vec::new());
     };
     let zone: Tz = settings
-        .get::<String, _>("timezone")
+        .timezone
         .parse()
         .map_err(|_| AggregationError::Timezone)?;
-    let interval_millis = settings
-        .get::<i64, _>("status_interval_seconds")
-        .saturating_mul(1_000);
+    let interval_millis = settings.interval_millis;
     // The last quarter-hour that starts in the range is read whole.
     let (_, _, end) = window(zone, Resolution::FifteenMinutes, local_time(zone, to - 1)?)?;
     let samples = if scope_kind == "system" {
-        plant_samples(connection, system, from, end)
-            .await?
-            .unwrap_or_default()
+        store.plant_samples(from, end).await?
     } else {
-        metered_scopes(connection, system, from, end, interval_millis)
+        metered_scopes(store, from, end, interval_millis)
             .await?
             .into_iter()
-            .find(|(kind, id, _)| *kind == scope_kind && id.as_slice() == scope_id)
+            .find(|(kind, id, _)| *kind == scope_kind && *id == scope_id)
             .map_or_default(|(_, _, samples)| samples)
     };
     Ok(bucket_samples(zone, Resolution::FifteenMinutes, &samples)?
@@ -582,52 +584,6 @@ pub async fn quarter_hours(
         .collect())
 }
 
-/// Reads the plant-wide observation columns for one range.
-///
-/// Returns `None` when the range holds no observation at all, so the caller can
-/// stop before touching any aggregate.
-#[cfg(feature = "sqlite")]
-async fn plant_samples(
-    connection: &mut sqlx::SqliteConnection,
-    system: &[u8],
-    start: i64,
-    end: i64,
-) -> Result<Option<Vec<Sample>>, AggregationError> {
-    let rows = sqlx::query(
-        "SELECT measured_at,generation_power_watts,generation_energy_wh,consumption_energy_wh,\
-         grid_import_energy_wh,grid_export_energy_wh,temperature_millidegrees_c,voltage_millivolts,battery_energy_wh,quality_flags FROM telemetry_hot WHERE system_id=? AND measured_at>=? AND measured_at<? \
-         ORDER BY measured_at",
-    )
-    .bind(system.to_vec())
-    .bind(start)
-    .bind(end)
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(|_| AggregationError::Unavailable)?;
-    if rows.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(
-        rows.iter()
-            .map(|row| Sample {
-                measured_at: row.get("measured_at"),
-                generation_power_watts: row.try_get("generation_power_watts").ok().flatten(),
-                generation_energy_wh: row.try_get("generation_energy_wh").ok().flatten(),
-                consumption_energy_wh: row.try_get("consumption_energy_wh").ok().flatten(),
-                grid_import_energy_wh: row.try_get("grid_import_energy_wh").ok().flatten(),
-                grid_export_energy_wh: row.try_get("grid_export_energy_wh").ok().flatten(),
-                temperature_millidegrees_c: row
-                    .try_get("temperature_millidegrees_c")
-                    .ok()
-                    .flatten(),
-                voltage_millivolts: row.try_get("voltage_millivolts").ok().flatten(),
-                battery_energy_wh: row.try_get("battery_energy_wh").ok().flatten(),
-                quality_flags: row.try_get("quality_flags").unwrap_or_default(),
-            })
-            .collect(),
-    ))
-}
-
 /// Collects one sample series per metered string and per inverter above them.
 ///
 /// Only DC power channels count: channels in watts that are averaged over a
@@ -638,80 +594,43 @@ async fn plant_samples(
 /// A channel is bound either to a string or to the tracker it was measured at.
 /// Both add to their inverter. A tracker's power is not split among the
 /// strings connected to it, because several of them may share one tracker.
-#[cfg(feature = "sqlite")]
 async fn metered_scopes(
-    connection: &mut sqlx::SqliteConnection,
-    system: &[u8],
+    store: &mut dyn AggregateStore,
     start: i64,
     end: i64,
     interval_millis: i64,
-) -> Result<Vec<(&'static str, Vec<u8>, Vec<Sample>)>, AggregationError> {
-    let rows = sqlx::query(
-        "SELECT p.id AS string_id,COALESCE(p.inverter_id,t.inverter_id) AS inverter_id,\
-         h.measured_at AS measured_at,SUM(v.integer_value) AS power,\
-         MAX(h.quality_flags) AS quality_flags \
-         FROM telemetry_hot_extended_values v \
-         JOIN telemetry_hot h ON h.observation_id=v.observation_id \
-         JOIN channel_definitions c ON c.id=v.channel_id \
-         LEFT JOIN pv_strings p ON c.target_kind='string' AND p.id=c.target_id \
-         LEFT JOIN inverter_trackers t ON c.target_kind='tracker' AND t.id=c.target_id \
-         WHERE h.system_id=? AND h.measured_at>=? AND h.measured_at<? \
-         AND c.lifecycle='active' AND c.unit='W' AND c.aggregation='mean' \
-         AND (p.id IS NOT NULL OR t.id IS NOT NULL) \
-         GROUP BY c.target_id,h.measured_at ORDER BY c.target_id,h.measured_at",
-    )
-    .bind(system.to_vec())
-    .bind(start)
-    .bind(end)
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(|_| AggregationError::Unavailable)?;
-
-    let mut strings: BTreeMap<Vec<u8>, Vec<Sample>> = BTreeMap::new();
-    let mut inverters: BTreeMap<Vec<u8>, BTreeMap<i64, Sample>> = BTreeMap::new();
-    for row in &rows {
-        let string_id: Option<Vec<u8>> = row.get("string_id");
-        let inverter_id: Vec<u8> = row.get("inverter_id");
-        let measured_at: i64 = row.get("measured_at");
-        let power: Option<i64> = row.try_get("power").ok().flatten();
-        let sample = Sample {
-            measured_at,
-            generation_power_watts: power,
-            generation_energy_wh: power.map(|watts| interval_energy(watts, interval_millis)),
-            consumption_energy_wh: None,
-            grid_import_energy_wh: None,
-            grid_export_energy_wh: None,
-            temperature_millidegrees_c: None,
-            voltage_millivolts: None,
-            battery_energy_wh: None,
-            quality_flags: row.try_get("quality_flags").unwrap_or_default(),
-        };
-        if let Some(string_id) = string_id {
-            strings.entry(string_id).or_default().push(sample);
+) -> Result<Vec<(&'static str, Uuid, Vec<Sample>)>, AggregationError> {
+    let mut strings: BTreeMap<Uuid, Vec<Sample>> = BTreeMap::new();
+    let mut inverters: BTreeMap<Uuid, BTreeMap<i64, Sample>> = BTreeMap::new();
+    for reading in store.metered_readings(start, end).await? {
+        let energy = reading
+            .power_watts
+            .map(|watts| interval_energy(watts, interval_millis));
+        if let Some(string_id) = reading.string_id {
+            strings.entry(string_id).or_default().push(Sample {
+                measured_at: reading.measured_at,
+                generation_power_watts: reading.power_watts,
+                generation_energy_wh: energy,
+                quality_flags: reading.quality_flags,
+                ..Sample::default()
+            });
         }
-        let bucket = inverters.entry(inverter_id).or_default();
-        let merged = bucket.entry(measured_at).or_insert(Sample {
-            measured_at,
-            generation_power_watts: Some(0),
-            generation_energy_wh: Some(0),
-            consumption_energy_wh: None,
-            grid_import_energy_wh: None,
-            grid_export_energy_wh: None,
-            temperature_millidegrees_c: None,
-            voltage_millivolts: None,
-            battery_energy_wh: None,
-            quality_flags: 0,
-        });
-        merged.generation_power_watts =
-            Some(merged.generation_power_watts.unwrap_or_default() + power.unwrap_or_default());
-        merged.generation_energy_wh = Some(
-            merged.generation_energy_wh.unwrap_or_default()
-                + sample.generation_energy_wh.unwrap_or_default(),
-        );
-        merged.quality_flags |= sample.quality_flags;
+        let merged = inverters
+            .entry(reading.inverter_id)
+            .or_default()
+            .entry(reading.measured_at)
+            .or_insert(Sample {
+                measured_at: reading.measured_at,
+                generation_power_watts: Some(0),
+                generation_energy_wh: Some(0),
+                ..Sample::default()
+            });
+        add(&mut merged.generation_power_watts, reading.power_watts);
+        add(&mut merged.generation_energy_wh, energy);
+        merged.quality_flags |= reading.quality_flags;
     }
 
-    let mut scopes: Vec<(&'static str, Vec<u8>, Vec<Sample>)> = strings
+    let mut scopes: Vec<(&'static str, Uuid, Vec<Sample>)> = strings
         .into_iter()
         .map(|(id, samples)| ("string", id, samples))
         .collect();
@@ -728,39 +647,26 @@ const fn interval_energy(watts: i64, interval_millis: i64) -> i64 {
     watts * interval_millis / 3_600_000
 }
 
-/// Everything the aggregate writers need beyond the samples themselves.
-#[cfg(feature = "sqlite")]
-struct AggregateContext {
-    blob: Vec<u8>,
-    scope_kind: &'static str,
-    scope_id: Vec<u8>,
-    timezone: String,
-    zone: Tz,
-    interval_millis: i64,
-    calculated_at: i64,
-}
-
 /// The month and year buckets of one scope, growing day by day.
-#[cfg(feature = "sqlite")]
 #[derive(Default)]
 struct CoarseBuckets(BTreeMap<(&'static str, i64, String), (Resolution, Bucket)>);
 
 /// Folds a day's samples into the month and year buckets written once the
 /// year is done and, for a day that received readings, writes its
 /// hour and day rollups plus the daily summaries they imply.
-#[cfg(feature = "sqlite")]
 async fn write_aggregates(
-    connection: &mut sqlx::SqliteConnection,
-    context: &AggregateContext,
+    store: &mut dyn AggregateStore,
+    zone: Tz,
+    scope: &AggregateScope<'_>,
     samples: &[Sample],
     coarse: &mut CoarseBuckets,
-    touched: bool,
+    received: bool,
 ) -> Result<AggregationReport, AggregationError> {
     let mut report = AggregationReport::default();
     let mut daily: BTreeMap<String, Bucket> = BTreeMap::new();
     let mut rollups: Vec<(Resolution, Bucket)> = Vec::new();
     for resolution in RESOLUTIONS {
-        for ((start, label), bucket) in bucket_samples(context.zone, resolution, samples)? {
+        for ((start, label), bucket) in bucket_samples(zone, resolution, samples)? {
             match resolution {
                 Resolution::Month | Resolution::Year => {
                     coarse
@@ -779,226 +685,20 @@ async fn write_aggregates(
             }
         }
     }
-    if !touched {
+    if !received {
         return Ok(report);
     }
-    write_rollups(&mut *connection, context, &rollups).await?;
+    store.write_rollups(scope, &rollups).await?;
     report.rollups_written += u64::try_from(rollups.len()).unwrap_or(u64::MAX);
     // Daily and lifetime summaries describe the plant, so only the system scope
     // contributes to them; per-string totals live in the rollups.
-    if context.scope_kind == "system" {
+    if scope.kind == "system" {
         for (local_date, bucket) in &daily {
-            write_daily_summary(&mut *connection, context, local_date, bucket).await?;
+            store.write_daily_summary(scope, local_date, bucket).await?;
             report.daily_summaries_written += 1;
         }
     }
     Ok(report)
-}
-
-/// Inserts or updates the rollup rows of buckets of one scope, many rows per
-/// statement.
-#[cfg(feature = "sqlite")]
-async fn write_rollups(
-    connection: &mut sqlx::SqliteConnection,
-    context: &AggregateContext,
-    rollups: &[(Resolution, Bucket)],
-) -> Result<(), AggregationError> {
-    // 24 bound values a row stays well below the parameters SQLite allows.
-    const ROWS_PER_STATEMENT: usize = 400;
-    for chunk in rollups.chunks(ROWS_PER_STATEMENT) {
-        let mut statement = sqlx::QueryBuilder::new(
-            "INSERT INTO telemetry_rollups (system_id,scope_kind,scope_id,resolution,\
-             bucket_start,bucket_end,timezone,generation,source_generation,point_count,\
-             expected_count,generation_energy_sum_wh,consumption_energy_sum_wh,\
-             generation_power_min_watts,generation_power_max_watts,\
-             generation_power_first_watts,generation_power_last_watts,\
-             quality_flags,coverage_basis_points,calculated_at,\
-             grid_import_energy_sum_wh,grid_export_energy_sum_wh,\
-             temperature_min_millidegrees_c,temperature_max_millidegrees_c,\
-             voltage_mean_millivolts,battery_energy_delta_wh) ",
-        );
-        statement.push_values(chunk, |mut row, (resolution, bucket)| {
-            row.push_bind(context.blob.clone())
-                .push_bind(context.scope_kind)
-                .push_bind(context.scope_id.clone())
-                .push_bind(resolution.name())
-                .push_bind(bucket.start)
-                .push_bind(bucket.end)
-                .push_bind(context.timezone.clone())
-                .push("1")
-                .push("1")
-                .push_bind(bucket.points)
-                .push_bind(bucket.expected(context.interval_millis))
-                .push_bind(bucket.generation_energy_wh)
-                .push_bind(bucket.consumption_energy_wh)
-                .push_bind(bucket.minimum_watts)
-                .push_bind(bucket.maximum_watts)
-                .push_bind(bucket.first_watts)
-                .push_bind(bucket.last_watts)
-                .push_bind(bucket.quality_flags)
-                .push_bind(bucket.coverage(context.interval_millis))
-                .push_bind(context.calculated_at)
-                .push_bind(bucket.grid_import_energy_wh)
-                .push_bind(bucket.grid_export_energy_wh)
-                .push_bind(bucket.minimum_temperature)
-                .push_bind(bucket.maximum_temperature)
-                .push_bind(bucket.mean_voltage())
-                .push_bind(bucket.battery_energy_delta());
-        });
-        statement.push(
-            " ON CONFLICT(system_id,scope_kind,scope_id,resolution,bucket_start,generation) \
-             DO UPDATE SET \
-             bucket_end=excluded.bucket_end,point_count=excluded.point_count,\
-             expected_count=excluded.expected_count,\
-             generation_energy_sum_wh=excluded.generation_energy_sum_wh,\
-             consumption_energy_sum_wh=excluded.consumption_energy_sum_wh,\
-             generation_power_min_watts=excluded.generation_power_min_watts,\
-             generation_power_max_watts=excluded.generation_power_max_watts,\
-             generation_power_first_watts=excluded.generation_power_first_watts,\
-             generation_power_last_watts=excluded.generation_power_last_watts,\
-             quality_flags=excluded.quality_flags,\
-             coverage_basis_points=excluded.coverage_basis_points,\
-             calculated_at=excluded.calculated_at,\
-             grid_import_energy_sum_wh=excluded.grid_import_energy_sum_wh,\
-             grid_export_energy_sum_wh=excluded.grid_export_energy_sum_wh,\
-             temperature_min_millidegrees_c=excluded.temperature_min_millidegrees_c,\
-             temperature_max_millidegrees_c=excluded.temperature_max_millidegrees_c,\
-             voltage_mean_millivolts=excluded.voltage_mean_millivolts,\
-             battery_energy_delta_wh=excluded.battery_energy_delta_wh",
-        );
-        statement
-            .build()
-            .execute(&mut *connection)
-            .await
-            .map_err(|_| AggregationError::Unavailable)?;
-    }
-    Ok(())
-}
-
-/// Inserts or updates the system's daily summary for a local date.
-#[cfg(feature = "sqlite")]
-async fn write_daily_summary(
-    connection: &mut sqlx::SqliteConnection,
-    context: &AggregateContext,
-    local_date: &str,
-    bucket: &Bucket,
-) -> Result<(), AggregationError> {
-    sqlx::query(
-        "INSERT INTO system_daily_summaries (system_id,local_date,timezone,generation,\
-         generation_energy_wh,consumption_energy_wh,peak_generation_power_watts,\
-         coverage_basis_points,quality_flags,calculated_at,\
-         grid_import_energy_wh,grid_export_energy_wh) VALUES (?,?,?,1,?,?,?,?,?,?,?,?) \
-         ON CONFLICT(system_id,local_date,generation) DO UPDATE SET \
-         grid_import_energy_wh=excluded.grid_import_energy_wh,\
-         grid_export_energy_wh=excluded.grid_export_energy_wh,\
-         generation_energy_wh=excluded.generation_energy_wh,\
-         consumption_energy_wh=excluded.consumption_energy_wh,\
-         peak_generation_power_watts=excluded.peak_generation_power_watts,\
-         coverage_basis_points=excluded.coverage_basis_points,\
-         quality_flags=excluded.quality_flags,calculated_at=excluded.calculated_at",
-    )
-    .bind(context.blob.clone())
-    .bind(local_date)
-    .bind(&context.timezone)
-    .bind(bucket.generation_energy_wh)
-    .bind(bucket.consumption_energy_wh)
-    .bind(bucket.maximum_watts)
-    .bind(bucket.coverage(context.interval_millis))
-    .bind(bucket.quality_flags)
-    .bind(context.calculated_at)
-    .bind(bucket.grid_import_energy_wh)
-    .bind(bucket.grid_export_energy_wh)
-    .execute(connection)
-    .await
-    .map_err(|_| AggregationError::Unavailable)?;
-    Ok(())
-}
-
-/// Recomputes the lifetime summary from every stored daily summary.
-#[cfg(feature = "sqlite")]
-async fn rebuild_lifetime(
-    connection: &mut sqlx::SqliteConnection,
-    blob: &[u8],
-    calculated_at: i64,
-) -> Result<(), AggregationError> {
-    let Some(totals) = sqlx::query(
-        "SELECT SUM(generation_energy_wh) AS generation,SUM(consumption_energy_wh) AS consumption,\
-         SUM(grid_import_energy_wh) AS grid_import,SUM(grid_export_energy_wh) AS grid_export,\
-         AVG(coverage_basis_points) AS coverage FROM system_daily_summaries WHERE system_id=?",
-    )
-    .bind(blob.to_vec())
-    .fetch_optional(&mut *connection)
-    .await
-    .map_err(|_| AggregationError::Unavailable)?
-    else {
-        return Ok(());
-    };
-    let observed = sqlx::query(
-        "SELECT MIN(measured_at) AS first,MAX(measured_at) AS last,\
-         MAX(generation_power_watts) AS peak FROM telemetry_hot WHERE system_id=?",
-    )
-    .bind(blob.to_vec())
-    .fetch_one(&mut *connection)
-    .await
-    .map_err(|_| AggregationError::Unavailable)?;
-    let coverage = totals
-        .try_get::<f64, _>("coverage")
-        .ok()
-        .map_or(0, |value| {
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let rounded = value.round() as i64;
-            i32::try_from(rounded).unwrap_or(10_000).clamp(0, 10_000)
-        });
-    sqlx::query(
-        "INSERT INTO system_lifetime_summaries (system_id,generation,first_observation_at,\
-         last_observation_at,generation_energy_wh,consumption_energy_wh,\
-         peak_generation_power_watts,coverage_basis_points,calculated_at,\
-         grid_import_energy_wh,grid_export_energy_wh) \
-         VALUES (?,1,?,?,?,?,?,?,?,?,?) ON CONFLICT(system_id) DO UPDATE SET \
-         grid_import_energy_wh=excluded.grid_import_energy_wh,\
-         grid_export_energy_wh=excluded.grid_export_energy_wh,\
-         first_observation_at=excluded.first_observation_at,\
-         last_observation_at=excluded.last_observation_at,\
-         generation_energy_wh=excluded.generation_energy_wh,\
-         consumption_energy_wh=excluded.consumption_energy_wh,\
-         peak_generation_power_watts=excluded.peak_generation_power_watts,\
-         coverage_basis_points=excluded.coverage_basis_points,\
-         calculated_at=excluded.calculated_at",
-    )
-    .bind(blob.to_vec())
-    .bind(observed.try_get::<Option<i64>, _>("first").ok().flatten())
-    .bind(observed.try_get::<Option<i64>, _>("last").ok().flatten())
-    .bind(
-        totals
-            .try_get::<Option<i64>, _>("generation")
-            .ok()
-            .flatten(),
-    )
-    .bind(
-        totals
-            .try_get::<Option<i64>, _>("consumption")
-            .ok()
-            .flatten(),
-    )
-    .bind(observed.try_get::<Option<i64>, _>("peak").ok().flatten())
-    .bind(coverage)
-    .bind(calculated_at)
-    .bind(
-        totals
-            .try_get::<Option<i64>, _>("grid_import")
-            .ok()
-            .flatten(),
-    )
-    .bind(
-        totals
-            .try_get::<Option<i64>, _>("grid_export")
-            .ok()
-            .flatten(),
-    )
-    .execute(connection)
-    .await
-    .map_err(|_| AggregationError::Unavailable)?;
-    Ok(())
 }
 
 /// Groups samples into local-calendar buckets of one resolution.
@@ -1151,4 +851,11 @@ pub enum AggregationError {
     Unavailable,
     #[error("system timezone could not be resolved")]
     Timezone,
+}
+
+impl From<sqlx::Error> for AggregationError {
+    /// Any failure to read or write leaves the aggregates for a later cycle.
+    fn from(_: sqlx::Error) -> Self {
+        Self::Unavailable
+    }
 }

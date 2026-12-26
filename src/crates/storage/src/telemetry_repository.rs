@@ -384,6 +384,7 @@ impl TelemetryRepository for PostgresTelemetryRepository {
     ) -> Result<ObservationInsertOutcome, TelemetryRepositoryError> {
         validate_observation(o)?;
         let mut c = self.connection().await?;
+        pg_ensure_hot_partitions(&mut c, &[o.measured_at]).await?;
         let result = pg_insert_hot(&mut c, self.account_id, o).await?;
         if result.rows_affected() == 1 {
             c.close().await?;
@@ -406,6 +407,8 @@ impl TelemetryRepository for PostgresTelemetryRepository {
         }
         let mut c = self.connection().await?;
         let mut transaction = c.begin().await?;
+        let measured_at: Vec<i64> = observations.iter().map(|o| o.measured_at).collect();
+        pg_ensure_hot_partitions(&mut transaction, &measured_at).await?;
         let mut outcomes = Vec::with_capacity(observations.len());
         for o in observations {
             let result = pg_insert_hot(&mut transaction, self.account_id, o).await?;
@@ -440,6 +443,7 @@ impl TelemetryRepository for PostgresTelemetryRepository {
             .ok_or(TelemetryRepositoryError::InvalidRecord("observation"))?;
         let mut connection = self.connection().await?;
         let mut transaction = connection.begin().await?;
+        pg_ensure_hot_partitions(&mut transaction, &[o.measured_at]).await?;
         let result=sqlx::query("INSERT INTO telemetry.hot_observations (account_id,observation_id,system_id,measured_at,received_at,source_kind,source_identity,idempotency_identity,quality_flags,generation_power_watts,generation_energy_wh,consumption_power_watts,consumption_energy_wh,provenance,canonical_hash,version,data_source_id,generation_lifetime_wh,consumption_lifetime_wh,grid_import_power_watts,grid_import_energy_wh,grid_export_power_watts,grid_export_energy_wh,net_grid_power_watts,battery_power_watts,battery_energy_wh,battery_state_basis_points,temperature_millidegrees_c,voltage_millivolts,message) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30) ON CONFLICT DO NOTHING").bind(self.account_id.as_uuid()).bind(o.id.as_uuid()).bind(o.system_id.as_uuid()).bind(o.measured_at).bind(o.received_at).bind(&o.source_kind).bind(&o.source_identity).bind(&o.idempotency_identity).bind(o.quality_flags).bind(o.generation_power_watts).bind(o.generation_energy_wh).bind(o.consumption_power_watts).bind(o.consumption_energy_wh).bind(&o.provenance).bind(o.canonical_hash.as_slice()).bind(o.version).bind(o.data_source_id.map(pvlog_domain::DataSourceId::as_uuid)).bind(o.measurements.generation_lifetime_wh).bind(o.measurements.consumption_lifetime_wh).bind(o.measurements.grid_import_power_watts).bind(o.measurements.grid_import_energy_wh).bind(o.measurements.grid_export_power_watts).bind(o.measurements.grid_export_energy_wh).bind(o.measurements.net_grid_power_watts).bind(o.measurements.battery_power_watts).bind(o.measurements.battery_energy_wh).bind(o.measurements.battery_state_basis_points).bind(o.measurements.temperature_millidegrees_c).bind(o.measurements.voltage_millivolts).bind(&o.measurements.message).execute(&mut *transaction).await?;
         if result.rows_affected() == 0 {
             let existing = pg_existing_observation(&mut transaction, self.account_id, o).await?;
@@ -544,6 +548,26 @@ pub(crate) async fn sqlite_insert_hot(
     o: &StoredObservation,
 ) -> Result<sqlx::sqlite::SqliteQueryResult, TelemetryRepositoryError> {
     Ok(sqlx::query("INSERT OR IGNORE INTO telemetry_hot (observation_id,system_id,measured_at,received_at,source_kind,source_identity,idempotency_identity,quality_flags,generation_power_watts,generation_energy_wh,consumption_power_watts,consumption_energy_wh,provenance_json,canonical_hash,version,data_source_id,generation_lifetime_wh,consumption_lifetime_wh,grid_import_power_watts,grid_import_energy_wh,grid_export_power_watts,grid_export_energy_wh,net_grid_power_watts,battery_power_watts,battery_energy_wh,battery_state_basis_points,temperature_millidegrees_c,voltage_millivolts,message) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(blob(o.id.as_uuid())).bind(blob(o.system_id.as_uuid())).bind(o.measured_at).bind(o.received_at).bind(&o.source_kind).bind(&o.source_identity).bind(&o.idempotency_identity).bind(o.quality_flags).bind(o.generation_power_watts).bind(o.generation_energy_wh).bind(o.consumption_power_watts).bind(o.consumption_energy_wh).bind(serde_json::to_string(&o.provenance)?).bind(o.canonical_hash.as_slice()).bind(o.version).bind(o.data_source_id.map(|id| blob(id.as_uuid()))).bind(o.measurements.generation_lifetime_wh).bind(o.measurements.consumption_lifetime_wh).bind(o.measurements.grid_import_power_watts).bind(o.measurements.grid_import_energy_wh).bind(o.measurements.grid_export_power_watts).bind(o.measurements.grid_export_energy_wh).bind(o.measurements.net_grid_power_watts).bind(o.measurements.battery_power_watts).bind(o.measurements.battery_energy_wh).bind(o.measurements.battery_state_basis_points).bind(o.measurements.temperature_millidegrees_c).bind(o.measurements.voltage_millivolts).bind(&o.measurements.message).execute(c).await?)
+}
+
+/// Creates the monthly partitions the given times fall into where they are
+/// missing. The migration prepares about a year ahead and no history, and a
+/// reading outside the prepared months would be refused.
+#[cfg(feature = "postgres")]
+async fn pg_ensure_hot_partitions(
+    c: &mut PgConnection,
+    measured_at: &[i64],
+) -> Result<(), TelemetryRepositoryError> {
+    sqlx::query(
+        "SELECT telemetry.ensure_monthly_partitions('telemetry.hot_observations'::REGCLASS,\
+         'hot_observations',month,month+INTERVAL '1 day') FROM (\
+         SELECT DISTINCT date_trunc('month',to_timestamp(at::DOUBLE PRECISION/1000) \
+         AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS month FROM unnest($1::BIGINT[]) AS at) months",
+    )
+    .bind(measured_at)
+    .execute(&mut *c)
+    .await?;
+    Ok(())
 }
 
 #[cfg(feature = "postgres")]

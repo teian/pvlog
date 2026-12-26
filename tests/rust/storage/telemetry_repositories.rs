@@ -240,6 +240,58 @@ async fn verify_contract(
         repository.observations(system_id, base, base).await,
         Err(TelemetryRepositoryError::InvalidRange)
     ));
+    accepts_any_month(repository, system_id).await
+}
+
+/// Readings are stored whatever month they were measured in, also in months
+/// the database was not prepared for when it was set up.
+async fn accepts_any_month(
+    repository: &dyn TelemetryRepository,
+    system_id: SystemId,
+) -> Result<(), Box<dyn Error>> {
+    // Noon of 1 June of 2009, 2011 and 2012, and of 2041.
+    let [single, first, second, future] = [
+        1_243_857_600_000,
+        1_306_929_600_000,
+        1_338_552_000_000,
+        2_253_700_800_000,
+    ];
+    assert_eq!(
+        repository
+            .insert_observation(&observation(system_id, single, "source-old", [11_u8; 32]))
+            .await?,
+        ObservationInsertOutcome::Inserted
+    );
+    let batch = [
+        observation(system_id, first, "source-old-1", [12_u8; 32]),
+        observation(system_id, second, "source-old-2", [13_u8; 32]),
+    ];
+    assert_eq!(
+        repository.insert_observations_atomic(&batch).await?,
+        [ObservationInsertOutcome::Inserted; 2]
+    );
+    assert_eq!(
+        repository
+            .insert_observation_transactional(&TransactionalObservation {
+                observation: observation(system_id, future, "source-future", [14_u8; 32]),
+                invalidation_id: Uuid::now_v7(),
+                audit_id: AuditEventId::new(),
+                actor_id: UserId::new(),
+                request_id: RequestId::new(),
+                event_hash: [15_u8; 32],
+            })
+            .await?,
+        ObservationInsertOutcome::Inserted
+    );
+    for measured_at in [single, first, second, future] {
+        assert_eq!(
+            repository
+                .observations(system_id, measured_at, measured_at + 1)
+                .await?
+                .len(),
+            1
+        );
+    }
     Ok(())
 }
 

@@ -127,11 +127,13 @@ mode, using an instance with invented data. These differences are deliberate:
 - **Dark mode:** the tokens exist and were checked, but the application offers no
   switch for them.
 
-Two corrections reach beyond this change. The aggregation now counts power
+Three corrections reach beyond this change. The aggregation now counts power
 measured at a tracker towards its inverter, which completes "tracker aggregation"
 of `unify-device-measurements`; without it the yield per inverter stayed empty for
-discovered systems. This aggregation still exists for SQLite only. The demo seed
-now grants the instance administrator role its permissions.
+discovered systems. The aggregation, the series per inverter and string, the range
+summaries and the tariffs now work on PostgreSQL as on SQLite; before, PostgreSQL
+built no aggregates, and a series of an inverter showed the whole plant. The demo
+seed now grants the instance administrator role its permissions.
 
 ## Risks / Trade-offs
 

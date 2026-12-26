@@ -15,13 +15,18 @@ use pvlog_api::{
 use pvlog_application::Clock;
 use pvlog_domain::{AccountId, SystemId, UserId};
 use pvlog_storage::{DatabaseTarget, ManagementRepository};
-#[cfg(feature = "sqlite")]
-use sqlx::Row;
 use uuid::Uuid;
 
-use crate::tariffs::{TariffInput, overlaps, periods, revenue_for};
-
+#[cfg(feature = "postgres")]
+use crate::insight_store::PostgresInsights;
 #[cfg(feature = "sqlite")]
+use crate::insight_store::SqliteInsights;
+use crate::{
+    aggregation::AggregationError,
+    insight_store::{BucketQuery, InsightStore, SummaryBucket},
+    tariffs::{TariffInput, overlaps, revenue_for},
+};
+
 const MILLIS_PER_HOUR: i64 = 3_600_000;
 
 /// Serves the dashboard's summary, breakdown, and tariff endpoints.
@@ -56,32 +61,60 @@ impl StorageInsightApi {
             .ok_or(InsightApiError::NotFound)
     }
 
-    /// Routes to the `SQLite` database of the system, failing as `Unavailable` for other targets.
-    #[cfg(feature = "sqlite")]
-    async fn account(
-        &self,
-        system_id: SystemId,
-    ) -> Result<pvlog_storage::RoutedSqliteSystem, InsightApiError> {
-        let DatabaseTarget::Sqlite {
-            management_path,
-            systems_dir,
-        } = &self.target
-        else {
-            return Err(InsightApiError::Unavailable);
-        };
+    /// Opens the storage of the system; an unknown system is `NotFound`.
+    async fn store(&self, system_id: SystemId) -> Result<Box<dyn InsightStore>, InsightApiError> {
         // An unknown system is not found rather than unavailable.
-        self.account_for(system_id).await?;
-        pvlog_storage::SqliteSystemPoolRouter::shared(management_path.clone(), systems_dir.clone())
-            .map_err(|_| InsightApiError::Unavailable)?
-            .route(system_id)
-            .await
-            .map_err(|error| {
-                if error.is_missing_system() {
-                    InsightApiError::NotFound
-                } else {
-                    InsightApiError::Unavailable
+        let account_id = self.account_for(system_id).await?;
+        match &self.target {
+            DatabaseTarget::Sqlite {
+                management_path,
+                systems_dir,
+            } => {
+                #[cfg(feature = "sqlite")]
+                {
+                    let connection = pvlog_storage::SqliteSystemPoolRouter::shared(
+                        management_path.clone(),
+                        systems_dir.clone(),
+                    )
+                    .map_err(|_| InsightApiError::Unavailable)?
+                    .route(system_id)
+                    .await
+                    .map_err(|error| {
+                        if error.is_missing_system() {
+                            InsightApiError::NotFound
+                        } else {
+                            InsightApiError::Unavailable
+                        }
+                    })?
+                    .acquire()
+                    .await
+                    .map_err(|_| InsightApiError::Unavailable)?;
+                    let _ = account_id;
+                    Ok(Box::new(SqliteInsights::new(connection, system_id)))
                 }
-            })
+                #[cfg(not(feature = "sqlite"))]
+                {
+                    let _ = (management_path, systems_dir, account_id);
+                    Err(InsightApiError::Unavailable)
+                }
+            }
+            DatabaseTarget::Postgres { url } => {
+                #[cfg(feature = "postgres")]
+                {
+                    let connection = pvlog_storage::postgres_connection(url)
+                        .await
+                        .map_err(|_| InsightApiError::Unavailable)?;
+                    Ok(Box::new(PostgresInsights::new(
+                        connection, account_id, system_id,
+                    )))
+                }
+                #[cfg(not(feature = "postgres"))]
+                {
+                    let _ = (url, account_id);
+                    Err(InsightApiError::Unavailable)
+                }
+            }
+        }
     }
 
     /// Returns the clock's current time in epoch milliseconds.
@@ -92,7 +125,6 @@ impl StorageInsightApi {
 
 /// The stored resolution whose sums match a window's: quarter-hours are not
 /// stored, and the hours starting in a window hold the same readings.
-#[cfg(feature = "sqlite")]
 fn summed_resolution(resolution: &'static str) -> &'static str {
     match resolution {
         "fifteen_minute" => "hour",
@@ -181,93 +213,76 @@ impl InsightApiUseCases for StorageInsightApi {
         scope_id: Option<Uuid>,
         range: InsightRange,
     ) -> Result<RangeSummary, InsightApiError> {
-        #[cfg(feature = "sqlite")]
-        {
-            let account = self.account(system_id).await?;
-            let mut connection = account
-                .acquire()
-                .await
-                .map_err(|_| InsightApiError::Unavailable)?;
-            let (zone, _) = system_settings(&mut connection, system_id).await?;
-            let window = window(zone, self.now(), range).ok_or(InsightApiError::Unavailable)?;
-            let (scope_kind, scope_identifier) =
-                resolve_scope(scope.as_deref(), scope_id, system_id)
-                    .ok_or(InsightApiError::InvalidInput("scope"))?;
+        let mut store = self.store(system_id).await?;
+        let (zone, _) = system_settings(store.as_mut()).await?;
+        let window = window(zone, self.now(), range).ok_or(InsightApiError::Unavailable)?;
+        let (scope_kind, scope_id) = resolve_scope(scope.as_deref(), scope_id, system_id)
+            .ok_or(InsightApiError::InvalidInput("scope"))?;
+        let query = BucketQuery {
+            scope_kind,
+            scope_id,
+            resolution: window.resolution,
+            start: window.start,
+            end: window.end,
+        };
+        let buckets = store.buckets(query).await.map_err(unavailable)?;
+        let previous = store
+            .buckets(BucketQuery {
+                start: window.previous_start,
+                end: window.start,
+                ..query
+            })
+            .await
+            .map_err(unavailable)?;
 
-            let buckets = read_buckets(
-                &mut connection,
-                system_id,
-                scope_kind,
-                scope_identifier,
-                window.resolution,
-                window.start,
-                window.end,
-            )
-            .await?;
-            let previous = read_buckets(
-                &mut connection,
-                system_id,
-                scope_kind,
-                scope_identifier,
-                window.resolution,
-                window.previous_start,
-                window.start,
-            )
-            .await?;
-
-            let generation: i64 = buckets.iter().map(|bucket| bucket.energy_wh).sum();
-            let previous_total: i64 = previous.iter().map(|bucket| bucket.energy_wh).sum();
-            let best = buckets
-                .iter()
-                .max_by_key(|bucket| bucket.energy_wh)
-                .map(|bucket| BestBucket {
-                    start_epoch_millis: bucket.start,
-                    energy_wh: bucket.energy_wh,
-                });
-            let tariff_periods = periods(&mut connection, system_id)
-                .await
-                .map_err(|_| InsightApiError::Unavailable)?;
-            let priced: Vec<(i64, i64)> = buckets
-                .iter()
-                .map(|bucket| (bucket.start, bucket.energy_wh))
-                .collect();
-            let revenue = revenue_for(&priced, &tariff_periods);
-
-            return Ok(RangeSummary {
-                range,
-                start_epoch_millis: window.start,
-                end_epoch_millis: window.end,
-                generation_energy_wh: generation,
-                consumption_energy_wh: Some(
-                    buckets
-                        .iter()
-                        .filter_map(|bucket| bucket.consumption_wh)
-                        .sum(),
-                ),
-                peak_power_watts: buckets.iter().filter_map(|bucket| bucket.peak_watts).max(),
-                current_power_watts: buckets.last().and_then(|bucket| bucket.last_watts),
-                average_bucket_energy_wh: (!buckets.is_empty())
-                    .then(|| generation / i64::try_from(buckets.len()).unwrap_or(1)),
-                best_bucket: best,
-                previous_period: (previous_total > 0).then(|| PreviousPeriod {
-                    generation_energy_wh: previous_total,
-                    change_basis_points: (generation - previous_total).saturating_mul(10_000)
-                        / previous_total,
-                }),
-                revenue: RevenueSummary {
-                    minor_units: revenue.minor_units,
-                    currency_code: revenue.currency_code,
-                    periods_applied: revenue.periods_applied,
-                    unpriced_energy_wh: revenue.unpriced_energy_wh,
-                },
-                capacity_watts: capacity_watts(&mut connection, system_id).await?,
+        let generation = total_energy(&buckets);
+        let previous_total = total_energy(&previous);
+        let best = buckets
+            .iter()
+            .max_by_key(|bucket| bucket.energy_wh)
+            .map(|bucket| BestBucket {
+                start_epoch_millis: bucket.start,
+                energy_wh: bucket.energy_wh,
             });
-        }
-        #[cfg(not(feature = "sqlite"))]
-        {
-            let _ = (system_id, scope, scope_id, range);
-            Err(InsightApiError::Unavailable)
-        }
+        let priced: Vec<(i64, i64)> = buckets
+            .iter()
+            .map(|bucket| (bucket.start, bucket.energy_wh))
+            .collect();
+        let revenue = revenue_for(&priced, &store.tariffs().await.map_err(unavailable)?);
+
+        Ok(RangeSummary {
+            range,
+            start_epoch_millis: window.start,
+            end_epoch_millis: window.end,
+            generation_energy_wh: generation,
+            consumption_energy_wh: Some(
+                buckets
+                    .iter()
+                    .filter_map(|bucket| bucket.consumption_wh)
+                    .sum(),
+            ),
+            peak_power_watts: buckets.iter().filter_map(|bucket| bucket.peak_watts).max(),
+            current_power_watts: buckets.last().and_then(|bucket| bucket.last_watts),
+            average_bucket_energy_wh: (!buckets.is_empty())
+                .then(|| generation / i64::try_from(buckets.len()).unwrap_or(1)),
+            best_bucket: best,
+            previous_period: (previous_total > 0).then(|| PreviousPeriod {
+                generation_energy_wh: previous_total,
+                change_basis_points: (generation - previous_total).saturating_mul(10_000)
+                    / previous_total,
+            }),
+            revenue: RevenueSummary {
+                minor_units: revenue.minor_units,
+                currency_code: revenue.currency_code,
+                periods_applied: revenue.periods_applied,
+                unpriced_energy_wh: revenue.unpriced_energy_wh,
+            },
+            capacity_watts: store
+                .capacity_watts()
+                .await
+                .map_err(unavailable)?
+                .filter(|capacity| *capacity > 0),
+        })
     }
 
     /// Reports each PV string's rated power, generated energy, and operating status for the range window.
@@ -277,86 +292,55 @@ impl InsightApiUseCases for StorageInsightApi {
         system_id: SystemId,
         range: InsightRange,
     ) -> Result<Vec<StringContribution>, InsightApiError> {
-        #[cfg(feature = "sqlite")]
-        {
-            let account = self.account(system_id).await?;
-            let mut connection = account
-                .acquire()
-                .await
-                .map_err(|_| InsightApiError::Unavailable)?;
-            let (zone, interval_millis) = system_settings(&mut connection, system_id).await?;
-            let window = window(zone, self.now(), range).ok_or(InsightApiError::Unavailable)?;
-            let now = self.now();
-
-            let rows = sqlx::query(
-                "SELECT p.id AS string_id,p.name AS name,p.rated_power_watts AS rated,\
-                 i.id AS inverter_id,i.name AS inverter_name,\
-                 (SELECT COUNT(*) FROM channel_definitions c WHERE c.target_kind='string' \
-                  AND c.target_id=p.id AND c.lifecycle='active' \
-                  AND c.unit='W' AND c.aggregation='mean') AS channel_count,\
-                 (SELECT COALESCE(SUM(r.generation_energy_sum_wh),0) FROM telemetry_rollups r \
-                  WHERE r.system_id=? AND r.scope_kind='string' AND r.scope_id=p.id \
-                  AND r.resolution=? AND r.bucket_start>=? AND r.bucket_start<?) AS energy_wh \
-                 FROM pv_strings p JOIN inverters i ON i.id=p.inverter_id \
-                 WHERE i.system_id=? ORDER BY i.name,p.name",
+        let mut store = self.store(system_id).await?;
+        let (zone, interval_millis) = system_settings(store.as_mut()).await?;
+        let now = self.now();
+        let window = window(zone, now, range).ok_or(InsightApiError::Unavailable)?;
+        let strings = store
+            .string_yields(
+                summed_resolution(window.resolution),
+                window.start,
+                window.end,
             )
-            .bind(id_blob(system_id))
-            .bind(summed_resolution(window.resolution))
-            .bind(window.start)
-            .bind(window.end)
-            .bind(id_blob(system_id))
-            .fetch_all(&mut *connection)
             .await
-            .map_err(|_| InsightApiError::Unavailable)?;
+            .map_err(unavailable)?;
 
-            let mut contributions = Vec::with_capacity(rows.len());
-            for row in &rows {
-                let metered = row.try_get::<i64, _>("channel_count").unwrap_or_default() > 0;
-                let string_id = row_uuid(row, "string_id")?;
-                // The newest quarter-hour tells whether the string still reports.
-                let latest = if metered {
-                    crate::aggregation::quarter_hours(
-                        &mut connection,
-                        &id_blob(system_id),
-                        "string",
-                        string_id.as_bytes(),
-                        now.saturating_sub(MILLIS_PER_HOUR),
-                        now.saturating_add(1),
-                    )
+        let mut contributions = Vec::with_capacity(strings.len());
+        for string in strings {
+            // The newest quarter-hour tells whether the string still reports.
+            let latest = if string.metered {
+                store
+                    .buckets(BucketQuery {
+                        scope_kind: "string",
+                        scope_id: string.id,
+                        resolution: "fifteen_minute",
+                        start: now.saturating_sub(MILLIS_PER_HOUR),
+                        end: now.saturating_add(1),
+                    })
                     .await
-                    .map_err(|_| InsightApiError::Unavailable)?
+                    .map_err(unavailable)?
                     .pop()
-                } else {
-                    None
-                };
-                contributions.push(StringContribution {
-                    string_id,
-                    name: row.get("name"),
-                    inverter_id: row_uuid(row, "inverter_id")?,
-                    inverter_name: row.get("inverter_name"),
-                    rated_power_watts: row
-                        .try_get::<Option<i64>, _>("rated")
-                        .ok()
-                        .flatten()
-                        .unwrap_or_default(),
-                    generation_energy_wh: row.try_get("energy_wh").unwrap_or_default(),
-                    status: string_status(
-                        metered,
-                        latest.map(|quarter| quarter.end),
-                        latest.and_then(|quarter| quarter.maximum_watts),
-                        now,
-                        interval_millis,
-                    ),
-                    metered,
-                });
-            }
-            return Ok(contributions);
+            } else {
+                None
+            };
+            contributions.push(StringContribution {
+                string_id: string.id,
+                name: string.name,
+                inverter_id: string.inverter_id,
+                inverter_name: string.inverter_name,
+                rated_power_watts: string.rated_power_watts.unwrap_or_default(),
+                generation_energy_wh: string.energy_wh,
+                status: string_status(
+                    string.metered,
+                    latest.as_ref().map(|quarter| quarter.end),
+                    latest.and_then(|quarter| quarter.peak_watts),
+                    now,
+                    interval_millis,
+                ),
+                metered: string.metered,
+            });
         }
-        #[cfg(not(feature = "sqlite"))]
-        {
-            let _ = (system_id, range);
-            Err(InsightApiError::Unavailable)
-        }
+        Ok(contributions)
     }
 
     /// Computes monthly generation and weather-class shares for the most recent months, skipping months with no valid window.
@@ -366,51 +350,39 @@ impl InsightApiUseCases for StorageInsightApi {
         system_id: SystemId,
         months: u32,
     ) -> Result<Vec<WeatherMonth>, InsightApiError> {
-        #[cfg(feature = "sqlite")]
-        {
-            let account = self.account(system_id).await?;
-            let mut connection = account
-                .acquire()
+        let mut store = self.store(system_id).await?;
+        let (zone, _) = system_settings(store.as_mut()).await?;
+        let mut out = Vec::new();
+        for offset in (0..months).rev() {
+            let Some((start, end)) = month_window(zone, self.now(), offset) else {
+                continue;
+            };
+            let days = store
+                .buckets(BucketQuery {
+                    scope_kind: "system",
+                    scope_id: system_id.as_uuid(),
+                    resolution: "day",
+                    start,
+                    end,
+                })
                 .await
-                .map_err(|_| InsightApiError::Unavailable)?;
-            let (zone, _) = system_settings(&mut connection, system_id).await?;
-            let mut out = Vec::new();
-            for offset in (0..months).rev() {
-                let Some((start, end)) = month_window(zone, self.now(), offset) else {
-                    continue;
-                };
-                let energy: i64 = sqlx::query_scalar(
-                    "SELECT COALESCE(SUM(generation_energy_sum_wh),0) FROM telemetry_rollups \
-                     WHERE system_id=? AND scope_kind='system' AND resolution='day' \
-                     AND bucket_start>=? AND bucket_start<?",
-                )
-                .bind(id_blob(system_id))
-                .bind(start)
-                .bind(end)
-                .fetch_one(&mut *connection)
-                .await
-                .map_err(|_| InsightApiError::Unavailable)?;
-                let shares = weather_shares(&mut connection, system_id, start, end).await?;
-                out.push(WeatherMonth {
-                    month_start_epoch_millis: start,
-                    generation_energy_wh: energy,
-                    classes: shares
-                        .into_iter()
-                        .map(|(class, share)| WeatherClassShare {
-                            class: class.to_owned(),
-                            share_basis_points: share,
-                            generation_energy_wh: energy * i64::from(share) / 10_000,
-                        })
-                        .collect(),
-                });
-            }
-            return Ok(out);
+                .map_err(unavailable)?;
+            let energy = total_energy(&days);
+            let shares = weather_shares(&store.cloud_cover(start, end).await.map_err(unavailable)?);
+            out.push(WeatherMonth {
+                month_start_epoch_millis: start,
+                generation_energy_wh: energy,
+                classes: shares
+                    .into_iter()
+                    .map(|(class, share)| WeatherClassShare {
+                        class: class.to_owned(),
+                        share_basis_points: share,
+                        generation_energy_wh: energy * i64::from(share) / 10_000,
+                    })
+                    .collect(),
+            });
         }
-        #[cfg(not(feature = "sqlite"))]
-        {
-            let _ = (system_id, months);
-            Err(InsightApiError::Unavailable)
-        }
+        Ok(out)
     }
 
     /// Lists the stored tariff periods as JSON values.
@@ -419,28 +391,14 @@ impl InsightApiUseCases for StorageInsightApi {
         _actor: UserId,
         system_id: SystemId,
     ) -> Result<Vec<serde_json::Value>, InsightApiError> {
-        #[cfg(feature = "sqlite")]
-        {
-            let account = self.account(system_id).await?;
-            let mut connection = account
-                .acquire()
-                .await
-                .map_err(|_| InsightApiError::Unavailable)?;
-            let stored = periods(&mut connection, system_id)
-                .await
-                .map_err(|_| InsightApiError::Unavailable)?;
-            return stored
-                .iter()
-                .map(|period| {
-                    serde_json::to_value(period).map_err(|_| InsightApiError::Unavailable)
-                })
-                .collect();
-        }
-        #[cfg(not(feature = "sqlite"))]
-        {
-            let _ = system_id;
-            Err(InsightApiError::Unavailable)
-        }
+        self.store(system_id)
+            .await?
+            .tariffs()
+            .await
+            .map_err(unavailable)?
+            .iter()
+            .map(|period| serde_json::to_value(period).map_err(|_| InsightApiError::Unavailable))
+            .collect()
     }
 
     /// Validates tariff input (direction and currency code) and inserts or updates the tariff period, answering `Conflict` when it overlaps an existing one.
@@ -459,59 +417,27 @@ impl InsightApiUseCases for StorageInsightApi {
         if input.currency_code.len() != 3 {
             return Err(InsightApiError::InvalidInput("currency_code"));
         }
-        #[cfg(feature = "sqlite")]
-        {
-            let account = self.account(system_id).await?;
-            let mut connection = account
-                .acquire()
-                .await
-                .map_err(|_| InsightApiError::Unavailable)?;
-            let existing = periods(&mut connection, system_id)
-                .await
-                .map_err(|_| InsightApiError::Unavailable)?;
-            if overlaps(&input, &existing, tariff_id) {
-                return Err(InsightApiError::Conflict("overlapping_tariff_period"));
-            }
-            let id = tariff_id.unwrap_or_else(Uuid::now_v7);
-            let now = self.now();
-            sqlx::query(
-                "INSERT INTO tariffs (id,system_id,name,direction,currency_code,\
-                 minor_units_per_kwh,effective_from,effective_to,created_at,updated_at) \
-                 VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET \
-                 name=excluded.name,direction=excluded.direction,\
-                 currency_code=excluded.currency_code,\
-                 minor_units_per_kwh=excluded.minor_units_per_kwh,\
-                 effective_from=excluded.effective_from,effective_to=excluded.effective_to,\
-                 updated_at=excluded.updated_at,version=version+1 \
-                 WHERE tariffs.system_id=excluded.system_id",
-            )
-            .bind(id.as_bytes().to_vec())
-            .bind(id_blob(system_id))
-            .bind(&input.name)
-            .bind(&input.direction)
-            .bind(&input.currency_code)
-            .bind(input.minor_units_per_kwh)
-            .bind(input.effective_from_epoch_millis)
-            .bind(input.effective_to_epoch_millis)
-            .bind(now)
-            .bind(now)
-            .execute(&mut *connection)
+        let mut store = self.store(system_id).await?;
+        if overlaps(
+            &input,
+            &store.tariffs().await.map_err(unavailable)?,
+            tariff_id,
+        ) {
+            return Err(InsightApiError::Conflict("overlapping_tariff_period"));
+        }
+        let id = tariff_id.unwrap_or_else(Uuid::now_v7);
+        store
+            .save_tariff(id, &input, self.now())
             .await
-            .map_err(|_| InsightApiError::Unavailable)?;
-            let stored = periods(&mut connection, system_id)
-                .await
-                .map_err(|_| InsightApiError::Unavailable)?;
-            return stored
-                .iter()
-                .find(|period| period.id == id)
-                .map(|period| serde_json::to_value(period).unwrap_or_default())
-                .ok_or(InsightApiError::Unavailable);
-        }
-        #[cfg(not(feature = "sqlite"))]
-        {
-            let _ = (system_id, tariff_id, input);
-            Err(InsightApiError::Unavailable)
-        }
+            .map_err(unavailable)?;
+        store
+            .tariffs()
+            .await
+            .map_err(unavailable)?
+            .iter()
+            .find(|period| period.id == id)
+            .map(|period| serde_json::to_value(period).unwrap_or_default())
+            .ok_or(InsightApiError::Unavailable)
     }
 
     /// Deletes a tariff period by identifier; a missing row is `NotFound`.
@@ -521,31 +447,28 @@ impl InsightApiUseCases for StorageInsightApi {
         system_id: SystemId,
         tariff_id: Uuid,
     ) -> Result<(), InsightApiError> {
-        #[cfg(feature = "sqlite")]
+        if self
+            .store(system_id)
+            .await?
+            .delete_tariff(tariff_id)
+            .await
+            .map_err(unavailable)?
         {
-            let account = self.account(system_id).await?;
-            let mut connection = account
-                .acquire()
-                .await
-                .map_err(|_| InsightApiError::Unavailable)?;
-            let deleted = sqlx::query("DELETE FROM tariffs WHERE id=? AND system_id=?")
-                .bind(tariff_id.as_bytes().to_vec())
-                .bind(id_blob(system_id))
-                .execute(&mut *connection)
-                .await
-                .map_err(|_| InsightApiError::Unavailable)?;
-            return if deleted.rows_affected() == 0 {
-                Err(InsightApiError::NotFound)
-            } else {
-                Ok(())
-            };
-        }
-        #[cfg(not(feature = "sqlite"))]
-        {
-            let _ = (system_id, tariff_id);
-            Err(InsightApiError::Unavailable)
+            Ok(())
+        } else {
+            Err(InsightApiError::NotFound)
         }
     }
+}
+
+/// Any failure to read or write a system's storage makes the insight unavailable.
+fn unavailable(_: AggregationError) -> InsightApiError {
+    InsightApiError::Unavailable
+}
+
+/// Energy of all buckets together.
+fn total_energy(buckets: &[SummaryBucket]) -> i64 {
+    buckets.iter().map(|bucket| bucket.energy_wh).sum()
 }
 
 /// Local month boundary `offset` months back from now.
@@ -569,32 +492,13 @@ fn month_window(zone: Tz, now: i64, offset: u32) -> Option<(i64, i64)> {
 /// Classes come from recorded cloud cover. Precipitation classes the dashboard
 /// also draws — showers and snow — have no column in `weather_data_points`, so
 /// they are not invented here.
-#[cfg(feature = "sqlite")]
-async fn weather_shares(
-    connection: &mut sqlx::SqliteConnection,
-    system_id: SystemId,
-    start: i64,
-    end: i64,
-) -> Result<Vec<(&'static str, u16)>, InsightApiError> {
-    let rows = sqlx::query(
-        "SELECT p.cloud_cover_basis_points AS cover FROM weather_data_points p \
-         JOIN weather_data_runs r ON r.id=p.run_id \
-         WHERE r.system_id=? AND p.interval_start>=? AND p.interval_start<? \
-         AND p.cloud_cover_basis_points IS NOT NULL",
-    )
-    .bind(id_blob(system_id))
-    .bind(start)
-    .bind(end)
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(|_| InsightApiError::Unavailable)?;
-    let total = rows.len();
+fn weather_shares(cloud_cover: &[i64]) -> Vec<(&'static str, u16)> {
+    let total = cloud_cover.len();
     if total == 0 {
-        return Ok(Vec::new());
+        return Vec::new();
     }
     let mut counts = [0_usize; 4];
-    for row in &rows {
-        let cover: i64 = row.try_get("cover").unwrap_or_default();
+    for cover in cloud_cover {
         let index = match cover {
             ..=2_000 => 0,
             2_001..=5_000 => 1,
@@ -604,23 +508,14 @@ async fn weather_shares(
         counts[index] += 1;
     }
     let names = ["clear", "partly_cloudy", "mostly_cloudy", "overcast"];
-    Ok(names
+    names
         .iter()
         .zip(counts.iter())
         .map(|(name, count)| {
             let share = u16::try_from(count * 10_000 / total).unwrap_or(10_000);
             (*name, share)
         })
-        .collect())
-}
-
-/// One aggregate bucket reduced to what a summary needs.
-struct SummaryBucket {
-    start: i64,
-    energy_wh: i64,
-    consumption_wh: Option<i64>,
-    peak_watts: Option<i64>,
-    last_watts: Option<i64>,
+        .collect()
 }
 
 /// Maps a requested scope name and identifier to a rollup scope kind and UUID, or `None` when the combination is invalid.
@@ -666,126 +561,12 @@ fn string_status(
 }
 
 /// Reads the system's time zone and status interval (in milliseconds); an unknown system is `NotFound`.
-#[cfg(feature = "sqlite")]
-async fn system_settings(
-    connection: &mut sqlx::SqliteConnection,
-    system_id: SystemId,
-) -> Result<(Tz, i64), InsightApiError> {
-    let row = sqlx::query("SELECT timezone,status_interval_seconds FROM systems WHERE id=?")
-        .bind(id_blob(system_id))
-        .fetch_optional(&mut *connection)
+async fn system_settings(store: &mut dyn InsightStore) -> Result<(Tz, i64), InsightApiError> {
+    let (timezone, interval_millis) = store
+        .settings()
         .await
-        .map_err(|_| InsightApiError::Unavailable)?
+        .map_err(unavailable)?
         .ok_or(InsightApiError::NotFound)?;
-    let timezone: String = row.get("timezone");
     let zone: Tz = timezone.parse().map_err(|_| InsightApiError::Unavailable)?;
-    Ok((
-        zone,
-        row.get::<i64, _>("status_interval_seconds")
-            .saturating_mul(1_000),
-    ))
-}
-
-/// Reads rollup buckets for a scope and resolution within a half-open time range, ordered by start.
-#[cfg(feature = "sqlite")]
-async fn read_buckets(
-    connection: &mut sqlx::SqliteConnection,
-    system_id: SystemId,
-    scope_kind: &str,
-    scope_id: Uuid,
-    resolution: &str,
-    start: i64,
-    end: i64,
-) -> Result<Vec<SummaryBucket>, InsightApiError> {
-    if resolution == "fifteen_minute" {
-        // Quarter-hours are not stored; they come from the readings.
-        return Ok(crate::aggregation::quarter_hours(
-            connection,
-            &id_blob(system_id),
-            scope_kind,
-            scope_id.as_bytes(),
-            start,
-            end,
-        )
-        .await
-        .map_err(|_| InsightApiError::Unavailable)?
-        .into_iter()
-        .map(|quarter| SummaryBucket {
-            start: quarter.start,
-            energy_wh: quarter.generation_energy_wh,
-            consumption_wh: quarter.consumption_energy_wh,
-            peak_watts: quarter.maximum_watts,
-            last_watts: quarter.last_watts,
-        })
-        .collect());
-    }
-    let rows = sqlx::query(
-        "SELECT bucket_start,generation_energy_sum_wh,consumption_energy_sum_wh,\
-         generation_power_max_watts,generation_power_last_watts FROM telemetry_rollups \
-         WHERE system_id=? AND scope_kind=? AND scope_id=? AND resolution=? \
-         AND bucket_start>=? AND bucket_start<? ORDER BY bucket_start",
-    )
-    .bind(id_blob(system_id))
-    .bind(scope_kind)
-    .bind(scope_id.as_bytes().to_vec())
-    .bind(resolution)
-    .bind(start)
-    .bind(end)
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(|_| InsightApiError::Unavailable)?;
-    Ok(rows
-        .iter()
-        .map(|row| SummaryBucket {
-            start: row.get("bucket_start"),
-            energy_wh: row
-                .try_get::<Option<i64>, _>("generation_energy_sum_wh")
-                .ok()
-                .flatten()
-                .unwrap_or_default(),
-            consumption_wh: row
-                .try_get::<Option<i64>, _>("consumption_energy_sum_wh")
-                .ok()
-                .flatten(),
-            peak_watts: row
-                .try_get::<Option<i64>, _>("generation_power_max_watts")
-                .ok()
-                .flatten(),
-            last_watts: row
-                .try_get::<Option<i64>, _>("generation_power_last_watts")
-                .ok()
-                .flatten(),
-        })
-        .collect())
-}
-
-/// Sums the rated power of all PV strings in watts, falling back to the declared capacity
-/// while the system has no strings; `None` when neither is configured.
-#[cfg(feature = "sqlite")]
-async fn capacity_watts(
-    connection: &mut sqlx::SqliteConnection,
-    system_id: SystemId,
-) -> Result<Option<i64>, InsightApiError> {
-    let total: Option<i64> = sqlx::query_scalar(
-        "SELECT COALESCE((SELECT SUM(p.rated_power_watts) FROM pv_strings p \
-         JOIN inverters i ON i.id=p.inverter_id WHERE i.system_id=?1),\
-         (SELECT declared_capacity_watts FROM systems WHERE id=?1))",
-    )
-    .bind(id_blob(system_id))
-    .fetch_one(&mut *connection)
-    .await
-    .map_err(|_| InsightApiError::Unavailable)?;
-    Ok(total.filter(|value| *value > 0))
-}
-
-/// Reads a UUID blob column, failing as `Unavailable` when it is malformed.
-#[cfg(feature = "sqlite")]
-fn row_uuid(row: &sqlx::sqlite::SqliteRow, column: &str) -> Result<Uuid, InsightApiError> {
-    Uuid::from_slice(&row.get::<Vec<u8>, _>(column)).map_err(|_| InsightApiError::Unavailable)
-}
-
-/// Encodes a system identifier as the blob bytes used in SQL bindings.
-#[cfg(feature = "sqlite")]
-fn id_blob(id: SystemId) -> Vec<u8> {
-    id.as_uuid().as_bytes().to_vec()
+    Ok((zone, interval_millis))
 }

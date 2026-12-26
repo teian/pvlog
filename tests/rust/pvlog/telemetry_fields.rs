@@ -163,6 +163,97 @@ impl Fixture {
         }
     }
 
+    /// A reading at a point in time that reports generated energy only.
+    fn generation(&self, measured_at: i64, energy: i64) -> NormalizeObservation {
+        let observed_at =
+            UtcTimestamp::from_epoch_millis(measured_at).unwrap_or_else(|_| unreachable!());
+        NormalizeObservation {
+            observed_at,
+            received_at: observed_at,
+            idempotency_key: measured_at.to_string(),
+            generation_energy: Some(interval(energy)),
+            ..self.reading(0)
+        }
+    }
+
+    /// Runs one aggregation cycle over every system in the database.
+    async fn aggregate(&self) -> Result<(), Box<dyn Error>> {
+        pvlog::aggregation::run_cycle(&self.target, self.management.as_ref()).await?;
+        Ok(())
+    }
+
+    /// Reads whole numbers from the stored aggregates of the fixture's system.
+    ///
+    /// The statement names the tables as `SQLite` does and takes the system as
+    /// its only parameter. Sums are cast, because `PostgreSQL` widens them.
+    async fn numbers(&self, statement: &str) -> Result<Vec<Vec<Option<i64>>>, Box<dyn Error>> {
+        if let Some(account) = &self.sqlite {
+            let rows = sqlx::query(sqlx::AssertSqlSafe(statement.to_owned()))
+                .bind(self.system_id.as_uuid().as_bytes().to_vec())
+                .fetch_all(&mut *account.acquire().await?)
+                .await?;
+            return Ok(rows.iter().map(whole_numbers).collect::<Result<_, _>>()?);
+        }
+        let statement = statement
+            .replace("telemetry_rollups", "telemetry.rollups")
+            .replace("system_daily_summaries", "telemetry.daily_summaries")
+            .replace("system_lifetime_summaries", "telemetry.lifetime_summaries")
+            .replace("aggregation_progress", "telemetry.aggregation_progress")
+            .replace('?', "$1");
+        let rows = sqlx::query(sqlx::AssertSqlSafe(statement))
+            .bind(self.system_id.as_uuid())
+            .fetch_all(&mut *self.postgres_connection().await?)
+            .await?;
+        Ok(rows.iter().map(whole_numbers).collect::<Result<_, _>>()?)
+    }
+
+    /// The plant's quarter-hours that start in `[from, to)`.
+    async fn quarter_hours(
+        &self,
+        from: i64,
+        to: i64,
+    ) -> Result<Vec<pvlog::aggregation::QuarterHour>, Box<dyn Error>> {
+        let system = self.system_id.as_uuid();
+        if let Some(account) = &self.sqlite {
+            return Ok(pvlog::aggregation::quarter_hours(
+                &mut *account.acquire().await?,
+                system.as_bytes(),
+                "system",
+                system.as_bytes(),
+                from,
+                to,
+            )
+            .await?);
+        }
+        Ok(pvlog::aggregation::postgres_quarter_hours(
+            &mut *self.postgres_connection().await?,
+            self.account_id,
+            self.system_id,
+            "system",
+            system,
+            from,
+            to,
+        )
+        .await?)
+    }
+
+    async fn postgres_connection(
+        &self,
+    ) -> Result<pvlog_storage::PostgresConnection, Box<dyn Error>> {
+        let url = self.postgres_url.as_deref().ok_or("no database")?;
+        Ok(pvlog_storage::postgres_connection(url).await?)
+    }
+
+    fn configuration(&self) -> Result<Box<dyn AccountConfigurationRepository>, Box<dyn Error>> {
+        Ok(match &self.sqlite {
+            Some(account) => Box::new(SqliteAccountConfigurationRepository::new(account.clone())),
+            None => Box::new(PostgresAccountConfigurationRepository::new(
+                self.postgres_url.clone().ok_or("no database")?,
+                self.account_id,
+            )),
+        })
+    }
+
     /// The stored reading at `step`.
     async fn at(&self, step: i64) -> Result<StoredObservation, Box<dyn Error>> {
         let measured_at = START + step * STEP;
@@ -173,6 +264,15 @@ impl Fixture {
             .next()
             .ok_or_else(|| format!("no reading stored at step {step}").into())
     }
+}
+
+/// Every column of a row, where a missing value stays missing.
+fn whole_numbers<R: sqlx::Row>(row: &R) -> Result<Vec<Option<i64>>, sqlx::Error>
+where
+    usize: sqlx::ColumnIndex<R>,
+    for<'r> i64: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+{
+    (0..row.len()).map(|column| row.try_get(column)).collect()
 }
 
 fn flagged(observation: &StoredObservation, flag: QualityFlags) -> bool {
@@ -330,33 +430,18 @@ async fn grid_flows(fixture: Fixture) -> Result<(), Box<dyn Error>> {
         "a rejected reading is not stored"
     );
 
-    // Aggregates exist on SQLite only; PostgreSQL has no aggregation cycle yet.
-    let Some(account) = &fixture.sqlite else {
-        return Ok(());
-    };
-    pvlog::aggregation::run_cycle(&fixture.target, fixture.management.as_ref()).await?;
-    let mut connection = account.acquire().await?;
-    let system = fixture.system_id.as_uuid().as_bytes().to_vec();
+    fixture.aggregate().await?;
     for resolution in ["hour", "day", "month", "year"] {
-        let sums: (Option<i64>, Option<i64>) = sqlx::query_as(
-            "SELECT SUM(grid_import_energy_sum_wh),SUM(grid_export_energy_sum_wh) \
-             FROM telemetry_rollups WHERE system_id=? AND scope_kind='system' AND resolution=?",
-        )
-        .bind(system.clone())
-        .bind(resolution)
-        .fetch_one(&mut *connection)
-        .await?;
-        assert_eq!(sums, (Some(30), Some(60)), "{resolution} rollups");
+        let sums = fixture
+            .numbers(&format!(
+                "SELECT CAST(SUM(grid_import_energy_sum_wh) AS BIGINT),\
+                 CAST(SUM(grid_export_energy_sum_wh) AS BIGINT) FROM telemetry_rollups \
+                 WHERE system_id=? AND scope_kind='system' AND resolution='{resolution}'"
+            ))
+            .await?;
+        assert_eq!(sums, [[Some(30), Some(60)]], "{resolution} rollups");
     }
-    let quarters = pvlog::aggregation::quarter_hours(
-        &mut connection,
-        &system,
-        "system",
-        &system,
-        START,
-        START + 10 * STEP,
-    )
-    .await?;
+    let quarters = fixture.quarter_hours(START, START + 10 * STEP).await?;
     assert_eq!(
         (
             quarters
@@ -371,23 +456,16 @@ async fn grid_flows(fixture: Fixture) -> Result<(), Box<dyn Error>> {
         (30, 60),
         "quarter-hours"
     );
-    let daily: (Option<i64>, Option<i64>, Option<i64>) = sqlx::query_as(
-        "SELECT grid_import_energy_wh,grid_export_energy_wh,consumption_energy_wh FROM system_daily_summaries \
-         WHERE system_id=?",
-    )
-    .bind(system.clone())
-    .fetch_one(&mut *connection)
-    .await?;
     // No reading stated a consumption, so it is unknown and not zero.
-    assert_eq!(daily, (Some(30), Some(60), None));
-    let lifetime: (Option<i64>, Option<i64>, Option<i64>) = sqlx::query_as(
-        "SELECT grid_import_energy_wh,grid_export_energy_wh,consumption_energy_wh FROM system_lifetime_summaries \
-         WHERE system_id=?",
-    )
-    .bind(system)
-    .fetch_one(&mut *connection)
-    .await?;
-    assert_eq!(lifetime, (Some(30), Some(60), None));
+    for table in ["system_daily_summaries", "system_lifetime_summaries"] {
+        let summary = fixture
+            .numbers(&format!(
+                "SELECT grid_import_energy_wh,grid_export_energy_wh,consumption_energy_wh \
+                 FROM {table} WHERE system_id=?"
+            ))
+            .await?;
+        assert_eq!(summary, [[Some(30), Some(60), None]], "{table}");
+    }
     Ok(())
 }
 
@@ -397,7 +475,7 @@ async fn sqlite_stores_and_aggregates_grid_flows() -> Result<(), Box<dyn Error>>
 }
 
 #[tokio::test]
-async fn postgres_stores_grid_flows_when_configured() -> Result<(), Box<dyn Error>> {
+async fn postgres_stores_and_aggregates_grid_flows_when_configured() -> Result<(), Box<dyn Error>> {
     let Ok(url) = std::env::var("TEST_POSTGRES_URL") else {
         return Ok(());
     };
@@ -406,93 +484,79 @@ async fn postgres_stores_grid_flows_when_configured() -> Result<(), Box<dyn Erro
 
 /// Readings through the night the clocks go back are aggregated: the local
 /// hour from 02:00 to 03:00 occurs twice and becomes two hourly buckets.
-#[tokio::test]
-async fn sqlite_aggregates_the_hour_that_occurs_twice_when_the_clocks_go_back()
--> Result<(), Box<dyn Error>> {
-    let fixture = Fixture::sqlite().await?;
-    let Some(account) = &fixture.sqlite else {
-        return Ok(());
-    };
-    let system = fixture.system_id.as_uuid().as_bytes().to_vec();
-    sqlx::query("UPDATE systems SET timezone='Europe/Berlin' WHERE id=?")
-        .bind(system.clone())
-        .execute(&mut *account.acquire().await?)
+async fn repeated_hour(fixture: Fixture) -> Result<(), Box<dyn Error>> {
+    fixture
+        .configuration()?
+        .save_system(&SystemConfigurationRecord {
+            timezone: "Europe/Berlin".to_owned(),
+            ..system(fixture.system_id)
+        })
         .await?;
     // 2026-10-25 00:00 UTC is 02:00 summer time; 01:00 UTC is 02:00 winter time.
     let night = 1_792_886_400_000_i64;
     for quarter in 0..12 {
         let measured_at = night - 3_600_000 + quarter * 900_000;
-        let mut reading = fixture.reading(0);
-        reading.observed_at = UtcTimestamp::from_epoch_millis(measured_at)?;
-        reading.received_at = reading.observed_at;
-        reading.idempotency_key = measured_at.to_string();
-        reading.generation_energy = Some(interval(10));
-        fixture.telemetry.ingest(reading).await?;
+        fixture
+            .telemetry
+            .ingest(fixture.generation(measured_at, 10))
+            .await?;
     }
 
-    pvlog::aggregation::run_cycle(&fixture.target, fixture.management.as_ref()).await?;
-    let mut connection = account.acquire().await?;
-    let hours: Vec<(i64, Option<i64>)> = sqlx::query_as(
-        "SELECT bucket_start,generation_energy_sum_wh FROM telemetry_rollups \
-         WHERE system_id=? AND scope_kind='system' AND resolution='hour' ORDER BY bucket_start",
-    )
-    .bind(system.clone())
-    .fetch_all(&mut *connection)
-    .await?;
+    fixture.aggregate().await?;
+    let hours = fixture
+        .numbers(
+            "SELECT bucket_start,generation_energy_sum_wh FROM telemetry_rollups \
+             WHERE system_id=? AND scope_kind='system' AND resolution='hour' ORDER BY bucket_start",
+        )
+        .await?;
     // 01:00 summer time, 02:00 summer time, 02:00 winter time: one hour each.
     assert_eq!(
         hours,
-        vec![
-            (night - 3_600_000, Some(40)),
-            (night, Some(40)),
-            (night + 3_600_000, Some(40)),
+        [
+            [Some(night - 3_600_000), Some(40)],
+            [Some(night), Some(40)],
+            [Some(night + 3_600_000), Some(40)],
         ]
     );
-    let quarters = pvlog::aggregation::quarter_hours(
-        &mut connection,
-        &system,
-        "system",
-        &system,
-        night - 3_600_000,
-        night + 7_200_000,
-    )
-    .await?;
+    let quarters = fixture
+        .quarter_hours(night - 3_600_000, night + 7_200_000)
+        .await?;
     assert_eq!(quarters.len(), 12);
     assert!(
         quarters
             .iter()
             .all(|quarter| quarter.end - quarter.start == 900_000)
     );
-    let day: Option<i64> = sqlx::query_scalar(
-        "SELECT generation_energy_wh FROM system_daily_summaries WHERE system_id=? AND local_date='2026-10-25'",
-    )
-    .bind(system)
-    .fetch_one(&mut *connection)
-    .await?;
-    assert_eq!(day, Some(120));
+    let day = fixture
+        .numbers(
+            "SELECT generation_energy_wh FROM system_daily_summaries \
+             WHERE system_id=? AND local_date='2026-10-25'",
+        )
+        .await?;
+    assert_eq!(day, [[Some(120)]]);
     Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_aggregates_the_hour_that_occurs_twice_when_the_clocks_go_back()
+-> Result<(), Box<dyn Error>> {
+    repeated_hour(Fixture::sqlite().await?).await
+}
+
+#[tokio::test]
+async fn postgres_aggregates_the_hour_that_occurs_twice_when_configured()
+-> Result<(), Box<dyn Error>> {
+    let Ok(url) = std::env::var("TEST_POSTGRES_URL") else {
+        return Ok(());
+    };
+    repeated_hour(Fixture::postgres(url).await?).await
 }
 
 /// History of several years is aggregated one local year per cycle, and a
 /// reading that arrives meanwhile is picked up once the rebuild finished.
-#[tokio::test]
-async fn sqlite_aggregates_years_of_history_one_year_per_cycle() -> Result<(), Box<dyn Error>> {
-    let fixture = Fixture::sqlite().await?;
-    let Some(account) = &fixture.sqlite else {
-        return Ok(());
-    };
-    let system = fixture.system_id.as_uuid().as_bytes().to_vec();
+async fn years_of_history(fixture: Fixture) -> Result<(), Box<dyn Error>> {
     // Noon of 1 June 2024, 2025 and 2026 (UTC, the fixture's timezone).
     let years = [1_717_243_200_000_i64, 1_748_779_200_000, 1_780_315_200_000];
-    let ingest = |measured_at: i64, energy: i64| {
-        let mut reading = fixture.reading(0);
-        reading.observed_at =
-            UtcTimestamp::from_epoch_millis(measured_at).unwrap_or_else(|_| unreachable!());
-        reading.received_at = reading.observed_at;
-        reading.idempotency_key = measured_at.to_string();
-        reading.generation_energy = Some(interval(energy));
-        reading
-    };
     // The aggregation stamps what it writes with the real time; the history
     // arrived before it, the late reading after it.
     fixture
@@ -500,27 +564,32 @@ async fn sqlite_aggregates_years_of_history_one_year_per_cycle() -> Result<(), B
         .0
         .store(years[2] + 3_600_000, Ordering::SeqCst);
     for at in years {
-        fixture.telemetry.ingest(ingest(at, 100)).await?;
+        fixture
+            .telemetry
+            .ingest(fixture.generation(at, 100))
+            .await?;
     }
     let yearly = || async {
-        let mut connection = account.acquire().await?;
-        let rows: Vec<(i64, Option<i64>)> = sqlx::query_as(
-            "SELECT bucket_start,generation_energy_sum_wh FROM telemetry_rollups \
-             WHERE system_id=? AND scope_kind='system' AND resolution='year' ORDER BY bucket_start",
-        )
-        .bind(system.clone())
-        .fetch_all(&mut *connection)
-        .await?;
-        let running: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM aggregation_progress")
-            .fetch_one(&mut *connection)
+        let years = fixture
+            .numbers(
+                "SELECT generation_energy_sum_wh FROM telemetry_rollups \
+                 WHERE system_id=? AND scope_kind='system' AND resolution='year' \
+                 ORDER BY bucket_start",
+            )
             .await?;
-        Ok::<_, Box<dyn Error>>((rows.len(), running))
+        let running = fixture
+            .numbers(
+                "SELECT next_start FROM aggregation_progress \
+                 WHERE system_id=? AND next_start IS NOT NULL",
+            )
+            .await?;
+        Ok::<_, Box<dyn Error>>((years.concat(), running.len()))
     };
 
-    pvlog::aggregation::run_cycle(&fixture.target, fixture.management.as_ref()).await?;
+    fixture.aggregate().await?;
     assert_eq!(
         yearly().await?,
-        (1, 1),
+        (vec![Some(100)], 1),
         "the first year, and the rebuild runs on"
     );
     // A reading of the year already rebuilt arrives while the rebuild runs.
@@ -530,83 +599,75 @@ async fn sqlite_aggregates_years_of_history_one_year_per_cycle() -> Result<(), B
     );
     fixture
         .telemetry
-        .ingest(ingest(years[0] + 900_000, 50))
+        .ingest(fixture.generation(years[0] + 900_000, 50))
         .await?;
-    pvlog::aggregation::run_cycle(&fixture.target, fixture.management.as_ref()).await?;
-    assert_eq!(yearly().await?, (2, 1));
-    pvlog::aggregation::run_cycle(&fixture.target, fixture.management.as_ref()).await?;
+    fixture.aggregate().await?;
+    assert_eq!(yearly().await?, (vec![Some(100); 2], 1));
+    fixture.aggregate().await?;
     assert_eq!(
         yearly().await?,
-        (3, 0),
+        (vec![Some(100); 3], 0),
         "every year, and the rebuild is done"
     );
     // The next cycle rebuilds the year of the late reading.
-    pvlog::aggregation::run_cycle(&fixture.target, fixture.management.as_ref()).await?;
-    let mut connection = account.acquire().await?;
-    let first: Option<i64> = sqlx::query_scalar(
-        "SELECT generation_energy_sum_wh FROM telemetry_rollups \
-         WHERE system_id=? AND scope_kind='system' AND resolution='year' ORDER BY bucket_start LIMIT 1",
-    )
-    .bind(system.clone())
-    .fetch_one(&mut *connection)
-    .await?;
-    assert_eq!(first, Some(150));
-    let lifetime: Option<i64> = sqlx::query_scalar(
-        "SELECT generation_energy_wh FROM system_lifetime_summaries WHERE system_id=?",
-    )
-    .bind(system)
-    .fetch_one(&mut *connection)
-    .await?;
-    assert_eq!(lifetime, Some(350));
+    fixture.aggregate().await?;
+    assert_eq!(
+        yearly().await?.0,
+        [Some(150), Some(100), Some(100)],
+        "the late reading counts"
+    );
+    let lifetime = fixture
+        .numbers(
+            "SELECT generation_energy_wh,first_observation_at,last_observation_at \
+             FROM system_lifetime_summaries WHERE system_id=?",
+        )
+        .await?;
+    assert_eq!(lifetime, [[Some(350), Some(years[0]), Some(years[2])]]);
     Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_aggregates_years_of_history_one_year_per_cycle() -> Result<(), Box<dyn Error>> {
+    years_of_history(Fixture::sqlite().await?).await
+}
+
+#[tokio::test]
+async fn postgres_aggregates_years_of_history_one_year_per_cycle_when_configured()
+-> Result<(), Box<dyn Error>> {
+    let Ok(url) = std::env::var("TEST_POSTGRES_URL") else {
+        return Ok(());
+    };
+    years_of_history(Fixture::postgres(url).await?).await
 }
 
 /// A new reading rewrites the fine aggregates of its own day only, while its
 /// month and year still count every reading.
-#[tokio::test]
-async fn sqlite_rewrites_only_the_days_that_received_readings() -> Result<(), Box<dyn Error>> {
-    let fixture = Fixture::sqlite().await?;
-    let Some(account) = &fixture.sqlite else {
-        return Ok(());
-    };
-    let system = fixture.system_id.as_uuid().as_bytes().to_vec();
+async fn touched_days(fixture: Fixture) -> Result<(), Box<dyn Error>> {
     // Noon of 1 and 2 June 2026 (UTC, the fixture's timezone).
     let (first_day, second_day) = (1_780_315_200_000_i64, 1_780_401_600_000_i64);
-    let ingest = |measured_at: i64, energy: i64| {
-        let mut reading = fixture.reading(0);
-        reading.observed_at =
-            UtcTimestamp::from_epoch_millis(measured_at).unwrap_or_else(|_| unreachable!());
-        reading.received_at = reading.observed_at;
-        reading.idempotency_key = measured_at.to_string();
-        reading.generation_energy = Some(interval(energy));
-        reading
-    };
     fixture
         .clock
         .0
         .store(second_day + 3_600_000, Ordering::SeqCst);
-    fixture.telemetry.ingest(ingest(first_day, 100)).await?;
-    fixture.telemetry.ingest(ingest(second_day, 200)).await?;
-    pvlog::aggregation::run_cycle(&fixture.target, fixture.management.as_ref()).await?;
-    let rollup = |resolution: &'static str, start: i64| {
-        let system = system.clone();
-        async move {
-            let mut connection = account.acquire().await?;
-            let row: (Option<i64>, i64) = sqlx::query_as(
-                "SELECT generation_energy_sum_wh,calculated_at FROM telemetry_rollups \
-                 WHERE system_id=? AND scope_kind='system' AND resolution=? \
-                 AND bucket_start<=? AND bucket_end>? ",
-            )
-            .bind(system)
-            .bind(resolution)
-            .bind(start)
-            .bind(start)
-            .fetch_one(&mut *connection)
+    for (at, energy) in [(first_day, 100), (second_day, 200)] {
+        fixture
+            .telemetry
+            .ingest(fixture.generation(at, energy))
             .await?;
-            Ok::<_, Box<dyn Error>>(row)
-        }
+    }
+    fixture.aggregate().await?;
+    let rollup = async |resolution: &str, at: i64| {
+        fixture
+            .numbers(&format!(
+                "SELECT generation_energy_sum_wh,calculated_at FROM telemetry_rollups \
+                 WHERE system_id=? AND scope_kind='system' AND resolution='{resolution}' \
+                 AND bucket_start<={at} AND bucket_end>{at}"
+            ))
+            .await
+            .map(|rows| rows.concat())
     };
-    let (_, first_built) = rollup("day", first_day).await?;
+    let before = rollup("day", first_day).await?;
+    assert_eq!(before[0], Some(100));
 
     fixture.clock.0.store(
         chrono::Utc::now().timestamp_millis() + 3_600_000,
@@ -614,19 +675,33 @@ async fn sqlite_rewrites_only_the_days_that_received_readings() -> Result<(), Bo
     );
     fixture
         .telemetry
-        .ingest(ingest(second_day + 900_000, 50))
+        .ingest(fixture.generation(second_day + 900_000, 50))
         .await?;
-    pvlog::aggregation::run_cycle(&fixture.target, fixture.management.as_ref()).await?;
+    fixture.aggregate().await?;
 
     assert_eq!(
         rollup("day", first_day).await?,
-        (Some(100), first_built),
+        before,
         "the day without new readings stays as it was"
     );
-    assert_eq!(rollup("day", second_day).await?.0, Some(250));
-    assert_eq!(rollup("month", second_day).await?.0, Some(350));
-    assert_eq!(rollup("year", second_day).await?.0, Some(350));
+    assert_eq!(rollup("day", second_day).await?[0], Some(250));
+    assert_eq!(rollup("month", second_day).await?[0], Some(350));
+    assert_eq!(rollup("year", second_day).await?[0], Some(350));
     Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_rewrites_only_the_days_that_received_readings() -> Result<(), Box<dyn Error>> {
+    touched_days(Fixture::sqlite().await?).await
+}
+
+#[tokio::test]
+async fn postgres_rewrites_only_the_days_that_received_readings_when_configured()
+-> Result<(), Box<dyn Error>> {
+    let Ok(url) = std::env::var("TEST_POSTGRES_URL") else {
+        return Ok(());
+    };
+    touched_days(Fixture::postgres(url).await?).await
 }
 
 /// The statements that fill the measurement columns from the provenance of
@@ -720,28 +795,23 @@ async fn temperature_and_voltage(fixture: Fixture) -> Result<(), Box<dyn Error>>
         );
     }
 
-    let Some(account) = &fixture.sqlite else {
-        return Ok(());
-    };
-    pvlog::aggregation::run_cycle(&fixture.target, fixture.management.as_ref()).await?;
-    let mut connection = account.acquire().await?;
-    let day: (Option<i64>, Option<i64>, Option<i64>) = sqlx::query_as(
-        "SELECT temperature_min_millidegrees_c,temperature_max_millidegrees_c,\
-         voltage_mean_millivolts FROM telemetry_rollups \
-         WHERE system_id=? AND scope_kind='system' AND resolution='day'",
-    )
-    .bind(fixture.system_id.as_uuid().as_bytes().to_vec())
-    .fetch_one(&mut *connection)
-    .await?;
+    fixture.aggregate().await?;
+    let day = fixture
+        .numbers(
+            "SELECT temperature_min_millidegrees_c,temperature_max_millidegrees_c,\
+             voltage_mean_millivolts FROM telemetry_rollups \
+             WHERE system_id=? AND scope_kind='system' AND resolution='day'",
+        )
+        .await?;
     // Minimum and maximum over all readings of the day; the mean voltage over
     // the four readings that reported one.
     assert_eq!(
         day,
-        (
+        [[
             Some(-2_000),
             Some(40_000),
             Some((229_000 + 231_000 + 235_000 + 235_000) / 4)
-        )
+        ]]
     );
     Ok(())
 }
@@ -753,7 +823,7 @@ async fn sqlite_stores_backfills_and_aggregates_temperature_and_voltage()
 }
 
 #[tokio::test]
-async fn postgres_stores_and_backfills_temperature_and_voltage_when_configured()
+async fn postgres_stores_backfills_and_aggregates_temperature_and_voltage_when_configured()
 -> Result<(), Box<dyn Error>> {
     let Ok(url) = std::env::var("TEST_POSTGRES_URL") else {
         return Ok(());
@@ -1145,20 +1215,18 @@ async fn battery(fixture: Fixture) -> Result<(), Box<dyn Error>> {
         "the system's latest battery state reflects the device"
     );
 
-    // Aggregates exist on SQLite only; PostgreSQL has no aggregation cycle yet.
-    let Some(account) = &fixture.sqlite else {
-        return Ok(());
-    };
-    pvlog::aggregation::run_cycle(&fixture.target, fixture.management.as_ref()).await?;
-    let mut connection = account.acquire().await?;
-    let change: Option<i64> = sqlx::query_scalar(
-        "SELECT battery_energy_delta_wh FROM telemetry_rollups \
-         WHERE system_id=? AND scope_kind='system' AND resolution='day'",
-    )
-    .bind(fixture.system_id.as_uuid().as_bytes().to_vec())
-    .fetch_one(&mut *connection)
-    .await?;
-    assert_eq!(change, Some(-100), "the battery lost 100 Wh over the day");
+    fixture.aggregate().await?;
+    let change = fixture
+        .numbers(
+            "SELECT battery_energy_delta_wh FROM telemetry_rollups \
+             WHERE system_id=? AND scope_kind='system' AND resolution='day'",
+        )
+        .await?;
+    assert_eq!(
+        change,
+        [[Some(-100)]],
+        "the battery lost 100 Wh over the day"
+    );
     Ok(())
 }
 
@@ -1168,7 +1236,8 @@ async fn sqlite_stores_battery_measurements_and_their_change() -> Result<(), Box
 }
 
 #[tokio::test]
-async fn postgres_stores_battery_measurements_when_configured() -> Result<(), Box<dyn Error>> {
+async fn postgres_stores_battery_measurements_and_their_change_when_configured()
+-> Result<(), Box<dyn Error>> {
     let Ok(url) = std::env::var("TEST_POSTGRES_URL") else {
         return Ok(());
     };
@@ -1228,13 +1297,7 @@ fn roof_inverter(system_id: SystemId) -> InverterRecord {
 
 #[allow(clippy::too_many_lines)]
 async fn device_identity(fixture: Fixture) -> Result<(), Box<dyn Error>> {
-    let configuration: Box<dyn AccountConfigurationRepository> = match &fixture.sqlite {
-        Some(account) => Box::new(SqliteAccountConfigurationRepository::new(account.clone())),
-        None => Box::new(PostgresAccountConfigurationRepository::new(
-            fixture.postgres_url.clone().ok_or("no database")?,
-            fixture.account_id,
-        )),
-    };
+    let configuration = fixture.configuration()?;
     configuration
         .save_inverter_aggregate(&roof_inverter(fixture.system_id))
         .await?;
@@ -1584,16 +1647,13 @@ async fn daily_summaries(fixture: Fixture) -> Result<(), Box<dyn Error>> {
         );
     }
 
-    // With interval readings for the same day; aggregates exist on SQLite only.
-    if fixture.sqlite.is_none() {
-        return Ok(());
-    }
+    // With interval readings for the same day.
     for step in 0..3 {
         let mut reading = fixture.reading(step);
         reading.generation_energy = Some(interval(100));
         fixture.telemetry.ingest(reading).await?;
     }
-    pvlog::aggregation::run_cycle(&fixture.target, fixture.management.as_ref()).await?;
+    fixture.aggregate().await?;
     let today = "2027-01-15";
     let listed = |days: Vec<pvlog_api::DailyValueResponse>| {
         days.into_iter()
