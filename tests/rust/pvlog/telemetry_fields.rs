@@ -371,22 +371,23 @@ async fn grid_flows(fixture: Fixture) -> Result<(), Box<dyn Error>> {
         (30, 60),
         "quarter-hours"
     );
-    let daily: (Option<i64>, Option<i64>) = sqlx::query_as(
-        "SELECT grid_import_energy_wh,grid_export_energy_wh FROM system_daily_summaries \
+    let daily: (Option<i64>, Option<i64>, Option<i64>) = sqlx::query_as(
+        "SELECT grid_import_energy_wh,grid_export_energy_wh,consumption_energy_wh FROM system_daily_summaries \
          WHERE system_id=?",
     )
     .bind(system.clone())
     .fetch_one(&mut *connection)
     .await?;
-    assert_eq!(daily, (Some(30), Some(60)));
-    let lifetime: (Option<i64>, Option<i64>) = sqlx::query_as(
-        "SELECT grid_import_energy_wh,grid_export_energy_wh FROM system_lifetime_summaries \
+    // No reading stated a consumption, so it is unknown and not zero.
+    assert_eq!(daily, (Some(30), Some(60), None));
+    let lifetime: (Option<i64>, Option<i64>, Option<i64>) = sqlx::query_as(
+        "SELECT grid_import_energy_wh,grid_export_energy_wh,consumption_energy_wh FROM system_lifetime_summaries \
          WHERE system_id=?",
     )
     .bind(system)
     .fetch_one(&mut *connection)
     .await?;
-    assert_eq!(lifetime, (Some(30), Some(60)));
+    assert_eq!(lifetime, (Some(30), Some(60), None));
     Ok(())
 }
 
@@ -1197,20 +1198,22 @@ fn roof_inverter(system_id: SystemId) -> InverterRecord {
         updated_at: 1,
         firmware_version: None,
         firmware_changed_at: None,
+        trackers: Vec::new(),
         strings: vec![PvStringRecord {
             id: StringId::new(),
             inverter_id,
             name: "South".to_owned(),
-            panel_count: 10,
+            tracker_number: None,
+            panel_count: Some(10),
             panel_manufacturer: None,
             panel_model: None,
-            rated_power_watts: 4_000,
+            rated_power_watts: Some(4_000),
             module_catalog_entry_id: None,
             module_catalog_revision: None,
             value_provenance: EquipmentValueProvenance::Manual,
             module_specification_snapshot: None,
-            module_peak_power_watts: None,
-            total_peak_power_watts: None,
+            module_peak_power_watts: Some(400),
+            total_peak_power_watts: Some(4_000),
             orientation_degrees: None,
             tilt_degrees: None,
             temperature_coefficient_ppm_per_celsius: None,
@@ -1447,6 +1450,16 @@ async fn daily_summaries(fixture: Fixture) -> Result<(), Box<dyn Error>> {
         statistics.monthly[0].supplied_days, 1,
         "the month says that it rests on a supplied day"
     );
+    assert_eq!(statistics.monthly[0].measured_days, 1);
+    assert_eq!(
+        statistics.monthly[0].peak_generation_power_watts,
+        Some(7_400)
+    );
+    assert_eq!(
+        statistics.first_measured_date.as_deref(),
+        Some("2026-06-10")
+    );
+    assert_eq!(statistics.last_measured_date.as_deref(), Some("2026-06-10"));
     assert_eq!(statistics.yearly.len(), 1);
     assert_eq!(statistics.yearly[0].year, 2026);
     assert_eq!(statistics.yearly[0].generation_energy_wh, Some(12_000));
@@ -1515,6 +1528,33 @@ async fn daily_summaries(fixture: Fixture) -> Result<(), Box<dyn Error>> {
             .map(|year| (year.year, year.generation_energy_wh))
             .collect::<Vec<_>>(),
         vec![(2025, Some(900)), (2026, Some(15_000))]
+    );
+    assert_eq!(
+        statistics.first_measured_date.as_deref(),
+        Some("2025-12-31")
+    );
+
+    // A device whose clock was never set reports 1970. The day stays stored,
+    // but no report shows it.
+    summaries
+        .supply(
+            account_id,
+            system_id,
+            source(),
+            summary("1970-01-01", 77_000, true),
+        )
+        .await
+        .map_err(failed)?;
+    let unchanged = reporting.statistics(account_id, system_id).await?;
+    assert_eq!(unchanged, statistics);
+    let seasonal = reporting.seasonal(account_id, system_id).await?;
+    assert_eq!(
+        seasonal
+            .months
+            .iter()
+            .map(|month| (month.year, month.month, month.measured_days))
+            .collect::<Vec<_>>(),
+        vec![(2025, 12, 1), (2026, 6, 1)]
     );
 
     // Members out of range are rejected by name.
@@ -1589,10 +1629,16 @@ async fn daily_summaries(fixture: Fixture) -> Result<(), Box<dyn Error>> {
             .yearly
             .iter()
             .find(|year| year.year == 2027)
-            .map(|year| (year.generation_energy_wh, year.supplied_days))
+            .map(|year| {
+                (
+                    year.generation_energy_wh,
+                    year.supplied_days,
+                    year.measured_days,
+                )
+            })
     };
     let statistics = reporting.statistics(account_id, system_id).await?;
-    assert_eq!(january(&statistics), Some((Some(500), 1)));
+    assert_eq!(january(&statistics), Some((Some(500), 1, 1)));
     assert_eq!(statistics.generation_energy_wh, Some(15_000 + 900 + 500));
     Ok(())
 }
@@ -1798,6 +1844,52 @@ async fn postgres_reports_device_yields_by_precedence_when_configured() -> Resul
         return Ok(());
     };
     device_daily_summaries(Fixture::postgres(url).await?).await
+}
+
+#[tokio::test]
+async fn sqlite_reports_unknown_weather_as_missing() -> Result<(), Box<dyn Error>> {
+    let fixture = Fixture::sqlite().await?;
+    let account = fixture.sqlite.as_ref().ok_or("sqlite fixture")?;
+    let mut connection = account.acquire().await?;
+    let run = SystemId::new().as_uuid().as_bytes().to_vec();
+    sqlx::query(
+        "INSERT INTO weather_data_runs (id,system_id,provider_configuration_id,source_run_key,\
+         data_kind,issued_at,fetched_at,valid_from,valid_to,resolution_seconds,spatial_kind,\
+         provider_region,adapter,source_url,license_identifier,attribution,created_at) \
+         VALUES (?,?,?,'run','forecast',?,?,?,?,3600,'provider_region','test','test','','test','test',?)",
+    )
+    .bind(run.clone())
+    .bind(fixture.system_id.as_uuid().as_bytes().to_vec())
+    .bind(run.clone())
+    .bind(START)
+    .bind(START)
+    .bind(START)
+    .bind(START + 3_600_000)
+    .bind(START)
+    .execute(&mut *connection)
+    .await?;
+    sqlx::query(
+        "INSERT INTO weather_data_points (run_id,interval_start,interval_end,global_horizontal_wm2) \
+         VALUES (?,?,?,150)",
+    )
+    .bind(run)
+    .bind(START)
+    .bind(START + 3_600_000)
+    .execute(&mut *connection)
+    .await?;
+    drop(connection);
+
+    let forecast = StorageReportingApi::new(fixture.target.clone())
+        .weather_forecast(fixture.account_id, fixture.system_id)
+        .await?;
+    let point = forecast.points.first().ok_or("one forecast hour")?;
+    assert_eq!(point.irradiance_watts_per_square_metre, Some(150));
+    // An unstated cloud cover is no clear sky, an unstated temperature no frost.
+    assert_eq!(point.cloud_cover_basis_points, None);
+    assert_eq!(point.ambient_temperature_millicelsius, None);
+    assert_eq!(point.wind_speed_millimetres_per_second, None);
+    assert_eq!(point.predicted_energy_wh, None);
+    Ok(())
 }
 
 #[tokio::test]

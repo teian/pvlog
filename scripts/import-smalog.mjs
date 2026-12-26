@@ -39,6 +39,7 @@ const DEFAULTS = {
   latitude: null,
   longitude: null,
   statusIntervalSeconds: "300",
+  measurementGroupWindowSeconds: null,
   sourceName: "smalog",
   smalogVersion: "0.6.0",
   batchSize: "1000",
@@ -272,20 +273,72 @@ async function importDevices(database, target, source) {
   const devices = rows.map(devicePayload);
   await deliver(target, { source, devices });
   console.log(`Delivered ${devices.length} device(s)`);
+  return devices;
 }
 
-async function importMeasurements(database, target, source, batchSize) {
-  const consumption = new Map();
-  for (const row of database
+/**
+ * Groups per-device smalog rows into PVLog measurements.
+ *
+ * smalog polls the inverters of a plant one after another, so their rows of
+ * one polling cycle carry timestamps a few seconds apart. PVLog expects the
+ * devices of one cycle in one measurement; splitting them makes every
+ * observation a partial plant value and breaks interval-energy derivation.
+ * Rows whose timestamps lie within the group window of the cycle start belong
+ * to the same measurement.
+ */
+function groupWindowSeconds(settings) {
+  if (settings.measurementGroupWindowSeconds != null) {
+    const value = Number(settings.measurementGroupWindowSeconds);
+    if (!Number.isFinite(value) || value <= 0)
+      throw new Error("--measurement-group-window-seconds must be positive");
+    return value;
+  }
+  // Half the polling interval, capped so short cycles are not merged.
+  return Math.max(
+    1,
+    Math.min(45, Math.floor(Number(settings.statusIntervalSeconds) / 2)),
+  );
+}
+
+async function importMeasurements(
+  database,
+  target,
+  source,
+  batchSize,
+  window,
+  devices,
+) {
+  const consumption = database
     .query(
       "SELECT measured_at, consumed_power_w, consumed_energy_wh FROM site_consumption_measurements ORDER BY measured_at",
     )
-    .all()) {
-    const system = {};
-    addValue(system, "consumptionPowerW", present(row.consumed_power_w));
-    addValue(system, "consumptionLifetimeWh", present(row.consumed_energy_wh));
-    if (Object.keys(system).length > 0)
-      consumption.set(row.measured_at, system);
+    .all();
+  let consumptionIndex = 0;
+  /** Attaches site consumption rows of one cycle to its measurement. */
+  function cycleConsumption(cycleStart) {
+    let system = null;
+    while (
+      consumptionIndex < consumption.length &&
+      consumption[consumptionIndex].measured_at < cycleStart - window
+    )
+      consumptionIndex += 1;
+    while (
+      consumptionIndex < consumption.length &&
+      consumption[consumptionIndex].measured_at <= cycleStart + window
+    ) {
+      const row = consumption[consumptionIndex];
+      consumptionIndex += 1;
+      const values = {};
+      addValue(values, "consumptionPowerW", present(row.consumed_power_w));
+      addValue(
+        values,
+        "consumptionLifetimeWh",
+        present(row.consumed_energy_wh),
+      );
+      if (Object.keys(values).length > 0)
+        system = { ...(system ?? {}), ...values };
+    }
+    return system;
   }
 
   const rows = database.query(
@@ -306,13 +359,17 @@ async function importMeasurements(database, target, source, batchSize) {
      JOIN inverters i ON i.inverter_id = m.inverter_id
      LEFT JOIN mppt_measurements mp ON mp.measurement_id = m.measurement_id
      LEFT JOIN battery_measurements b ON b.measurement_id = m.measurement_id
+     -- Time 0 stems from a device whose clock was not set.
+     WHERE m.measured_at > 0
      ORDER BY m.measured_at, i.serial_number, mp.tracker_number`,
   );
 
   let batch = [];
-  let currentAt = null;
+  let cycleStart = null;
   let measurement = null;
   let device = null;
+  let currentMeasurementId = null;
+  const cycleSerials = new Set();
   let total = 0;
   let reported = 0;
   let stored = 0;
@@ -321,7 +378,11 @@ async function importMeasurements(database, target, source, batchSize) {
 
   const flush = async () => {
     if (batch.length === 0) return;
-    const result = await deliver(target, { source, measurements: batch });
+    const result = await deliver(target, {
+      source,
+      devices,
+      measurements: batch,
+    });
     stored += result.measurements.stored;
     unchanged += result.measurements.unchanged;
     total += batch.length;
@@ -339,20 +400,41 @@ async function importMeasurements(database, target, source, batchSize) {
     }
   };
 
+  const finishCycle = async () => {
+    if (!measurement) return;
+    currentDeviceFinish(device);
+    batch.push(measurement);
+    measurement = null;
+    device = null;
+    currentMeasurementId = null;
+    cycleSerials.clear();
+    if (batch.length >= batchSize) await flush();
+  };
+
   for (const row of rows.iterate()) {
-    if (row.measured_at !== currentAt) {
-      if (measurement) {
-        currentDeviceFinish(device);
-        batch.push(measurement);
-        if (batch.length >= batchSize) await flush();
-      }
-      currentAt = row.measured_at;
-      measurement = { measuredAt: currentAt, devices: [] };
-      const system = consumption.get(currentAt);
+    const serial = String(row.serial_number);
+    // One polling cycle holds one measurement per device. Rows whose
+    // timestamp lies within the window of the cycle start, or a later repeat
+    // of a device already in this cycle, begin a new cycle.
+    if (
+      measurement === null ||
+      row.measured_at - cycleStart > window ||
+      (row.measurement_id !== currentMeasurementId && cycleSerials.has(serial))
+    ) {
+      await finishCycle();
+      cycleStart = row.measured_at;
+      measurement = { measuredAt: cycleStart, devices: [] };
+      const system = cycleConsumption(cycleStart);
       if (system) measurement.system = system;
-      device = null;
     }
-    if (!device || device.id !== String(row.serial_number)) {
+    if (row.measurement_id !== currentMeasurementId) {
+      currentDeviceFinish(device);
+      currentMeasurementId = row.measurement_id;
+      cycleSerials.add(serial);
+      device = deviceValuesPayload(row);
+      measurement.devices.push(device);
+    }
+    if (!device || device.id !== serial) {
       currentDeviceFinish(device);
       device = deviceValuesPayload(row);
       measurement.devices.push(device);
@@ -363,10 +445,7 @@ async function importMeasurements(database, target, source, batchSize) {
     const battery = batteryPayload(row);
     if (battery && !device.battery) device.battery = battery;
   }
-  if (measurement) {
-    currentDeviceFinish(device);
-    batch.push(measurement);
-  }
+  await finishCycle();
   await flush();
   console.log(
     `Delivered ${total} measurement(s): ${stored} stored, ${unchanged} unchanged in ${Math.round((Date.now() - started) / 1000)} s`,
@@ -382,6 +461,7 @@ async function importSamples(database, target, source, batchSize) {
     `SELECT i.serial_number, s.measured_at, s.total_energy_wh, s.power_w
      FROM inverter_energy_samples s
      JOIN inverters i ON i.inverter_id = s.inverter_id
+     WHERE s.measured_at > 0
      ORDER BY s.measured_at, i.serial_number`,
   );
   let batch = [];
@@ -485,12 +565,14 @@ try {
     version: settings.smalogVersion,
   };
   console.log(`Importing ${settings.database} into system ${target.systemId}`);
-  await importDevices(database, target, source);
+  const devices = await importDevices(database, target, source);
   await importMeasurements(
     database,
     target,
     source,
     Number(settings.batchSize),
+    groupWindowSeconds(settings),
+    devices,
   );
   await importSamples(
     database,

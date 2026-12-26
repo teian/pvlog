@@ -212,7 +212,7 @@ fn string(tracker: Option<u8>, name: Option<&str>, capacity_watts: i64) -> Adopt
     AdoptedStringInput {
         tracker,
         name: name.map(ToOwned::to_owned),
-        capacity_watts,
+        capacity_watts: Some(capacity_watts),
         orientation_degrees: Some(180),
         tilt_degrees: Some(30),
     }
@@ -393,7 +393,7 @@ async fn discovered_devices_are_proposed(fixture: Fixture) -> Result<(), Box<dyn
         .await?;
     assert_eq!(inverters.len(), 1);
     let inverter = &inverters[0];
-    assert_eq!(inverter.id.as_uuid(), adopted.inverter_id);
+    assert_eq!(Some(inverter.id.as_uuid()), adopted.inverter_id);
     assert_eq!(inverter.name, "Roof inverter");
     assert_eq!(inverter.serial_reference.as_deref(), Some(ROOF));
     assert_eq!(
@@ -402,24 +402,25 @@ async fn discovered_devices_are_proposed(fixture: Fixture) -> Result<(), Box<dyn
             .iter()
             .map(|string| (string.name.as_str(), string.rated_power_watts))
             .collect::<BTreeSet<_>>(),
-        BTreeSet::from([("East", 4_400), ("MPPT 5", 3_000)])
+        BTreeSet::from([("East", Some(4_400)), ("MPPT 5", Some(3_000))])
     );
     let (east, fifth) = (adopted.strings[0].string_id, adopted.strings[1].string_id);
-    let on_inverter = ("inverter".to_owned(), Some(adopted.inverter_id));
+    let on_inverter = ("inverter".to_owned(), adopted.inverter_id);
     for (measurement, expected) in [
         ("mppt.1.power", ("string".to_owned(), Some(east))),
         ("mppt.1.voltage", ("string".to_owned(), Some(east))),
         ("mppt.5.power", ("string".to_owned(), Some(fifth))),
-        // An input without a string of its own belongs to the inverter.
-        ("mppt.2.power", on_inverter.clone()),
+        // An input without a string of its own belongs to its tracker.
+        ("mppt.2.power", ("tracker".to_owned(), None)),
         ("ac.l1.power", on_inverter.clone()),
         ("status", ("plant".to_owned(), None)),
     ] {
-        assert_eq!(
-            fixture.binding(&roof(measurement)).await?,
-            expected,
-            "{measurement}"
-        );
+        let (kind, id) = fixture.binding(&roof(measurement)).await?;
+        if expected.1.is_none() {
+            assert_eq!(kind, expected.0, "{measurement}");
+        } else {
+            assert_eq!((kind, id), expected, "{measurement}");
+        }
     }
     assert_eq!(
         fixture.binding("meter").await?,
@@ -457,7 +458,10 @@ async fn discovered_devices_are_proposed(fixture: Fixture) -> Result<(), Box<dyn
     assert!(
         fixture
             .configuration
-            .delete_inverter_aggregate(system_id, InverterId::from_uuid(adopted.inverter_id)?)
+            .delete_inverter_aggregate(
+                system_id,
+                InverterId::from_uuid(adopted.inverter_id.ok_or("no inverter id")?)?,
+            )
             .await?
     );
     fixture.reading(4, &[(roof("signal"), 870)]).await?;
@@ -486,8 +490,146 @@ async fn discovered_devices_are_proposed(fixture: Fixture) -> Result<(), Box<dyn
         .map_err(failed)?;
     assert_eq!(adopted.strings[0].name, "String 1");
     assert_eq!(
-        fixture.binding(&key(GARAGE, "mppt.1.power")).await?,
-        ("inverter".to_owned(), Some(adopted.inverter_id))
+        fixture.binding(&key(GARAGE, "mppt.1.power")).await?.0,
+        "tracker"
+    );
+
+    // A meter reported by a source becomes its own discovery proposal and is
+    // adopted as meter equipment without creating an inverter or string.
+    fixture
+        .reading(
+            5,
+            &[
+                ("meter.4000111222.role".to_owned(), 1),
+                ("meter.4000111222.energy.import".to_owned(), 8_400_000),
+            ],
+        )
+        .await?;
+    fixture
+        .reading(6, &[("battery.5000111222.soc".to_owned(), 815)])
+        .await?;
+    let proposals = fixture.proposals(false).await?;
+    let meter = proposals
+        .iter()
+        .find(|proposal| proposal.device_serial == "4000111222")
+        .ok_or("the meter is proposed")?;
+    assert_eq!(meter.kind, "meter");
+    assert_eq!(meter.role.as_deref(), Some("grid"));
+    let battery = proposals
+        .iter()
+        .find(|proposal| proposal.device_serial == "5000111222")
+        .ok_or("the battery is proposed")?;
+    assert_eq!(battery.kind, "battery");
+    let inverters_before = fixture
+        .configuration
+        .effective_inverters(system_id, START)
+        .await?
+        .len();
+    let meter_adopted = fixture
+        .discovery
+        .adopt(
+            system_id,
+            meter.id,
+            AdoptProposalInput {
+                name: Some("Grid meter".to_owned()),
+                strings: Vec::new(),
+            },
+        )
+        .await
+        .map_err(failed)?;
+    assert_eq!(meter_adopted.kind, "meter");
+    assert_eq!(meter_adopted.inverter_id, None);
+    assert_eq!(meter_adopted.strings.len(), 0);
+    assert_eq!(meter_adopted.bound_channels, 2);
+    assert_eq!(
+        fixture.binding("meter.4000111222.role").await?.0,
+        "meter",
+        "meter channels bind to the meter equipment"
+    );
+    assert_eq!(
+        fixture
+            .configuration
+            .effective_inverters(system_id, START)
+            .await?
+            .len(),
+        inverters_before,
+        "adopting a meter creates no inverter"
+    );
+    let battery_adopted = fixture
+        .discovery
+        .adopt(
+            system_id,
+            battery.id,
+            AdoptProposalInput {
+                name: Some("House battery".to_owned()),
+                strings: Vec::new(),
+            },
+        )
+        .await
+        .map_err(failed)?;
+    assert_eq!(battery_adopted.kind, "battery");
+    assert_eq!(
+        fixture.binding("battery.5000111222.soc").await?.0,
+        "battery"
+    );
+    // A meter proposal does not accept string configuration.
+    fixture
+        .reading(7, &[("meter.4000222333.role".to_owned(), 2)])
+        .await?;
+    let second_meter = fixture
+        .proposals(false)
+        .await?
+        .into_iter()
+        .find(|proposal| proposal.device_serial == "4000222333")
+        .ok_or("second meter proposed")?;
+    assert_eq!(
+        fixture
+            .discovery
+            .adopt(
+                system_id,
+                second_meter.id,
+                AdoptProposalInput {
+                    name: None,
+                    strings: vec![string(None, None, 1_000)],
+                },
+            )
+            .await,
+        Err(DiscoveryApiError::InvalidInput("strings"))
+    );
+    // An inverter can be adopted with trackers and no configured strings.
+    fixture
+        .reading(
+            8,
+            &[
+                (key("6000111222", "ac.l1.power"), 900),
+                (key("6000111222", "mppt.3.power"), 450),
+            ],
+        )
+        .await?;
+    let bare = fixture
+        .proposals(false)
+        .await?
+        .into_iter()
+        .find(|proposal| proposal.device_serial == "6000111222")
+        .ok_or("bare inverter proposed")?;
+    let adopted = fixture
+        .discovery
+        .adopt(
+            system_id,
+            bare.id,
+            AdoptProposalInput {
+                name: Some("Bare inverter".to_owned()),
+                strings: Vec::new(),
+            },
+        )
+        .await
+        .map_err(failed)?;
+    assert_eq!(adopted.kind, "inverter");
+    assert_eq!(adopted.strings.len(), 0);
+    assert_eq!(
+        fixture.binding(&key("6000111222", "mppt.3.power")).await?.0,
+        "tracker",
+        "tracker channels bind to the tracker even without a string"
     );
     Ok(())
 }

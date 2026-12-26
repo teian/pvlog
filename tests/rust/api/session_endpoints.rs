@@ -64,6 +64,30 @@ async fn local_login_issues_host_cookie_and_session_bootstrap() -> Result<(), Bo
 }
 
 #[tokio::test]
+async fn authenticated_session_bootstrap_recovers_csrf_for_new_tabs() -> Result<(), Box<dyn Error>>
+{
+    let user_id = UserId::new();
+    let app = sessions_router(
+        Arc::new(Passwords { user_id }),
+        Arc::new(Sessions { user_id }),
+        Arc::new(Bootstrap),
+    )
+    .layer(axum::Extension(pvlog_api::RequestPrincipal::User(user_id)));
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/session")
+                .header("cookie", "__Host-pvlog_session=session-token")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-csrf-token"], "csrf-token");
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    Ok(())
+}
+
+#[tokio::test]
 async fn logout_revokes_the_cookie_addressed_browser_session() -> Result<(), Box<dyn Error>> {
     let user_id = UserId::new();
     let app = Router::new().merge(sessions_router(
@@ -151,6 +175,12 @@ impl BrowserSessionUseCases for Sessions {
         _state_changing: bool,
     ) -> Result<BrowserSessionRecord, BrowserSessionError> {
         Err(BrowserSessionError::InvalidSession)
+    }
+    async fn csrf_for_session(
+        &self,
+        _session_token: &SecretString,
+    ) -> Result<SecretString, BrowserSessionError> {
+        Ok(SecretString::from("csrf-token"))
     }
     async fn rotate(
         &self,

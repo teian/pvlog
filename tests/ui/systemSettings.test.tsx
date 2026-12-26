@@ -110,6 +110,14 @@ function installBackend(permissions: string[], state = "stale"): Backend {
           });
         return json(backend.record);
       }
+      if (url === `/api/v1/systems/${systemId}/archive` && method === "POST") {
+        backend.record = {
+          ...backend.record,
+          lifecycle: "archived",
+          version: 5,
+        };
+        return json(backend.record);
+      }
       if (url === "/api/v1/data-source-profiles")
         return json([
           {
@@ -253,6 +261,24 @@ describe("system settings", () => {
       latitudeMicrodegrees: 51_480_000,
       longitudeMicrodegrees: 11_970_000,
     });
+  });
+
+  it("saves the selected lifecycle with the version returned by the general settings update", async () => {
+    const backend = installBackend(["system_manage"]);
+    const user = userEvent.setup();
+    renderSettings("general");
+    await user.selectOptions(
+      await screen.findByLabelText("System status"),
+      "archived",
+    );
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(await screen.findByText("Changes saved.")).toBeVisible();
+    expect(backend.requests[1]).toMatchObject({
+      method: "POST",
+      url: `/api/v1/systems/${systemId}/archive`,
+      ifMatch: '"4"',
+    });
+    expect(screen.getByLabelText("System status")).toHaveValue("archived");
   });
 
   it("names an invalid field instead of saving", async () => {

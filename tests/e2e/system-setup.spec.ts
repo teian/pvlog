@@ -47,6 +47,12 @@ async function stubBackend(page: Page): Promise<Backend> {
       },
     });
   });
+  await page.route(`**/api/v1/systems/${systemId}/inverters`, (route) =>
+    route.fulfill({ json: [] }),
+  );
+  await page.route(`**/api/v1/systems/${systemId}/equipment`, (route) =>
+    route.fulfill({ json: [] }),
+  );
   await page.route("**/api/v1/data-source-profiles", (route) =>
     route.fulfill({
       json: [
@@ -160,7 +166,14 @@ test("leads from the first sign-in to a verified test reading", async ({
   await page
     .getByRole("button", { name: "Create system and continue" })
     .click();
+  await expect(
+    page.getByRole("radio", { name: /Detect automatically/ }),
+  ).toBeVisible();
   expect(backend.created[0]).toMatchObject({ name: "Roof" });
+  await page.getByRole("radio", { name: /Detect automatically/ }).check();
+  await page.getByRole("button", { name: "Open system" }).click();
+  await expect(page).toHaveURL(new RegExp(`/systems/${systemId}$`));
+  await page.goto(`/setup/${systemId}`);
 
   await expect(
     page.getByRole("group", { name: "Which logger sends the data?" }),

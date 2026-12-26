@@ -44,6 +44,13 @@ PVLog stores the value as missing.
 The device identifier is the serial number written as text. PVLog stores each
 device value as a measurement channel `inv.<serial>.<measurement>`.
 
+smalog polls the inverters of a plant one after another, so their rows of one
+polling cycle carry timestamps a few seconds apart. Rows whose timestamps lie
+within the polling window of the cycle start, and whose device is not already
+part of that cycle, belong to one `measurements[]` entry. Keeping a cycle's
+devices together is what lets PVLog derive interval energy without treating an
+alternating device set as a reporting-device change.
+
 ## Column mapping
 
 Columns that are surrogate keys or the logger's own bookkeeping are not sent;
@@ -194,3 +201,20 @@ two inverters, three phases, trackers 1 and 3, a battery, archive samples,
 daily yields and events. PVLog's contract test submits it on SQLite and
 PostgreSQL and reads every value back. An export that produces this request
 from the corresponding rows delivers data PVLog stores without loss.
+
+## Notes on generic ingestion members
+
+The smalog export addresses the original schema-version-1 members. These
+optional generic members are not sent by smalog and remain untouched when its
+requests arrive:
+
+- Device kinds `meter`, `battery` and `sensor`, `manufacturer`, `rating` and a
+  meter `role`. smalog's inverters keep the implicit `inverter` kind.
+- Meter and standalone battery values, normalized `state` and tracker
+  `energyLifetimeWh` / `temperatureMillicelsius` / `state`.
+- Per-device `energyImportWh`/`energyExportWh`/`energyConsumptionWh` and their
+  today values. smalog's `site_consumption_measurements` continue to travel in
+  `measurements[].system` as before and derive the same system consumption.
+- Optional PV string configuration. PV strings are configured in equipment
+  settings; smalog's export maps tracker numbers to strings only through
+  PVLog's discovery adoption and string configuration.

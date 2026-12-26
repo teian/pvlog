@@ -3,7 +3,7 @@
 use pvlog_application::{
     ChannelAggregation, ChannelReading, ChannelValueType, ConnectionState, DeviceChannelTarget,
     SOURCE_PROFILES, channel_typing_for, connection_state, device_channel, render_configuration,
-    source_profile, status_code_label,
+    source_profile, status_code_label, status_code_label_for_profile,
 };
 
 const NOW: i64 = 1_800_000_000_000;
@@ -51,7 +51,7 @@ fn a_source_without_a_usable_credential_is_disconnected() {
 #[test]
 fn the_profile_catalog_offers_smalog_first() {
     let ids: Vec<&str> = SOURCE_PROFILES.iter().map(|profile| profile.id).collect();
-    assert_eq!(ids, ["smalog", "sbfspot", "generic", "import"]);
+    assert_eq!(ids, ["smalog", "sbfspot", "fronius", "generic", "import"]);
     assert!(source_profile("solar-wizard").is_none());
     assert!(
         source_profile("import").is_some_and(|profile| !profile.issues_credential),
@@ -242,6 +242,38 @@ fn the_sbfspot_profile_shares_the_keys_sbfspot_records() {
             "{profile}"
         );
     }
+    let Some(fronius) = source_profile("fronius") else {
+        panic!("fronius profile missing");
+    };
+    let status_key = "inv.{serial}.status";
+    assert_eq!(
+        status_code_label_for_profile(fronius, "inv.2000123456.status", 7),
+        Some("Running"),
+        "the Fronius profile labels its own raw code"
+    );
+    assert_eq!(
+        status_code_label_for_profile(fronius, "inv.2000123456.status", 307),
+        None,
+        "an SMA code is not mislabelled with a Fronius meaning"
+    );
+    assert_eq!(
+        status_code_label("inv.2000123456.status", 7),
+        None,
+        "a profile-scoped code is not labelled from the key alone"
+    );
+    let Some(smalog) = source_profile("smalog") else {
+        panic!("smalog profile missing");
+    };
+    assert_eq!(
+        status_code_label_for_profile(smalog, "inv.2000123456.status", 307),
+        Some("Ok")
+    );
+    assert!(
+        fronius
+            .channel_keys
+            .iter()
+            .any(|key| key.key == status_key && !key.status_labels.is_empty())
+    );
 }
 
 #[test]

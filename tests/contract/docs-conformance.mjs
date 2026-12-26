@@ -15,6 +15,7 @@ const documents = [
   "docs/guides/uploader-integration.md",
   "docs/guides/ingestion-api.md",
   "docs/guides/smalog-export.md",
+  "docs/guides/device-schemas.md",
   "docs/guides/sbfspot-push-service.md",
   "docs/reference/api-domain-reference.md",
   "docs/reference/pvoutput-field-mapping.md",
@@ -240,6 +241,15 @@ if (!validateIngest(ingestFixture))
   throw new Error(
     `smalog-schema-v1.request.json does not match IngestRequest: ${ajv.errorsText(validateIngest.errors)}`,
   );
+for (const fixture of [
+  "tests/fixtures/ingest/generic-device-kinds-v1.request.json",
+]) {
+  const parsed = JSON.parse(await readFile(fixture, "utf8"));
+  if (!validateIngest(parsed))
+    throw new Error(
+      `${fixture} does not match IngestRequest: ${ajv.errorsText(validateIngest.errors)}`,
+    );
+}
 // The schema refuses what the server refuses: a member it does not define.
 const withUnknownMember = structuredClone(ingestFixture);
 withUnknownMember.measurements[0].devices[0].powerWatts = 1;

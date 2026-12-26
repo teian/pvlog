@@ -30,8 +30,15 @@ export function statusLabel(
   channelKey: string,
   code: number,
   profiles: SourceProfile[],
+  sourceProfile?: string | null,
 ): string | null {
-  for (const profile of profiles)
+  // A channel label belongs to the profile that delivered it: the same code
+  // means different things for different vendors, so never search others.
+  const scope =
+    sourceProfile == null
+      ? profiles
+      : profiles.filter((profile) => profile.id === sourceProfile);
+  for (const profile of scope)
     for (const key of profile.channelKeys) {
       if (!key.statusLabels || !keyExpression(key.key).test(channelKey))
         continue;

@@ -280,6 +280,7 @@ async fn battery_values_and_device_identity_reach_the_service() -> Result<(), Bo
                 model: Some("SB 3000TL-21".to_owned()),
                 firmware: Some("3.10.18.R".to_owned()),
                 transport: Some("bluetooth".to_owned()),
+                ..ReportedDevice::default()
             },
             ReportedDevice {
                 id: "3000654321".to_owned(),

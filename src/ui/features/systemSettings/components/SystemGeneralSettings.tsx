@@ -30,9 +30,18 @@ export function SystemGeneralSettings({
       </Alert>
     );
   return (
-    <div className="flex flex-col gap-8">
+    <div className="flex flex-col gap-4">
       <SystemGeneralForm readOnly={readOnly} record={system.data} />
-      {readOnly ? null : <SystemLifecycleActions record={system.data} />}
+      {readOnly ? null : (
+        <details className="rounded-lg border border-border px-3 py-2 text-sm">
+          <summary className="cursor-pointer font-semibold">
+            {t("systemSettings.lifecycle.title")}
+          </summary>
+          <div className="mt-3">
+            <SystemLifecycleActions record={system.data} />
+          </div>
+        </details>
+      )}
     </div>
   );
 }

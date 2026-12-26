@@ -1,22 +1,15 @@
 import { useState, type PropsWithChildren } from "react";
 import { useTranslation } from "react-i18next";
 import { AppSidebar } from "./AppSidebar";
-import { AdministrationSidebar } from "./AdministrationSidebar";
 import { MobileNavigationHeader } from "./MobileNavigationHeader";
 
 /** Responsive application shell properties. */
 export interface AppShellProps extends PropsWithChildren {
   /** Systems available to the user. */ systemIds?: string[] | undefined;
-  /** Navigation and layout context rendered by the shell. */
-  variant?: "application" | "administration";
 }
 
 /** Renders the sidebar-owned application frame and main content. @param props - Shell content and navigation context. @returns The responsive shell. */
-export function AppShell({
-  children,
-  systemIds = [],
-  variant = "application",
-}: AppShellProps) {
+export function AppShell({ children, systemIds = [] }: AppShellProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
 
@@ -38,31 +31,21 @@ export function AppShell({
           type="button"
         />
       ) : null}
-      {variant === "administration" ? (
-        <AdministrationSidebar
-          onClose={() => {
-            setOpen(false);
-          }}
-          open={open}
-          systemIds={systemIds}
-        />
-      ) : (
-        <AppSidebar
-          onClose={() => {
-            setOpen(false);
-          }}
-          open={open}
-          systemIds={systemIds}
-        />
-      )}
-      <div className="min-h-screen md:ml-[15.75rem]">
+      <AppSidebar
+        onClose={() => {
+          setOpen(false);
+        }}
+        open={open}
+        systemIds={systemIds}
+      />
+      <div className="min-h-screen md:ml-56">
         <MobileNavigationHeader
           onOpen={() => {
             setOpen(true);
           }}
         />
         <main
-          className="mx-auto flex max-w-screen-xl flex-col gap-6 px-4 py-6 sm:px-6 md:px-8 md:py-8"
+          className="mx-auto flex max-w-[1696px] flex-col gap-3 px-4 py-4 sm:px-6 lg:px-10"
           id="main-content"
         >
           {children}

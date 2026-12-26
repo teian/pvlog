@@ -48,6 +48,7 @@ interface AdoptedString {
 interface Backend {
   requests: { method: string; url: string; body: unknown }[];
   proposalState: "open" | "dismissed" | "adopted";
+  proposalKind: "inverter" | "meter" | "battery";
   channels: Record<string, unknown>[];
   inverters: Record<string, unknown>[];
 }
@@ -57,6 +58,7 @@ function installBackend(permissions: string[]): Backend {
   const backend: Backend = {
     requests: [],
     proposalState: "open",
+    proposalKind: "inverter",
     channels: [
       channel(0, "ac.l1.power", "W"),
       channel(1, "mppt.1.power", "W"),
@@ -84,6 +86,7 @@ function installBackend(permissions: string[]): Backend {
         });
       const system = `/api/v1/systems/${systemId}`;
       if (url === `${system}/inverters`) return json(backend.inverters);
+      if (url === `${system}/equipment`) return json([]);
       if (url === `${system}/channels`) return json(backend.channels);
       const proposals = `${system}/discovery-proposals`;
       if (url === `${proposals}?includeDismissed=true`)
@@ -94,6 +97,13 @@ function installBackend(permissions: string[]): Backend {
                 {
                   id: proposalId,
                   deviceSerial: serial,
+                  kind: backend.proposalKind,
+                  ...(backend.proposalKind === "meter"
+                    ? { manufacturer: "Eastron", role: "grid" }
+                    : {}),
+                  ...(backend.proposalKind === "battery"
+                    ? { manufacturer: "BYD", capacityWh: 10240 }
+                    : {}),
                   reportedName: null,
                   model: "STP 8.0",
                   firmware: null,
@@ -247,7 +257,7 @@ describe("discovered equipment in the measurement channels section", () => {
     expect(
       within(
         screen.getByLabelText(`What inv.${serial}.mppt.5.power measures`),
-      ).getByRole("option", { name: "String MPPT 5" }),
+      ).getByRole("option", { name: "MPPT 5 (string)" }),
     ).toBeInTheDocument();
     expect(
       screen.queryByRole("heading", { name: "Discovered equipment" }),
@@ -257,7 +267,7 @@ describe("discovered equipment in the measurement channels section", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("asks for a capacity before adopting", async () => {
+  it("adopts without string capacity and keeps invalid capacity out", async () => {
     const backend = installBackend(["system_manage"]);
     const user = userEvent.setup();
     renderChannels();
@@ -265,7 +275,7 @@ describe("discovered equipment in the measurement channels section", () => {
     const card = await proposal();
     await user.type(
       within(card).getAllByLabelText("Capacity (kWp)")[0] as HTMLElement,
-      "4.4",
+      "-1",
     );
     await user.click(within(card).getByRole("button", { name: "Adopt" }));
 
@@ -273,6 +283,25 @@ describe("discovered equipment in the measurement channels section", () => {
       "Enter a name and a positive capacity for the inverter's strings.",
     );
     expect(backend.requests).toEqual([]);
+
+    await user.clear(
+      within(card).getAllByLabelText("Capacity (kWp)")[0] as HTMLElement,
+    );
+    await user.click(within(card).getByRole("button", { name: "Adopt" }));
+
+    expect(backend.requests).toEqual([
+      {
+        method: "POST",
+        url: `/api/v1/systems/${systemId}/discovery-proposals/${proposalId}/adopt`,
+        body: {
+          name: `Inverter ${serial}`,
+          strings: [
+            { tracker: 1, name: "MPPT 1" },
+            { tracker: 5, name: "MPPT 5" },
+          ],
+        },
+      },
+    ]);
   });
 
   it("dismisses a device and proposes it again on request", async () => {
@@ -298,6 +327,52 @@ describe("discovered equipment in the measurement channels section", () => {
       `/api/v1/systems/${systemId}/discovery-proposals/${proposalId}/dismiss`,
       `/api/v1/systems/${systemId}/discovery-proposals/${proposalId}/reset`,
     ]);
+  });
+
+  it("adopts a meter proposal as a meter without asking for strings or capacity", async () => {
+    const backend = installBackend(["system_manage"]);
+    backend.proposalKind = "meter";
+    const user = userEvent.setup();
+    renderChannels();
+
+    const card = await screen.findByRole("group", {
+      name: `Meter ${serial}`,
+    });
+    expect(within(card).getByText("Eastron")).toBeVisible();
+    expect(within(card).getByText("Grid")).toBeVisible();
+    expect(
+      within(card).queryByLabelText("String name"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(card).queryByLabelText("Capacity (kWp)"),
+    ).not.toBeInTheDocument();
+    await user.click(within(card).getByRole("button", { name: "Adopt" }));
+
+    expect(backend.requests).toEqual([
+      {
+        method: "POST",
+        url: `/api/v1/systems/${systemId}/discovery-proposals/${proposalId}/adopt`,
+        body: { name: `Meter ${serial}`, strings: [] },
+      },
+    ]);
+  });
+
+  it("adopts a battery proposal with its reported capacity and no strings", async () => {
+    const backend = installBackend(["system_manage"]);
+    backend.proposalKind = "battery";
+    const user = userEvent.setup();
+    renderChannels();
+
+    const card = await screen.findByRole("group", {
+      name: `Battery ${serial}`,
+    });
+    expect(within(card).getByText("BYD")).toBeVisible();
+    expect(within(card).getByText("10240")).toBeVisible();
+    await user.click(within(card).getByRole("button", { name: "Adopt" }));
+    expect(backend.requests[0]?.body).toEqual({
+      name: `Battery ${serial}`,
+      strings: [],
+    });
   });
 
   it("shows the device without actions to someone who may not manage the system", async () => {

@@ -40,8 +40,8 @@ The implemented palette uses semantic roles: cool slate surfaces, accessible ste
 | `muted` / `muted-foreground`         | Subtle backgrounds and secondary text                | Soft warm-neutral surface with higher-contrast secondary text | Dark neutral with mid-gray text                       |
 | `accent` / `accent-foreground`       | Hover, selected, and low-emphasis interactive states | Pale blue hover state with dark-blue text                     | Dark neutral with light text                          |
 | `brand`                              | Energy and logo accent                               | Industrial orange                                             | Lighter orange                                        |
-| `success` / `warning`                | Positive and caution states                          | Green and amber                                               | Lighter green and amber                               |
-| `destructive`                        | Error and destructive actions                        | Saturated red OKLCH token                                     | Lighter red OKLCH token                               |
+| `success` / `warning`                | Positive and caution states                          | Dark green and amber                                          | Lighter green and amber                               |
+| `destructive`                        | Error and destructive actions                        | Dark red, readable as small text                              | Lighter red OKLCH token                               |
 | `border` / `input` / `ring`          | Borders, form chrome, and focus rings                | Soft warm-neutral borders and focus rings                     | Transparent light overlays and mid neutral ring       |
 | `chart-1` through `chart-5`          | Chart series colours                                 | Neutral ramp                                                  | Same neutral ramp                                     |
 | `sidebar-*`                          | Sidebar surfaces, text, emphasis, borders, and rings | Light neutral sidebar                                         | Dark neutral sidebar with blue-violet sidebar primary |
@@ -49,28 +49,29 @@ The implemented palette uses semantic roles: cool slate surfaces, accessible ste
 
 ## Semantic Mapping
 
-| CSS Variable           | Light Theme                 | Dark Theme                   | Tailwind Utility                     |
-| ---------------------- | --------------------------- | ---------------------------- | ------------------------------------ |
-| `--background`         | `#f8fafc`                   | `oklch(0.145 0 0)`           | `bg-background`                      |
-| `--foreground`         | `#0f172a`                   | `oklch(0.985 0 0)`           | `text-foreground`                    |
-| `--primary`            | `#0369a1`                   | `oklch(0.922 0 0)`           | `bg-primary`, `text-primary`         |
-| `--primary-foreground` | `#fff`                      | `oklch(0.205 0 0)`           | `text-primary-foreground`            |
-| `--secondary`          | `oklch(0.966 0.007 84)`     | `oklch(0.269 0 0)`           | `bg-secondary`                       |
-| `--muted`              | `oklch(0.959 0.008 84)`     | `oklch(0.269 0 0)`           | `bg-muted`                           |
-| `--muted-foreground`   | `oklch(0.45 0.014 72)`      | `oklch(0.708 0 0)`           | `text-muted-foreground`              |
-| `--accent`             | `oklch(0.955 0.01 84)`      | `oklch(0.269 0 0)`           | `bg-accent`                          |
-| `--destructive`        | `oklch(0.577 0.245 27.325)` | `oklch(0.704 0.191 22.216)`  | `bg-destructive`, `text-destructive` |
-| `--border`             | `oklch(0.882 0.008 82)`     | `oklch(1 0 0 / 10%)`         | `border-border`                      |
-| `--input`              | `oklch(0.86 0.01 82)`       | `oklch(1 0 0 / 15%)`         | `border-input`                       |
-| `--ring`               | `oklch(0.58 0.018 72)`      | `oklch(0.556 0 0)`           | `ring-ring`                          |
-| `--sidebar`            | `#0c4a6e`                   | `oklch(0.205 0 0)`           | `bg-sidebar`                         |
-| `--sidebar-selected`   | `#1e293b`                   | `oklch(0.269 0 0)`           | `bg-sidebar-selected`                |
-| `--sidebar-primary`    | `#fff`                      | `oklch(0.488 0.243 264.376)` | `bg-sidebar-primary`                 |
-| `--brand`              | `#ea580c`                   | `#fb923c`                    | `bg-brand`, `text-brand`             |
-| `--success`            | `#16a34a`                   | `#4ade80`                    | `bg-success`, `text-success`         |
-| `--warning`            | `#d97706`                   | `#fbbf24`                    | `bg-warning`, `text-warning`         |
-| `--master-data-active` | `oklch(0.91 0.055 78)`      | `oklch(0.28 0.08 62)`        | `bg-master-data-active`              |
-| `--master-data-badge`  | `oklch(0.68 0.19 45)`       | `oklch(0.68 0.19 45)`        | `bg-master-data-badge`               |
+| CSS Variable           | Light Theme             | Dark Theme                   | Tailwind Utility                     |
+| ---------------------- | ----------------------- | ---------------------------- | ------------------------------------ |
+| `--background`         | `#f8fafc`               | `oklch(0.145 0 0)`           | `bg-background`                      |
+| `--foreground`         | `#0f172a`               | `oklch(0.985 0 0)`           | `text-foreground`                    |
+| `--primary`            | `#0369a1`               | `oklch(0.922 0 0)`           | `bg-primary`, `text-primary`         |
+| `--primary-foreground` | `#fff`                  | `oklch(0.205 0 0)`           | `text-primary-foreground`            |
+| `--secondary`          | `oklch(0.966 0.007 84)` | `oklch(0.269 0 0)`           | `bg-secondary`                       |
+| `--muted`              | `oklch(0.959 0.008 84)` | `oklch(0.269 0 0)`           | `bg-muted`                           |
+| `--muted-foreground`   | `oklch(0.45 0.014 72)`  | `oklch(0.708 0 0)`           | `text-muted-foreground`              |
+| `--accent`             | `oklch(0.955 0.01 84)`  | `oklch(0.269 0 0)`           | `bg-accent`                          |
+| `--destructive`        | `#b91c1c`               | `oklch(0.704 0.191 22.216)`  | `bg-destructive`, `text-destructive` |
+| `--border`             | `oklch(0.882 0.008 82)` | `oklch(1 0 0 / 10%)`         | `border-border`                      |
+| `--input`              | `oklch(0.86 0.01 82)`   | `oklch(1 0 0 / 15%)`         | `border-input`                       |
+| `--ring`               | `oklch(0.58 0.018 72)`  | `oklch(0.556 0 0)`           | `ring-ring`                          |
+| `--sidebar`            | `#0c4a6e`               | `oklch(0.205 0 0)`           | `bg-sidebar`                         |
+| `--sidebar-selected`   | `#1e293b`               | `oklch(0.269 0 0)`           | `bg-sidebar-selected`                |
+| `--sidebar-warning`    | `#fbbf24`               | `#fbbf24`                    | `bg-sidebar-warning`                 |
+| `--sidebar-primary`    | `#fff`                  | `oklch(0.488 0.243 264.376)` | `bg-sidebar-primary`                 |
+| `--brand`              | `#ea580c`               | `#fb923c`                    | `bg-brand`, `text-brand`             |
+| `--success`            | `#166534`               | `#4ade80`                    | `bg-success`, `text-success`         |
+| `--warning`            | `#a3470a`               | `#fbbf24`                    | `bg-warning`, `text-warning`         |
+| `--master-data-active` | `oklch(0.91 0.055 78)`  | `oklch(0.28 0.08 62)`        | `bg-master-data-active`              |
+| `--master-data-badge`  | `oklch(0.68 0.19 45)`   | `oklch(0.68 0.19 45)`        | `bg-master-data-badge`               |
 
 ## Dark Theme Strategy
 
@@ -79,6 +80,7 @@ The implemented palette uses semantic roles: cool slate surfaces, accessible ste
 - Primary actions invert from blue-on-light to light-on-dark so primary buttons remain high contrast.
 - Secondary, muted, and accent surfaces share the same dark neutral token to keep low-emphasis UI quiet and consistent.
 - Borders and inputs use translucent light overlays in dark mode, avoiding heavy outlines while preserving visible structure.
+- In light mode the status tokens reach 4.5:1 as text, also on their own 10 % tint, which badges and alerts use.
 - The destructive token becomes lighter in dark mode to preserve contrast against dark surfaces.
 - Sidebar tokens are defined separately from app tokens so navigation can tune its emphasis independently.
 

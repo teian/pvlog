@@ -11,7 +11,7 @@ use sqlx::{Connection as _, Row as _, SqliteConnection, sqlite::SqliteConnectOpt
 use tempfile::TempDir;
 
 /// Newest version of the system schema.
-const SYSTEM_SCHEMA_VERSION: i64 = 30;
+const SYSTEM_SCHEMA_VERSION: i64 = 33;
 
 #[tokio::test]
 async fn provisioning_binds_verifies_and_atomically_activates_an_opaque_database()

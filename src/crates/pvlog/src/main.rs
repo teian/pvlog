@@ -19,6 +19,7 @@ use pvlog::authentication::{
 use pvlog::channels::StorageChannelApi;
 use pvlog::config::{ConfigError, DatabaseBackend, RuntimeConfig};
 use pvlog::dashboard::StorageDashboardApi;
+use pvlog::equipment::ManagementEquipmentApi;
 use pvlog::forecasting::StorageForecastApi;
 use pvlog::insights::StorageInsightApi;
 use pvlog::inverters::ManagementInverterApi;
@@ -26,6 +27,7 @@ use pvlog::notifications::ManagementNotificationApi;
 use pvlog::operator_bundle::{
     export_bundle, export_postgres_bundle, export_system_bundle, import_bundle, verify_bundle,
 };
+use pvlog::passkeys::ManagementPasskeyApi;
 use pvlog::sharing::StorageSharingApi;
 use pvlog::telemetry::StorageTelemetryApi;
 use pvlog_application::{
@@ -48,7 +50,9 @@ use pvlog_storage::{
 use secrecy::ExposeSecret as _;
 use serde::Serialize;
 use thiserror::Error;
-use tracing_subscriber::{EnvFilter, layer::SubscriberExt as _, util::SubscriberInitExt as _};
+use tracing_subscriber::{
+    EnvFilter, Layer as _, layer::SubscriberExt as _, util::SubscriberInitExt as _,
+};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -167,11 +171,26 @@ enum MigrationCommand {
 }
 
 #[tokio::main]
-async fn main() -> Result<(), StartupError> {
+async fn main() {
+    if let Err(error) = try_main().await {
+        eprintln!("Error: {error}");
+        std::process::exit(1);
+    }
+}
+
+async fn try_main() -> Result<(), StartupError> {
     let cli = Cli::parse();
     let config = RuntimeConfig::load()?;
-    let telemetry = init_observability(&config)?;
     let target = database_target(&config);
+    run_cli(cli, &config, &target).await
+}
+
+async fn run_cli(
+    cli: Cli,
+    config: &RuntimeConfig,
+    target: &DatabaseTarget,
+) -> Result<(), StartupError> {
+    let telemetry = init_observability(config)?;
     pvlog_storage::SqliteSystemPoolRouter::configure_shared(
         pvlog_storage::SqliteSystemPoolConfig {
             cache_size_kib: config.database.sqlite.cache_size_mib.saturating_mul(1_024),
@@ -180,16 +199,16 @@ async fn main() -> Result<(), StartupError> {
     );
 
     let result = match cli.command {
-        Command::Server => run_server(&config, &target).await,
+        Command::Server => run_server(config, target).await,
         Command::Worker {
             once: true,
             interval_seconds: _,
         } => {
-            pvlog_worker::run_once(&target).await?;
-            purge_quarantined_systems(&target, quarantine_retention(&config)).await;
-            let management = compose_management_repository(&target)?;
-            run_aggregation_cycle(&target, management.as_ref()).await;
-            run_yield_cycle(&target, management.as_ref(), working_retention(&config)).await;
+            pvlog_worker::run_once(target).await?;
+            purge_quarantined_systems(target, quarantine_retention(config)).await;
+            let management = compose_management_repository(target)?;
+            run_aggregation_cycle(target, management.as_ref()).await;
+            run_yield_cycle(target, management.as_ref(), working_retention(config)).await;
             Ok(())
         }
         Command::Worker {
@@ -197,16 +216,16 @@ async fn main() -> Result<(), StartupError> {
             interval_seconds,
         } => {
             run_worker(
-                &target,
+                target,
                 interval_seconds,
-                quarantine_retention(&config),
-                working_retention(&config),
+                quarantine_retention(config),
+                working_retention(config),
             )
             .await
         }
-        Command::Doctor { json, integrity } => run_doctor(&target, json, integrity).await,
+        Command::Doctor { json, integrity } => run_doctor(target, json, integrity).await,
         Command::Migrate { json, action } => {
-            run_migration_command(&target, &config.database.sqlite.accounts_dir, action, json).await
+            run_migration_command(target, &config.database.sqlite.accounts_dir, action, json).await
         }
         Command::Export {
             output,
@@ -214,19 +233,19 @@ async fn main() -> Result<(), StartupError> {
             postgres_archive,
         } => {
             let manifest = if let Some(archive) = postgres_archive {
-                export_postgres_bundle(&target, &output, &archive)?
+                export_postgres_bundle(target, &output, &archive)?
             } else if let Some(system_database) = system_database {
-                export_system_bundle(&target, &output, &system_database).await?
+                export_system_bundle(target, &output, &system_database).await?
             } else {
-                export_bundle(&target, &output).await?
+                export_bundle(target, &output).await?
             };
             print_json(&manifest)
         }
         Command::Import { bundle, dry_run } => {
-            print_json(&import_bundle(&target, &bundle, dry_run)?)
+            print_json(&import_bundle(target, &bundle, dry_run)?)
         }
         Command::Verify { bundle } => print_json(&verify_bundle(&bundle)?),
-        Command::Forecast { action } => run_forecast_command(&target, action).await,
+        Command::Forecast { action } => run_forecast_command(target, action).await,
     };
     if let Some(providers) = telemetry {
         providers
@@ -497,10 +516,14 @@ fn init_observability(
     config: &RuntimeConfig,
 ) -> Result<Option<ObservabilityProviders>, StartupError> {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    let format = tracing_subscriber::fmt::layer()
-        .json()
-        .with_current_span(true)
-        .with_span_list(true);
+    let format = match config.logging.resolved_format() {
+        pvlog::config::LogFormat::Json => tracing_subscriber::fmt::layer()
+            .json()
+            .with_current_span(true)
+            .with_span_list(true)
+            .boxed(),
+        pvlog::config::LogFormat::Text => tracing_subscriber::fmt::layer().compact().boxed(),
+    };
     if config.telemetry.enabled {
         let endpoint = config
             .telemetry
@@ -748,7 +771,9 @@ async fn run_doctor(
         print_statuses(&report.migrations, false)?;
     }
     if !report.schema_compatible {
-        return Err(StartupError::IncompatibleSchema);
+        return Err(StartupError::IncompatibleSchema(
+            pvlog::migration_cli::incompatible_details(&report.migrations),
+        ));
     }
     if report.integrity.iter().flatten().any(|file| !file.ok) {
         return Err(StartupError::IntegrityCheckFailed);
@@ -766,6 +791,11 @@ async fn run_migration_command(
         MigrationCommand::Status => {
             let statuses = migration_status(target).await?;
             print_statuses(&statuses, json)?;
+            if !json && statuses.iter().any(|status| !status.compatible) {
+                let details = pvlog::migration_cli::incompatible_details(&statuses);
+                println!();
+                println!("{}", details.advice());
+            }
         }
         MigrationCommand::Plan => {
             let plan = migration_plan(target).await?;
@@ -780,6 +810,10 @@ async fn run_migration_command(
             reconcile_system_databases(target).await;
             let statuses = migration_status(target).await?;
             print_statuses(&statuses, json)?;
+            if !json && statuses.iter().any(|status| !status.compatible) {
+                let details = pvlog::migration_cli::incompatible_details(&statuses);
+                eprintln!("{}", details.advice());
+            }
             if !split.failures.is_empty() {
                 return Err(StartupError::Migration(
                     pvlog_storage::MigrationError::LegacySplit(split.failures.join("; ")),
@@ -881,6 +915,10 @@ async fn run_server(config: &RuntimeConfig, target: &DatabaseTarget) -> Result<(
     let account_api_keys = compose_account_api_keys(config, target)?;
     let system_lifecycle = compose_system_lifecycle(target)?;
     let browser_sessions = compose_browser_sessions(config, target)?;
+    let passkey_api = Arc::new(
+        ManagementPasskeyApi::new(target, &config.http.public_base_url)
+            .map_err(|_| StartupError::Passkeys)?,
+    );
     let session_bootstrap = Arc::new(ManagementSessionBootstrap::new(
         compose_management_repository(target)?,
         compose_rbac_repository(target)?,
@@ -896,12 +934,23 @@ async fn run_server(config: &RuntimeConfig, target: &DatabaseTarget) -> Result<(
         target.clone(),
         equipment_catalog.clone(),
     ));
+    let equipment_api = Arc::new(ManagementEquipmentApi::new(target.clone()));
     let readiness = Arc::new(ManagementReadiness::new(target.clone()));
     let administration = Arc::new(ManagementAdministrationApi::new(
         compose_administration_repository(target)?,
         target.clone(),
     ));
-    let notifications = Arc::new(ManagementNotificationApi::new(target.clone()));
+    let notifications = Arc::new(ManagementNotificationApi::new(
+        target.clone(),
+        *blake3::hash(
+            config
+                .security
+                .credential_encryption_key
+                .expose_secret()
+                .as_bytes(),
+        )
+        .as_bytes(),
+    ));
     let reporting = Arc::new(pvlog::reporting::StorageReportingApi::new(target.clone()));
     let analytics = Arc::new(StorageAnalyticsApi::new(
         target.clone(),
@@ -914,6 +963,11 @@ async fn run_server(config: &RuntimeConfig, target: &DatabaseTarget) -> Result<(
         Arc::new(SystemClock),
     ));
     let channels = Arc::new(StorageChannelApi::new(
+        target.clone(),
+        compose_management_repository(target)?,
+        Arc::new(SystemClock),
+    ));
+    let device_schemas = Arc::new(pvlog::device_schemas::StorageDeviceSchemaApi::new(
         target.clone(),
         compose_management_repository(target)?,
         Arc::new(SystemClock),
@@ -944,6 +998,8 @@ async fn run_server(config: &RuntimeConfig, target: &DatabaseTarget) -> Result<(
     );
     let listener = tokio::net::TcpListener::bind(config.http.bind).await?;
     tracing::info!(address = %listener.local_addr()?, database = ?target, "server listening");
+    let passkey_sessions = browser_sessions.clone();
+    let passkey_bootstrap: Arc<dyn pvlog_api::SessionBootstrapUseCases> = session_bootstrap.clone();
     let api_router = pvlog_api::with_request_authentication(
         pvlog_api::router(env!("CARGO_PKG_VERSION"))
             .merge(pvlog_api::readiness_router(readiness))
@@ -969,6 +1025,11 @@ async fn run_server(config: &RuntimeConfig, target: &DatabaseTarget) -> Result<(
                 browser_sessions,
                 session_bootstrap,
             ))
+            .merge(pvlog_api::passkeys_router(
+                passkey_api,
+                passkey_sessions,
+                passkey_bootstrap,
+            ))
             .merge(pvlog_api::audit_router(
                 audit_api,
                 request_authorizer.clone(),
@@ -981,6 +1042,10 @@ async fn run_server(config: &RuntimeConfig, target: &DatabaseTarget) -> Result<(
             ))
             .merge(pvlog_api::inverters_router(
                 inverter_api,
+                request_authorizer.clone(),
+            ))
+            .merge(pvlog_api::equipment_router(
+                equipment_api,
                 request_authorizer.clone(),
             ))
             .merge(pvlog_api::equipment_catalog_router(equipment_catalog))
@@ -1018,6 +1083,10 @@ async fn run_server(config: &RuntimeConfig, target: &DatabaseTarget) -> Result<(
             ))
             .merge(pvlog_api::channels_router(
                 channels,
+                request_authorizer.clone(),
+            ))
+            .merge(pvlog_api::device_schemas_router(
+                device_schemas,
                 request_authorizer.clone(),
             ))
             .merge(pvlog_api::ingest_router(
@@ -1538,12 +1607,14 @@ enum StartupError {
     Telemetry(String),
     #[error("failed to serialize command output: {0}")]
     Json(#[from] serde_json::Error),
-    #[error("database schema is not compatible with this release")]
-    IncompatibleSchema,
+    #[error("{0}")]
+    IncompatibleSchema(pvlog_storage::IncompatibleSchemaDetails),
     #[error("a database failed its integrity check")]
     IntegrityCheckFailed,
     #[error("failed to initialize account lifecycle routing")]
     SystemLifecycleRouting,
+    #[error("failed to initialize passkey authentication")]
+    Passkeys,
     #[error("forecast operation failed: {0}")]
     ForecastOperation(String),
     #[allow(dead_code)]

@@ -211,6 +211,7 @@ impl Fixture {
             updated_at: 1,
             firmware_version: None,
             firmware_changed_at: None,
+            trackers: Vec::new(),
             strings: vec![string(inverter_id, "East"), string(inverter_id, "West")],
         };
         repository.save_inverter_aggregate(&inverter).await?;
@@ -291,10 +292,11 @@ fn string(inverter_id: InverterId, name: &str) -> PvStringRecord {
         id: StringId::new(),
         inverter_id,
         name: name.to_owned(),
-        panel_count: 10,
+        tracker_number: None,
+        panel_count: Some(10),
         panel_manufacturer: Some("Example".to_owned()),
         panel_model: Some("P400".to_owned()),
-        rated_power_watts: 4_000,
+        rated_power_watts: Some(4_000),
         module_catalog_entry_id: None,
         module_catalog_revision: None,
         value_provenance: EquipmentValueProvenance::Manual,

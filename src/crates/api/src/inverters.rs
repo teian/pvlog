@@ -16,11 +16,33 @@ use pvlog_domain::{
     Permission, SolarModuleSpecificationSnapshot, StringId, StringShading, SystemId, UserId,
 };
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::{
     AuthorizedRequest, ModernRequestAuthorizer, Problem, RequestAuthorizationError,
     RequestPrincipal, principal_identity,
 };
+
+/// Identifier of an inverter MPPT tracker.
+pub type InverterTrackerId = Uuid;
+
+/// One MPPT tracker of an inverter, independent of any string configuration.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InverterTrackerInput {
+    /// Identifier of an existing tracker to keep; omitted for a new tracker.
+    #[serde(default)]
+    pub id: Option<InverterTrackerId>,
+    /// Sparse tracker number as the device reports it, 1 to 255.
+    pub number: u8,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InverterTrackerResponse {
+    pub id: InverterTrackerId,
+    pub number: u8,
+}
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,12 +51,20 @@ pub struct PvStringInput {
     #[serde(default)]
     pub id: Option<StringId>,
     pub name: String,
-    pub panel_count: u32,
+    /// Tracker the string is connected to; absent for a string without one.
+    #[serde(default)]
+    pub tracker: Option<u8>,
+    /// Module count; optional independently of per-module peak power.
+    #[serde(default)]
+    pub panel_count: Option<u32>,
     pub panel_manufacturer: Option<String>,
     pub panel_model: Option<String>,
     pub value_provenance: Option<EquipmentValueProvenance>,
     pub module_specification_snapshot: Option<SolarModuleSpecificationSnapshot>,
-    pub module_peak_power_watts: i64,
+    /// Peak power of one module in watts; capacity is derived when both this
+    /// and `panelCount` are present.
+    #[serde(default)]
+    pub module_peak_power_watts: Option<i64>,
     pub orientation_degrees: Option<u16>,
     pub tilt_degrees: Option<u8>,
     /// Power temperature coefficient in ppm per degree Celsius; -3500 is -0.35 %/°C.
@@ -59,6 +89,9 @@ pub struct InverterInput {
     pub specification_snapshot: Option<InverterSpecificationSnapshot>,
     pub effective_from: i64,
     pub effective_to: Option<i64>,
+    #[serde(default)]
+    pub trackers: Vec<InverterTrackerInput>,
+    #[serde(default)]
     pub strings: Vec<PvStringInput>,
 }
 
@@ -68,10 +101,11 @@ pub struct PvStringResponse {
     pub id: StringId,
     pub inverter_id: InverterId,
     pub name: String,
-    pub panel_count: u32,
+    pub tracker: Option<u8>,
+    pub panel_count: Option<u32>,
     pub panel_manufacturer: Option<String>,
     pub panel_model: Option<String>,
-    pub rated_power_watts: i64,
+    pub rated_power_watts: Option<i64>,
     pub module_catalog_entry_id: Option<String>,
     pub module_catalog_revision: Option<String>,
     pub value_provenance: EquipmentValueProvenance,
@@ -109,6 +143,7 @@ pub struct InverterResponse {
     /// Epoch milliseconds at which a different firmware version was first reported.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub firmware_changed_at: Option<i64>,
+    pub trackers: Vec<InverterTrackerResponse>,
     pub strings: Vec<PvStringResponse>,
 }
 

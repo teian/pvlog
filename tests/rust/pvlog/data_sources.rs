@@ -12,10 +12,11 @@ use std::{
 
 use pvlog::{
     authentication::ManagementApiTokenRepository, data_sources::StorageDataSourceApi,
-    telemetry::StorageTelemetryApi,
+    reporting::StorageReportingApi, telemetry::StorageTelemetryApi,
 };
 use pvlog_api::{
     CreateDataSourceInput, DataSourceApiError, DataSourceApiUseCases as _, RenameDataSourceInput,
+    ReportingApiUseCases as _,
 };
 use pvlog_application::{
     ApiTokenError, ApiTokenService, Clock, ConnectionState, ModernTelemetryUseCases as _,
@@ -115,6 +116,7 @@ async fn verify_lifecycle(
         clock.clone(),
         "https://pvlog.example/",
     );
+    let reporting = StorageReportingApi::new(target.clone());
     let telemetry = StorageTelemetryApi::new(target, management.clone(), clock.clone());
     let verifier = tokens();
 
@@ -159,6 +161,19 @@ async fn verify_lifecycle(
     assert!(configuration.snippets.iter().any(
         |snippet| snippet.id == "environment" && snippet.content.contains(key.expose_secret())
     ));
+
+    let overview = reporting.system_overview(account_id, system_id).await?;
+    assert_eq!(overview.data_source_names, ["Roof logger"]);
+    assert_eq!(overview.tracker_count, 0);
+    assert_eq!(overview.location_label, None);
+    assert_eq!(overview.capacity_watts, None, "an unstated capacity");
+    assert_eq!(
+        reporting
+            .system_overview(account_id, other_system)
+            .await?
+            .data_source_names,
+        Vec::<String>::new()
+    );
 
     assert!(matches!(
         api.create(
@@ -362,6 +377,14 @@ async fn verify_lifecycle(
     api.delete(owner, account_id, system_id, source.id)
         .await
         .map_err(failure)?;
+    assert!(
+        !reporting
+            .system_overview(account_id, system_id)
+            .await?
+            .data_source_names
+            .contains(&source.name),
+        "a deleted source is not listed"
+    );
     assert!(invalid(
         &verifier
             .verify(

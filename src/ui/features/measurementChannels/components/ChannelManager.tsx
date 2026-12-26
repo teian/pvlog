@@ -7,6 +7,7 @@ import {
   useChannels,
   useRetireChannel,
 } from "@/features/measurementChannels/useMeasurementChannels";
+import { useSystemTimezone } from "@/features/reporting";
 import {
   Alert,
   AlertDescription,
@@ -30,6 +31,7 @@ export function ChannelManager({
 }) {
   const { t } = useTranslation();
   const channels = useChannels(systemId);
+  const timezone = useSystemTimezone(systemId);
   const equipment = useBindableEquipment(systemId);
   const bind = useBindChannel(systemId);
   const retire = useRetireChannel(systemId);
@@ -59,7 +61,7 @@ export function ChannelManager({
     (channel) => channel.targetKind === "unassigned",
   ).length;
   // Unassigned channels come first: they are what needs attention.
-  const ordered = [...channels.data].sort(
+  const ordered = channels.data.toSorted(
     (left, right) =>
       Number(right.targetKind === "unassigned") -
         Number(left.targetKind === "unassigned") ||
@@ -82,6 +84,8 @@ export function ChannelManager({
         <TableHeader>
           <TableRow>
             <TableHead>{t("channels.columns.channel")}</TableHead>
+            <TableHead>{t("tabsDesign.unit")}</TableHead>
+            <TableHead>{t("tabsDesign.channelStatus")}</TableHead>
             <TableHead>{t("channels.columns.lastValue")}</TableHead>
             <TableHead>{t("channels.columns.target")}</TableHead>
             {readOnly ? null : (
@@ -97,6 +101,7 @@ export function ChannelManager({
               equipment={equipment.data}
               key={channel.id}
               profiles={profiles.data ?? []}
+              timezone={timezone}
               onBind={(binding) => {
                 bind.mutate({ key: channel.channelKey, binding });
               }}

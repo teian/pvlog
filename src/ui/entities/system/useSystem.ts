@@ -83,6 +83,9 @@ export function useUpdateSystem(systemId: string) {
           queryKey: systemKeys.setupStatus(systemId),
         }),
         queryClient.invalidateQueries({ queryKey: ["system-management"] }),
+        queryClient.invalidateQueries({
+          queryKey: ["system-overview", systemId],
+        }),
       ]);
     },
   });
@@ -99,8 +102,11 @@ export function useSetSystemArchived(systemId: string) {
       version: number;
       action: "archive" | "restore";
     }) => setSystemArchived(systemId, version, action),
-    onSuccess: (record) => {
+    onSuccess: async (record) => {
       queryClient.setQueryData(systemKeys.record(systemId), record);
+      await queryClient.invalidateQueries({
+        queryKey: ["system-overview", systemId],
+      });
     },
   });
 }

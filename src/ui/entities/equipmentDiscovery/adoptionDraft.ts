@@ -40,6 +40,7 @@ export function initialStrings(
   proposal: DiscoveryProposal,
   t: TFunction,
 ): StringDraft[] {
+  if (proposal.kind !== "inverter") return [];
   if (proposal.trackers.length === 0)
     return [
       {
@@ -58,23 +59,31 @@ export function initialStrings(
 /**
  * Turns the form's values into an adoption.
  *
- * @param name - Name of the inverter as typed.
+ * Module data and string capacity stay optional: an inverter with trackers
+ * and no string configuration can still be adopted. A device of any other
+ * kind takes no strings.
+ *
+ * @param proposal - The reported device being adopted.
+ * @param name - Name of the device as typed.
  * @param strings - The string rows.
- * @returns The adoption, or null while a name is blank or a capacity is not a positive number.
+ * @returns The adoption, or null while a name is blank, a string is unnamed or a capacity is present but not a positive number.
  */
 export function toAdoption(
+  proposal: DiscoveryProposal,
   name: string,
   strings: StringDraft[],
 ): DiscoveryAdoption | null {
   if (name.trim() === "") return null;
+  if (proposal.kind !== "inverter") return { name: name.trim(), strings: [] };
   const adopted: DiscoveryAdoption["strings"] = [];
   for (const string of strings) {
+    if (string.name.trim() === "") return null;
     const watts = capacityWatts(string.capacity);
-    if (string.name.trim() === "" || watts === null) return null;
+    if (string.capacity.trim() !== "" && watts === null) return null;
     adopted.push({
       tracker: string.tracker,
       name: string.name.trim(),
-      capacityWatts: watts,
+      ...(watts === null ? {} : { capacityWatts: watts }),
     });
   }
   return { name: name.trim(), strings: adopted };

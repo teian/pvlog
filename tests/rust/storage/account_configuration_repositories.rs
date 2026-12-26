@@ -125,10 +125,10 @@ async fn verify_contract(
     catalog_inverter.value_provenance = EquipmentValueProvenance::CatalogCopied;
     catalog_inverter.specification_snapshot = Some(inverter_snapshot);
     let string = &mut catalog_inverter.strings[0];
-    string.panel_count = 18;
+    string.panel_count = Some(18);
     string.panel_manufacturer = Some(module_snapshot.manufacturer.clone());
     string.panel_model = Some(module_snapshot.model.clone());
-    string.rated_power_watts = 8_100;
+    string.rated_power_watts = Some(8_100);
     string.module_catalog_entry_id = Some(module_entry_id.0.clone());
     string.module_catalog_revision = Some(catalog.module_revision().0.clone());
     string.value_provenance = EquipmentValueProvenance::CatalogCopied;
@@ -291,7 +291,12 @@ fn equipment(
         system_id,
         equipment_kind: "battery".to_owned(),
         name: name.to_owned(),
+        manufacturer: None,
+        model: None,
+        serial_reference: None,
         capacity_watts: Some(8_000),
+        meter_role: None,
+        battery_capacity_wh: None,
         effective_from,
         effective_to,
         configuration: serde_json::json!({}),
@@ -320,20 +325,22 @@ fn inverter(system_id: SystemId, effective_from: i64, effective_to: Option<i64>)
         updated_at: 1,
         firmware_version: None,
         firmware_changed_at: None,
+        trackers: Vec::new(),
         strings: vec![PvStringRecord {
             id: StringId::new(),
             inverter_id,
             name: "South roof".to_owned(),
-            panel_count: 20,
+            tracker_number: None,
+            panel_count: Some(20),
             panel_manufacturer: Some("Example".to_owned()),
             panel_model: Some("P400".to_owned()),
-            rated_power_watts: 8_000,
+            rated_power_watts: Some(8_000),
             module_catalog_entry_id: None,
             module_catalog_revision: None,
             value_provenance: EquipmentValueProvenance::Manual,
             module_specification_snapshot: None,
-            module_peak_power_watts: None,
-            total_peak_power_watts: None,
+            module_peak_power_watts: Some(400),
+            total_peak_power_watts: Some(8_000),
             orientation_degrees: Some(180),
             tilt_degrees: Some(35),
             temperature_coefficient_ppm_per_celsius: Some(-3_500),

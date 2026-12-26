@@ -101,7 +101,8 @@ fn capacity_aggregation_selects_effective_versions_and_boundaries() -> Result<()
     new_inverter.period = EffectivePeriod::new(date!(2026 - 01 - 01), None)?;
     new_inverter.strings[0].inverter_id = inverter_id;
     new_inverter.strings[0].period = new_inverter.period;
-    new_inverter.strings[0].rated_power = Watts::new(9_000);
+    new_inverter.strings[0].panel_count = Some(20);
+    new_inverter.strings[0].rated_power = Some(Watts::new(9_000));
     new_inverter.strings[0].module_peak_power = Some(Watts::new(450));
     let new_settings = new_inverter.strings[0]
         .forecast_settings
@@ -160,13 +161,170 @@ fn aggregation_rejects_overlapping_versions_and_overflow() -> Result<(), Box<dyn
     let mut overflowing = complete_system()?;
     let mut second = overflowing.inverters[0].strings[0].clone();
     second.id = StringId::new();
-    second.rated_power = Watts::new(1);
-    overflowing.inverters[0].strings[0].rated_power = Watts::new(i64::MAX);
+    second.panel_count = Some(1);
+    second.module_peak_power = Some(Watts::new(450));
+    second.rated_power = Some(Watts::new(450));
+    overflowing.inverters[0].strings[0].module_peak_power = Some(Watts::new(450));
+    overflowing.inverters[0].strings[0].rated_power = Some(Watts::new(i64::MAX));
     overflowing.inverters[0].strings.push(second);
     assert!(
         overflowing
             .effective_capacity_snapshot(date!(2025 - 06 - 01))
             .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn optional_string_configuration_reports_unknown_capacity_and_missing_inputs()
+-> Result<(), Box<dyn Error>> {
+    // A string with a name only has no derivable capacity and names the
+    // missing forecast inputs without blocking other strings.
+    let mut system = complete_system()?;
+    let mut name_only = system.inverters[0].strings[0].clone();
+    name_only.id = StringId::new();
+    name_only.name = "Name only".to_owned();
+    name_only.tracker_number = Some(3);
+    name_only.panel_count = None;
+    name_only.panel_manufacturer = None;
+    name_only.panel_model = None;
+    name_only.module_peak_power = None;
+    name_only.rated_power = None;
+    name_only.module_specification_snapshot = None;
+    name_only.forecast_settings = None;
+    system.inverters[0].strings.push(name_only);
+    system.validate_hierarchy()?;
+    let snapshot = system.effective_capacity_snapshot(date!(2025 - 06 - 01))?;
+    assert_eq!(snapshot.total_peak_power, Watts::new(8_100));
+    assert_eq!(snapshot.forecast_ready_peak_power, Watts::new(8_100));
+    assert_eq!(snapshot.inverters[0].strings.len(), 2);
+    let reported = snapshot.inverters[0]
+        .strings
+        .iter()
+        .find(|string| string.total_peak_power.is_none())
+        .ok_or("name-only string keeps unknown capacity")?;
+    assert!(!reported.forecast_ready);
+    assert!(
+        reported
+            .incomplete_reasons
+            .contains(&ForecastCompletenessReason::MissingModuleCapacity)
+    );
+    assert_eq!(
+        snapshot.completeness,
+        ForecastCompleteness::Partial {
+            reasons: vec![
+                ForecastCompletenessReason::MissingModuleIdentity,
+                ForecastCompletenessReason::MissingModuleCapacity,
+                ForecastCompletenessReason::MissingModuleSpecification,
+                ForecastCompletenessReason::MissingForecastSettings,
+            ],
+        }
+    );
+
+    // With only incomplete strings capacity stays unknown and unavailable.
+    let mut incomplete = system.clone();
+    incomplete.inverters[0].strings.remove(0);
+    incomplete.validate_hierarchy()?;
+    let snapshot = incomplete.effective_capacity_snapshot(date!(2025 - 06 - 01))?;
+    assert_eq!(snapshot.total_peak_power, Watts::new(0));
+    assert_eq!(snapshot.forecast_ready_peak_power, Watts::new(0));
+    assert!(matches!(
+        snapshot.completeness,
+        ForecastCompleteness::Unavailable { .. }
+    ));
+
+    // Partial module data (count without peak power) keeps capacity unknown.
+    let mut partial = system.clone();
+    partial.inverters[0].strings.clear();
+    let mut partial_string = complete_system()?.inverters[0].strings[0].clone();
+    partial_string.id = StringId::new();
+    partial_string.inverter_id = partial.inverters[0].id;
+    partial_string.name = "Partial".to_owned();
+    partial_string.panel_count = Some(8);
+    partial_string.panel_manufacturer = None;
+    partial_string.panel_model = None;
+    partial_string.module_specification_snapshot = None;
+    partial_string.forecast_settings = None;
+    partial_string.module_peak_power = None;
+    partial_string.rated_power = None;
+    partial.inverters[0].strings.push(partial_string);
+    partial.validate_hierarchy()?;
+    let snapshot = partial.effective_capacity_snapshot(date!(2025 - 06 - 01))?;
+    assert_eq!(snapshot.total_peak_power, Watts::new(0));
+    assert_eq!(snapshot.inverters[0].strings[0].total_peak_power, None);
+
+    // Complete module data derives capacity, even without a stored total.
+    let mut complete = partial.clone();
+    complete.inverters[0].strings[0].panel_count = Some(8);
+    complete.inverters[0].strings[0].module_peak_power = Some(Watts::new(420));
+    complete.inverters[0].strings[0].rated_power = None;
+    let snapshot = complete.effective_capacity_snapshot(date!(2025 - 06 - 01))?;
+    assert_eq!(snapshot.total_peak_power, Watts::new(3_360));
+    assert_eq!(
+        snapshot.inverters[0].strings[0].total_peak_power,
+        Some(Watts::new(3_360))
+    );
+
+    // A contradictory total is rejected rather than silently replaced when
+    // the effective capacity is derived.
+    let mut contradictory = complete.clone();
+    contradictory.inverters[0].strings[0].rated_power = Some(Watts::new(4_000));
+    assert!(
+        contradictory
+            .effective_capacity_snapshot(date!(2025 - 06 - 01))
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn inverters_without_strings_and_parallel_strings_on_one_tracker_are_valid()
+-> Result<(), Box<dyn Error>> {
+    let mut system = complete_system()?;
+    // An inverter with trackers and no configured strings is valid.
+    system.inverters[0].strings.clear();
+    system.validate_hierarchy()?;
+    let snapshot = system.effective_capacity_snapshot(date!(2025 - 06 - 01))?;
+    assert_eq!(snapshot.total_peak_power, Watts::new(0));
+
+    // Two parallel strings on MPPT 1 with sparse trackers 1 and 3.
+    let mut system = complete_system()?;
+    let original = system.inverters[0].strings[0].clone();
+    let mut east = original.clone();
+    east.id = StringId::new();
+    east.name = "East".to_owned();
+    east.tracker_number = Some(1);
+    east.panel_count = Some(10);
+    east.module_peak_power = Some(Watts::new(400));
+    east.rated_power = Some(Watts::new(4_000));
+    let mut west = original;
+    west.id = StringId::new();
+    west.name = "West".to_owned();
+    west.tracker_number = Some(1);
+    west.panel_count = Some(12);
+    west.module_peak_power = Some(Watts::new(400));
+    west.rated_power = Some(Watts::new(4_800));
+    let mut sparse = east.clone();
+    sparse.id = StringId::new();
+    sparse.name = "Sparse".to_owned();
+    sparse.tracker_number = Some(3);
+    sparse.forecast_settings = None;
+    system.inverters[0].strings = vec![east, west, sparse];
+    system.validate_hierarchy()?;
+    let snapshot = system.effective_capacity_snapshot(date!(2025 - 06 - 01))?;
+    assert_eq!(snapshot.total_peak_power, Watts::new(12_800));
+    assert_eq!(snapshot.inverters[0].strings.len(), 3);
+    assert_eq!(
+        snapshot.inverters[0]
+            .strings
+            .iter()
+            .map(|string| string.total_peak_power)
+            .collect::<Vec<_>>(),
+        [
+            Some(Watts::new(4_000)),
+            Some(Watts::new(4_800)),
+            Some(Watts::new(4_000))
+        ]
     );
     Ok(())
 }
@@ -207,11 +365,12 @@ fn complete_system() -> Result<PvSystem, Box<dyn Error>> {
                 id: StringId::new(),
                 inverter_id,
                 name: "South roof".to_owned(),
-                panel_count: 18,
+                tracker_number: None,
+                panel_count: Some(18),
                 panel_manufacturer: Some("Module manufacturer".to_owned()),
                 panel_model: Some("Installed module".to_owned()),
                 module_peak_power: Some(Watts::new(450)),
-                rated_power: Watts::new(8_100),
+                rated_power: Some(Watts::new(8_100)),
                 module_specification_snapshot: Some(module_snapshot()),
                 orientation_degrees: Some(180),
                 tilt_degrees: Some(35),

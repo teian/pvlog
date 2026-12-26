@@ -2,6 +2,7 @@
 import { useSendTestReading, type DataSource } from "@/entities/dataSource";
 import { DiscoveryProposals } from "@/entities/equipmentDiscovery";
 import { useFirstData } from "@/entities/system";
+import { useSystemTimezone } from "@/features/reporting";
 import { SetupReadingSummary } from "@/features/systemSetup/components/SetupReadingSummary";
 import {
   Alert,
@@ -28,6 +29,7 @@ export function SetupVerifyStep({
   const { t } = useTranslation();
   const firstData = useFirstData(systemId, FIRST_DATA_POLL_INTERVAL_MILLIS);
   const test = useSendTestReading(systemId);
+  const timezone = useSystemTimezone(systemId);
   const reading = firstData.data?.reading ?? null;
 
   if (firstData.data?.received && reading)
@@ -40,7 +42,7 @@ export function SetupVerifyStep({
             {t("setup.verify.receivedDescription")}
           </AlertDescription>
         </Alert>
-        <SetupReadingSummary reading={reading} />
+        <SetupReadingSummary reading={reading} timezone={timezone} />
         <DiscoveryProposals readOnly={false} systemId={systemId} />
         <Button className="self-start" onClick={onFinish} type="button">
           {t("setup.verify.openSystem")}
@@ -79,7 +81,7 @@ export function SetupVerifyStep({
               {t("setup.verify.testDescription")}
             </AlertDescription>
           </Alert>
-          <SetupReadingSummary reading={reading} />
+          <SetupReadingSummary reading={reading} timezone={timezone} />
         </section>
       ) : null}
       {firstData.isError ? (

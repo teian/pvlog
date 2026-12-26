@@ -239,7 +239,11 @@ struct EquipmentStub {
 #[async_trait]
 impl InverterApiUseCases for EquipmentStub {
     fn validate(&self, input: &InverterInput) -> Result<(), InverterApiError> {
-        if input.strings.iter().any(|string| string.panel_count == 0) {
+        if input
+            .strings
+            .iter()
+            .any(|string| string.panel_count == Some(0))
+        {
             return Err(InverterApiError::InvalidInput("equipment"));
         }
         Ok(())
@@ -282,6 +286,7 @@ impl InverterApiUseCases for EquipmentStub {
             version: 1,
             firmware_version: None,
             firmware_changed_at: None,
+            trackers: Vec::new(),
             strings: Vec::new(),
         })
     }

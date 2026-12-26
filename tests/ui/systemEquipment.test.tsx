@@ -12,6 +12,7 @@ const accountId = "019505c8-7c85-7f0b-9bc3-2a3c4d5e6f70";
 const systemId = "019505c8-7c85-7f0b-9bc3-2a3c4d5e6f71";
 const inverterId = "019505c8-7c85-7f0b-9bc3-2a3c4d5e6f72";
 const stringId = "019505c8-7c85-7f0b-9bc3-2a3c4d5e6f73";
+const equipmentId = "019505c8-7c85-7f0b-9bc3-2a3c4d5e6f74";
 
 function json(value: unknown, status = 200) {
   return new Response(value === null ? null : JSON.stringify(value), {
@@ -62,13 +63,36 @@ function storedInverter() {
   };
 }
 
+function storedEquipment(overrides: Record<string, unknown> = {}) {
+  return {
+    id: equipmentId,
+    systemId,
+    kind: "meter",
+    name: "Grid meter",
+    manufacturer: "Eastron",
+    model: "SDM630",
+    serialReference: "GRID-1",
+    meterRole: "grid",
+    capacityWh: null,
+    effectiveFrom: 1,
+    effectiveTo: null,
+    version: 1,
+    ...overrides,
+  };
+}
+
 interface Backend {
   requests: { method: string; url: string; body: unknown }[];
   inverters: unknown[];
+  equipment: unknown[];
 }
 
-function installBackend(permissions: string[], inverters: unknown[]): Backend {
-  const backend: Backend = { requests: [], inverters };
+function installBackend(
+  permissions: string[],
+  inverters: unknown[],
+  equipment: unknown[] = [],
+): Backend {
+  const backend: Backend = { requests: [], inverters, equipment };
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
@@ -98,6 +122,18 @@ function installBackend(permissions: string[], inverters: unknown[]): Backend {
       }
       if (url === `${collection}/${inverterId}` && method === "PUT")
         return json(storedInverter());
+      const devices = `/api/v1/systems/${systemId}/equipment`;
+      if (url === devices && method === "GET") return json(backend.equipment);
+      if (url === devices && method === "POST") {
+        backend.equipment = [storedEquipment()];
+        return json(storedEquipment(), 201);
+      }
+      if (url === `${devices}/${equipmentId}` && method === "PUT")
+        return json(storedEquipment());
+      if (url === `${devices}/${equipmentId}` && method === "DELETE") {
+        backend.equipment = [];
+        return json(null, 204);
+      }
       if (url.startsWith("/api/v1/equipment-catalog/"))
         return json({
           revision: "t",
@@ -250,6 +286,135 @@ describe("equipment section", () => {
       screen.getByRole("button", { name: "Save equipment" }),
     ).toBeDisabled();
     expect(backend.requests).toHaveLength(0);
+  });
+
+  it("saves a partial string without module count or peak power and shows missing capacity", async () => {
+    const backend = installBackend(
+      ["system_manage"],
+      [{ ...storedInverter(), strings: [] }],
+    );
+    const user = userEvent.setup();
+    renderEquipment();
+
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Add string to inverter 1",
+      }),
+    );
+    const name = screen.getByLabelText("String name");
+    await user.clear(name);
+    await user.type(name, "South roof");
+    expect(screen.getByTestId("string-capacity")).toHaveTextContent(
+      "Capacity missing",
+    );
+    // Module count and peak power stay empty; orientation and tilt are kept.
+    expect(screen.getByLabelText("Modules")).toHaveValue(null);
+    expect(screen.getByLabelText("Power (Wp)")).toHaveValue(null);
+    await user.click(screen.getByRole("button", { name: "Save equipment" }));
+
+    expect(await screen.findByText("Equipment saved.")).toBeVisible();
+    const [request] = backend.requests.filter(
+      (entry) => entry.method === "PUT",
+    );
+    expect(request?.body).toMatchObject({
+      strings: [
+        {
+          name: "South roof",
+          panelCount: null,
+          modulePeakPowerWatts: null,
+          orientationDegrees: 180,
+          tiltDegrees: 30,
+        },
+      ],
+    });
+  });
+
+  it("lists trackers and lets a string refer to one independently of a string", async () => {
+    const backend = installBackend(
+      ["system_manage"],
+      [
+        {
+          ...storedInverter(),
+          trackers: [
+            { id: stringId, number: 1 },
+            { id: equipmentId, number: 3 },
+          ],
+          strings: [],
+        },
+      ],
+    );
+    const user = userEvent.setup();
+    renderEquipment();
+
+    expect(await screen.findByText("MPPT inputs")).toBeVisible();
+    expect(
+      screen
+        .getAllByLabelText("MPPT number")
+        .map((input) => (input as HTMLInputElement).value),
+    ).toEqual(["1", "3"]);
+    await user.click(
+      screen.getByRole("button", { name: "Add string to inverter 1" }),
+    );
+    await user.selectOptions(screen.getByLabelText("MPPT input"), "3");
+    await user.click(screen.getByRole("button", { name: "Save equipment" }));
+
+    expect(await screen.findByText("Equipment saved.")).toBeVisible();
+    const [request] = backend.requests.filter(
+      (entry) => entry.method === "PUT",
+    );
+    expect(request?.body).toMatchObject({
+      trackers: [
+        { id: stringId, number: 1 },
+        { id: equipmentId, number: 3 },
+      ],
+      strings: [{ tracker: 3 }],
+    });
+  });
+
+  it("creates and edits a meter with its role and a battery with its capacity", async () => {
+    const backend = installBackend(["system_manage"], [], [storedEquipment()]);
+    const user = userEvent.setup();
+    renderEquipment();
+
+    expect(await screen.findByLabelText("Meter role")).toHaveValue("grid");
+    expect(screen.getByLabelText("Device name")).toHaveValue("Grid meter");
+    await user.click(
+      screen.getByRole("button", { name: "Add meter, battery or sensor" }),
+    );
+    const kinds = screen.getAllByLabelText("Device kind");
+    await user.selectOptions(kinds[1] as HTMLElement, "battery");
+    expect(screen.getByLabelText("Battery capacity (Wh)")).toHaveValue(null);
+    const names = screen.getAllByLabelText("Device name");
+    await user.clear(names[1] as HTMLElement);
+    await user.type(names[1] as HTMLElement, "House battery");
+    await user.type(screen.getByLabelText("Battery capacity (Wh)"), "10240");
+    await user.click(screen.getByRole("button", { name: "Save equipment" }));
+
+    expect(await screen.findByText("Equipment saved.")).toBeVisible();
+    expect(backend.requests).toContainEqual(
+      expect.objectContaining({
+        method: "PUT",
+        url: `/api/v1/systems/${systemId}/equipment/${equipmentId}`,
+        body: expect.objectContaining({
+          kind: "meter",
+          name: "Grid meter",
+          meterRole: "grid",
+          capacityWh: null,
+        }),
+      }),
+    );
+    expect(backend.requests).toContainEqual(
+      expect.objectContaining({
+        method: "POST",
+        url: `/api/v1/systems/${systemId}/equipment`,
+        body: expect.objectContaining({
+          kind: "battery",
+          name: "House battery",
+          meterRole: null,
+          capacityWh: 10240,
+        }),
+      }),
+    );
   });
 
   it("is read-only without management permission", async () => {

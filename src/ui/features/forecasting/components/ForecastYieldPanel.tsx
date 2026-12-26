@@ -1,6 +1,8 @@
-import { useForecastExport } from "@/features/forecasting/hooks/useForecasting";
-import { ForecastMetadata } from "@/features/forecasting/components/ForecastMetadata";
+import { plantDate } from "@/features/charts/utils/plantPeriod";
+import type { WeatherReport } from "@/features/reporting/api/reportingApi";
+import { CloudIcon, CloudSunIcon, SunIcon } from "lucide-react";
 import { ForecastTable } from "@/features/forecasting/components/ForecastTable";
+import { useForecastExport } from "@/features/forecasting/hooks/useForecasting";
 import type { YieldSeries } from "@/features/forecasting/types/forecast.types";
 import {
   Alert,
@@ -8,117 +10,247 @@ import {
   AlertTitle,
   Badge,
   Button,
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
   ChartContainer,
   ChartTooltip,
   ChartTooltipContent,
+  ViewerPanel,
   Skeleton,
 } from "@/shared/components";
-import { useReducedMotion } from "@/shared/hooks";
+import {
+  formatInstant,
+  formatNumber,
+  formatQuantity,
+} from "@/shared/lib/format";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts";
+import {
+  Area,
+  CartesianGrid,
+  ComposedChart,
+  Line,
+  XAxis,
+  YAxis,
+} from "recharts";
+import { Link } from "react-router";
 
-/** Forward forecast panel properties. */
-export interface ForecastYieldPanelProps {
-  /** Active system. */ systemId: string;
-  /** Forward modeled result. */ series?: YieldSeries;
-  /** Query loading state. */ loading: boolean;
-  /** Query failure state. */ error: boolean;
-  /** Export range start. */ startEpochMillis: number;
-  /** Export range end. */ endEpochMillis: number;
-}
-
-/** Renders a responsive forward forecast with uncertainty, metadata, summaries, table alternative, and matching exports. @param props - Query state, system, and range. @returns Forward forecast experience. */
+/** Three-day forecast, selected-day uncertainty chart and hourly measurements. */
 export function ForecastYieldPanel({
   systemId,
   series,
   loading,
   error,
+  missingInputs,
   startEpochMillis,
   endEpochMillis,
-}: ForecastYieldPanelProps) {
+  timezone,
+  weatherPoints,
+}: {
+  systemId: string;
+  series?: YieldSeries;
+  loading: boolean;
+  error: boolean;
+  /** What the model still needs, when no forecast was calculated yet. */
+  missingInputs: string[];
+  startEpochMillis: number;
+  endEpochMillis: number;
+  timezone: string;
+  weatherPoints: WeatherReport["points"];
+}) {
   const { t, i18n } = useTranslation();
-  const reducedMotion = useReducedMotion();
   const [table, setTable] = useState(false);
+  const [selectedDay, setSelectedDay] = useState<string>();
   const exportMutation = useForecastExport();
   if (loading) return <Skeleton className="h-96 w-full" />;
-  if (error)
+  if (error || !series || !series.points.length)
     return (
-      <Alert variant="destructive">
-        <AlertTitle>{t("forecasting.forward.errorTitle")}</AlertTitle>
-        <AlertDescription>
-          {t("forecasting.forward.errorDescription")}
-        </AlertDescription>
-      </Alert>
-    );
-  if (!series || series.points.length === 0)
-    return (
-      <Alert>
-        <AlertTitle>{t("forecasting.forward.emptyTitle")}</AlertTitle>
-        <AlertDescription>
-          {t("forecasting.forward.emptyDescription")}
-        </AlertDescription>
-      </Alert>
+      <ViewerPanel
+        title={t("forecasting.forward.title")}
+        description={t("forecasting.forward.description")}
+      >
+        <Alert variant={error ? "destructive" : "default"}>
+          <AlertTitle>
+            {t(
+              error
+                ? "forecasting.forward.errorTitle"
+                : "forecasting.forward.emptyTitle",
+            )}
+          </AlertTitle>
+          <AlertDescription>
+            {t(
+              error
+                ? "forecasting.forward.errorDescription"
+                : missingInputs.length
+                  ? "forecasting.forward.missingInputs"
+                  : "forecasting.forward.emptyDescription",
+            )}
+            {!error && missingInputs.length ? (
+              <>
+                <ul className="mt-1 list-disc pl-5">
+                  {missingInputs.map((reason) => (
+                    <li key={reason}>{t(`forecasting.reasons.${reason}`)}</li>
+                  ))}
+                </ul>
+                <Link
+                  className="mt-2 font-medium underline underline-offset-4"
+                  to={`/systems/${systemId}/settings/equipment`}
+                >
+                  {t("forecasting.completeness.configureEquipment")}
+                </Link>
+              </>
+            ) : null}
+          </AlertDescription>
+        </Alert>
+      </ViewerPanel>
     );
   const locale = i18n.resolvedLanguage ?? "en";
-  const points = series.points.map((point) => ({
+  const daily = new Map<string, YieldSeries["points"]>();
+  for (const point of series.points) {
+    const key = plantDate(point.intervalStart, timezone);
+    const list = daily.get(key) ?? [];
+    list.push(point);
+    daily.set(key, list);
+  }
+  const active =
+    selectedDay && daily.has(selectedDay)
+      ? selectedDay
+      : daily.keys().next().value;
+  const selected = active
+    ? (daily.get(active) ?? series.points)
+    : series.points;
+  const sum = (
+    points: YieldSeries["points"],
+    field:
+      | "centralEnergyWattHours"
+      | "lowerEnergyWattHours"
+      | "upperEnergyWattHours",
+  ) => {
+    const values = points.flatMap((point) =>
+      point[field] === null ? [] : [point[field]],
+    );
+    return values.length === points.length && values.length
+      ? values.reduce((total, value) => total + value, 0) / 1000
+      : null;
+  };
+  const fmt = (value: number | null, digits = 1) =>
+    formatNumber(value, locale, digits);
+  const time = (timestamp: number) =>
+    formatInstant(timestamp, locale, timezone, {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  const dayLabel = (timestamp: number) =>
+    new Intl.DateTimeFormat(locale, {
+      timeZone: timezone,
+      weekday: "short",
+      day: "numeric",
+      month: "short",
+    }).format(timestamp);
+  const horizonDate = (timestamp: number | undefined) =>
+    formatInstant(timestamp, locale, timezone, {
+      day: "numeric",
+      month: "long",
+    });
+  const chart = selected.map((point) => ({
     timestamp: point.intervalStart,
     central:
       point.centralPowerWatts === null ? null : point.centralPowerWatts / 1000,
-    lower: point.lowerPowerWatts === null ? null : point.lowerPowerWatts / 1000,
-    upper: point.upperPowerWatts === null ? null : point.upperPowerWatts / 1000,
+    band:
+      point.lowerPowerWatts === null || point.upperPowerWatts === null
+        ? null
+        : [point.lowerPowerWatts / 1000, point.upperPowerWatts / 1000],
   }));
-  const energy =
-    series.points.reduce(
-      (sum, point) => sum + (point.centralEnergyWattHours ?? 0),
-      0,
-    ) / 1000;
-  const peak =
-    Math.max(...series.points.map((point) => point.centralPowerWatts ?? 0)) /
-    1000;
-  const date = (value: number | null) =>
-    value === null
-      ? t("forecasting.notAvailable")
-      : new Intl.DateTimeFormat(locale, {
-          dateStyle: "medium",
-          timeStyle: "short",
-        }).format(value);
-  const exportData = (format: "csv" | "json") => {
-    exportMutation.mutate({
-      systemId,
-      range: {
-        startEpochMillis,
-        endEpochMillis,
-        resolution: "hour",
-        maximumPoints: 1000,
-      },
-      field: "forecast_power",
-      format,
-    });
-  };
+  const powers = chart.flatMap((point) =>
+    point.central === null ? [] : [point.central],
+  );
   return (
-    <Card>
-      <CardHeader>
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <CardTitle className="text-sm font-semibold">
-              {t("forecasting.forward.title")}
-            </CardTitle>
-            <CardDescription>
-              {t("forecasting.forward.description")}
-            </CardDescription>
-          </div>
-          <Badge variant={series.freshness === "fresh" ? "default" : "outline"}>
-            {t(`forecasting.freshness.${series.freshness}`)}
-          </Badge>
+    <ViewerPanel
+      title={t("forecasting.forward.title")}
+      description={t("tabsDesign.forecastHorizon", {
+        from: horizonDate(series.points[0]?.intervalStart),
+        to: horizonDate(series.points.at(-1)?.intervalStart),
+      })}
+      actions={
+        <Badge
+          variant={
+            series.freshness === "fresh" && series.completeness === "complete"
+              ? "success"
+              : "outline"
+          }
+        >
+          {t(`forecasting.freshness.${series.freshness}`)}
+        </Badge>
+      }
+    >
+      <div className="flex flex-col gap-4">
+        <div className="grid gap-2 md:grid-cols-3">
+          {[...daily].map(([key, points]) => {
+            const weather = weatherPoints.filter(
+              (point) =>
+                plantDate(point.intervalStartEpochMillis, timezone) === key,
+            );
+            const cloud = weather.flatMap((point) =>
+              point.cloudCoverBasisPoints === null
+                ? []
+                : [point.cloudCoverBasisPoints],
+            );
+            const cloudAverage = cloud.length
+              ? cloud.reduce((sum, value) => sum + value, 0) / cloud.length
+              : null;
+            const temperature = weather.flatMap((point) =>
+              point.ambientTemperatureMillicelsius === null
+                ? []
+                : [point.ambientTemperatureMillicelsius / 1000],
+            );
+            const WeatherIcon =
+              cloudAverage === null
+                ? null
+                : cloudAverage < 2500
+                  ? SunIcon
+                  : cloudAverage < 7500
+                    ? CloudSunIcon
+                    : CloudIcon;
+            return (
+              <button
+                key={key}
+                type="button"
+                aria-pressed={key === active}
+                onClick={() => setSelectedDay(key)}
+                className={
+                  key === active
+                    ? "relative grid gap-1 rounded-lg border border-primary bg-accent/50 p-3 text-left text-sm"
+                    : "relative grid gap-1 rounded-lg border p-3 text-left text-sm hover:bg-muted/40"
+                }
+              >
+                <span className="text-xs font-medium text-muted-foreground">
+                  {dayLabel(points[0]!.intervalStart)}
+                </span>
+                {WeatherIcon ? (
+                  <WeatherIcon
+                    aria-hidden
+                    className="absolute top-3 right-3 size-6 text-brand"
+                  />
+                ) : null}
+                <strong className="text-2xl font-semibold tabular-nums">
+                  {fmt(sum(points, "centralEnergyWattHours"))}{" "}
+                  <small className="text-xs font-normal text-muted-foreground">
+                    kWh
+                  </small>
+                </strong>
+                <small className="text-xs text-muted-foreground">
+                  {temperature.length
+                    ? `${fmt(Math.min(...temperature), 0)}–${fmt(Math.max(...temperature), 0)} °C`
+                    : series.provenance.attribution}
+                </small>
+                <small className="text-xs text-muted-foreground">
+                  {t("tabsDesign.possibleEnergy", {
+                    lower: fmt(sum(points, "lowerEnergyWattHours")),
+                    upper: fmt(sum(points, "upperEnergyWattHours")),
+                  })}
+                </small>
+              </button>
+            );
+          })}
         </div>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-5">
         {series.freshness !== "fresh" || series.completeness !== "complete" ? (
           <Alert>
             <AlertTitle>{t("forecasting.forward.partialTitle")}</AlertTitle>
@@ -127,157 +259,154 @@ export function ForecastYieldPanel({
             </AlertDescription>
           </Alert>
         ) : null}
-        <dl className="grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
-          <ForecastMetadata
-            label={t("forecasting.forward.energy")}
-            value={t("forecasting.energyKwh", {
-              value: energy.toLocaleString(locale, {
-                maximumFractionDigits: 1,
-              }),
-            })}
-          />
-          <ForecastMetadata
-            label={t("forecasting.forward.peak")}
-            value={t("forecasting.powerKw", {
-              value: peak.toLocaleString(locale, { maximumFractionDigits: 1 }),
-            })}
-          />
-          <ForecastMetadata
-            label={t("forecasting.forward.issued")}
-            value={date(series.issueTime)}
-          />
-          <ForecastMetadata
-            label={t("forecasting.forward.horizon")}
-            value={`${date(series.points[0]?.intervalStart ?? null)} – ${date(series.points.at(-1)?.intervalEnd ?? null)}`}
-          />
-          <ForecastMetadata
-            label={t("forecasting.forward.provider")}
-            value={series.provenance.attribution}
-          />
-          <ForecastMetadata
-            label={t("forecasting.forward.model")}
-            value={`${series.modelIdentifier} v${String(series.modelRevision)}`}
-          />
-          <ForecastMetadata
-            label={t("forecasting.forward.capacity")}
-            value={t("forecasting.capacityKwp", {
-              included: (series.includedCapacityWatts / 1000).toLocaleString(
-                locale,
-              ),
-              total: (series.totalEffectiveCapacityWatts / 1000).toLocaleString(
-                locale,
-              ),
-            })}
-          />
-          <ForecastMetadata
-            label={t("forecasting.forward.configuration")}
-            value={series.configurationDigest.slice(0, 12)}
-          />
-        </dl>
-        <div className="flex flex-wrap gap-2">
-          <Button
-            aria-pressed={!table}
-            onClick={() => {
-              setTable(false);
-            }}
-            size="sm"
-            variant={!table ? "default" : "outline"}
-          >
-            {t("forecasting.view.chart")}
-          </Button>
-          <Button
-            aria-pressed={table}
-            onClick={() => {
-              setTable(true);
-            }}
-            size="sm"
-            variant={table ? "default" : "outline"}
-          >
-            {t("forecasting.view.table")}
-          </Button>
-          <Button
-            onClick={() => {
-              exportData("csv");
-            }}
-            size="sm"
-            variant="outline"
-          >
-            {t("forecasting.exportCsv")}
-          </Button>
-          <Button
-            onClick={() => {
-              exportData("json");
-            }}
-            size="sm"
-            variant="outline"
-          >
-            {t("forecasting.exportJson")}
-          </Button>
-        </div>
-        {table ? (
-          <ForecastTable locale={locale} series={series} />
-        ) : (
+        <div>
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold">
+                {t("tabsDesign.expectedPower")}{" "}
+                {selected[0] ? `· ${dayLabel(selected[0].intervalStart)}` : ""}
+              </h3>
+              <p className="text-xs text-muted-foreground">
+                {t("tabsDesign.hourlyForecast")}
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-3 text-xs text-muted-foreground">
+              <span className="flex items-center gap-1.5">
+                <i className="size-2.5 rounded-sm bg-brand" />
+                {t("forecasting.forward.central")}
+              </span>
+              <span className="flex items-center gap-1.5">
+                <i className="h-2.5 w-4 rounded-sm bg-brand/20" />
+                {t("tabsDesign.possibleRange")}
+              </span>
+            </div>
+          </div>
+          <p className="ml-9 text-[11px] text-muted-foreground">
+            {t("tabsDesign.power")} (kW)
+          </p>
           <ChartContainer
-            className="h-72 w-full"
+            className="aspect-auto h-[210px] w-full"
             config={{
               central: {
                 label: t("forecasting.forward.central"),
-                color: "var(--chart-1)",
+                color: "var(--brand)",
               },
-              lower: {
-                label: t("forecasting.forward.lower"),
-                color: "var(--chart-2)",
-              },
-              upper: {
-                label: t("forecasting.forward.upper"),
-                color: "var(--chart-3)",
+              band: {
+                label: t("tabsDesign.possibleRange"),
+                color: "var(--brand)",
               },
             }}
           >
-            <LineChart accessibilityLayer data={points}>
+            <ComposedChart
+              accessibilityLayer
+              data={chart}
+              margin={{ top: 12, right: 12, bottom: 8, left: 0 }}
+            >
               <CartesianGrid vertical={false} />
               <XAxis
                 dataKey="timestamp"
-                tickFormatter={(value: number) =>
-                  new Intl.DateTimeFormat(locale, {
-                    weekday: "short",
-                    hour: "2-digit",
-                  }).format(value)
+                axisLine={false}
+                tickLine={false}
+                interval={3}
+                tickFormatter={time}
+              />
+              <YAxis
+                width={36}
+                axisLine={false}
+                tickLine={false}
+                tickCount={5}
+                tickFormatter={(value: number) => formatNumber(value, locale)}
+              />
+              <ChartTooltip
+                content={
+                  <ChartTooltipContent
+                    labelFormatter={(value) => time(Number(value))}
+                    valueFormatter={(value) =>
+                      formatQuantity(Number(value), "kW", locale, 2)
+                    }
+                  />
                 }
               />
-              <YAxis tickFormatter={(value: number) => `${String(value)} kW`} />
-              <ChartTooltip content={<ChartTooltipContent />} />
+              <Area
+                dataKey="band"
+                fill="var(--color-band)"
+                stroke="none"
+                fillOpacity={0.15}
+                isAnimationActive={false}
+              />
               <Line
                 dataKey="central"
-                dot={false}
-                isAnimationActive={!reducedMotion}
                 stroke="var(--color-central)"
-              />
-              <Line
-                dataKey="lower"
+                strokeWidth={2.5}
                 dot={false}
-                isAnimationActive={!reducedMotion}
-                stroke="var(--color-lower)"
-                strokeDasharray="4 4"
+                isAnimationActive={false}
               />
-              <Line
-                dataKey="upper"
-                dot={false}
-                isAnimationActive={!reducedMotion}
-                stroke="var(--color-upper)"
-                strokeDasharray="4 4"
-              />
-            </LineChart>
+            </ComposedChart>
           </ChartContainer>
-        )}
-        <p className="text-sm text-muted-foreground">
-          {t("forecasting.forward.textSummary", {
-            energy: energy.toLocaleString(locale, { maximumFractionDigits: 1 }),
-            peak: peak.toLocaleString(locale, { maximumFractionDigits: 1 }),
-            attribution: series.provenance.attribution,
-          })}
-        </p>
-      </CardContent>
-    </Card>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {t("tabsDesign.forecastDaySummary", {
+              energy: fmt(sum(selected, "centralEnergyWattHours")),
+              peak: fmt(powers.length ? Math.max(...powers) : null, 2),
+            })}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
+          <span className="text-xs text-muted-foreground">
+            {formatInstant(series.issueTime, locale, timezone, {
+              dateStyle: "medium",
+              timeStyle: "short",
+            })}{" "}
+            · {series.provenance.attribution} · {series.modelIdentifier}
+          </span>
+          <div className="flex flex-wrap gap-2">
+            <Button asChild size="sm" variant="outline">
+              <Link to={`/weather?system=${encodeURIComponent(systemId)}`}>
+                {t("tabsDesign.openWeather")}
+              </Link>
+            </Button>
+            <Button
+              aria-expanded={table}
+              onClick={() => setTable((value) => !value)}
+              size="sm"
+              variant="outline"
+            >
+              {t(table ? "tabsDesign.hideHourly" : "tabsDesign.showHourly")}
+            </Button>
+          </div>
+        </div>
+        {table ? (
+          <>
+            <ForecastTable
+              locale={locale}
+              series={{ ...series, points: selected }}
+              timezone={timezone}
+            />
+            <Button
+              className="self-end"
+              size="sm"
+              variant="outline"
+              disabled={exportMutation.isPending}
+              onClick={() =>
+                exportMutation.mutate({
+                  systemId,
+                  range: {
+                    startEpochMillis:
+                      selected[0]?.intervalStart ?? startEpochMillis,
+                    endEpochMillis:
+                      selected.at(-1)?.intervalEnd ?? endEpochMillis,
+                    resolution: "hour",
+                    maximumPoints: 1000,
+                  },
+                  field: "forecast_power",
+                  format: "csv",
+                })
+              }
+            >
+              {t("forecasting.exportCsv")}
+            </Button>
+          </>
+        ) : null}
+      </div>
+    </ViewerPanel>
   );
 }

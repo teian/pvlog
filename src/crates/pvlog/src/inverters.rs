@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use pvlog_api::{
-    InverterApiError, InverterApiUseCases, InverterInput, InverterResponse, PvStringInput,
-    PvStringResponse,
+    InverterApiError, InverterApiUseCases, InverterInput, InverterResponse,
+    InverterTrackerResponse, PvStringInput, PvStringResponse,
 };
 use pvlog_application::{EquipmentCatalog, confirm_inverter_snapshot, confirm_string_composition};
 use pvlog_domain::{
@@ -13,10 +13,11 @@ use pvlog_domain::{
     TEMPERATURE_COEFFICIENT_PPM_RANGE, UserId,
 };
 use pvlog_storage::{
-    AccountConfigurationRepository, DatabaseTarget, InverterRecord,
+    AccountConfigurationRepository, DatabaseTarget, InverterRecord, InverterTrackerRecord,
     PostgresAccountConfigurationRepository, PvStringRecord, SqliteAccountConfigurationRepository,
     SqliteSystemPoolRouter,
 };
+use uuid::Uuid;
 
 #[derive(Clone, Debug)]
 pub struct ManagementInverterApi {
@@ -107,8 +108,48 @@ impl ManagementInverterApi {
         let strings = input
             .strings
             .into_iter()
-            .map(|string| build_string(&self.catalog, id, string, now))
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|string| {
+                let tracker = string.tracker;
+                let mut record = build_string(&self.catalog, id, string, now)?;
+                record.tracker_number = tracker;
+                Ok(record)
+            })
+            .collect::<Result<Vec<_>, InverterApiError>>()?;
+        let mut tracker_numbers: std::collections::BTreeSet<u8> = input
+            .trackers
+            .iter()
+            .map(|tracker| tracker.number)
+            .collect();
+        if tracker_numbers.iter().any(|number| *number == 0) {
+            return Err(InverterApiError::InvalidInput("trackers"));
+        }
+        tracker_numbers.extend(
+            strings
+                .iter()
+                .filter_map(|string| string.tracker_number)
+                .collect::<Vec<_>>(),
+        );
+        let mut trackers: Vec<InverterTrackerRecord> = input
+            .trackers
+            .into_iter()
+            .map(|tracker| InverterTrackerRecord {
+                id: tracker.id.unwrap_or_else(Uuid::now_v7),
+                inverter_id: id,
+                tracker_number: tracker.number,
+            })
+            .collect();
+        for number in tracker_numbers {
+            if !trackers
+                .iter()
+                .any(|tracker| tracker.tracker_number == number)
+            {
+                trackers.push(InverterTrackerRecord {
+                    id: Uuid::now_v7(),
+                    inverter_id: id,
+                    tracker_number: number,
+                });
+            }
+        }
         Ok(InverterRecord {
             id,
             system_id,
@@ -127,6 +168,7 @@ impl ManagementInverterApi {
             updated_at: now,
             firmware_version: None,
             firmware_changed_at: None,
+            trackers,
             strings,
         })
     }
@@ -264,10 +306,13 @@ fn build_string(
 ) -> Result<PvStringRecord, InverterApiError> {
     let (snapshot, value_provenance) = if let Some(snapshot) = string.module_specification_snapshot
     {
-        let composition = confirm_string_composition(catalog, string.panel_count, snapshot)
+        let Some(panel_count) = string.panel_count else {
+            return Err(InverterApiError::InvalidInput("panelCount"));
+        };
+        let composition = confirm_string_composition(catalog, panel_count, snapshot)
             .map_err(|_| InverterApiError::InvalidInput("moduleSpecificationSnapshot"))?;
         let peak = i64::from(composition.module.specification.peak_power_watts);
-        if string.module_peak_power_watts != peak {
+        if string.module_peak_power_watts != Some(peak) {
             return Err(InverterApiError::InvalidInput("modulePeakPowerWatts"));
         }
         let provenance = composition
@@ -281,15 +326,25 @@ fn build_string(
     } else {
         (None, EquipmentValueProvenance::Manual)
     };
-    let total_peak_power_watts = i64::from(string.panel_count)
-        .checked_mul(string.module_peak_power_watts)
-        .ok_or(InverterApiError::InvalidInput("modulePeakPowerWatts"))?;
     if string
         .value_provenance
         .is_some_and(|value| value != value_provenance)
     {
         return Err(InverterApiError::InvalidInput("valueProvenance"));
     }
+    let total_peak_power_watts =
+        if let (Some(count), Some(peak)) = (string.panel_count, string.module_peak_power_watts) {
+            if count == 0 || peak <= 0 {
+                return Err(InverterApiError::InvalidInput("modulePeakPowerWatts"));
+            }
+            Some(
+                i64::from(count)
+                    .checked_mul(peak)
+                    .ok_or(InverterApiError::InvalidInput("modulePeakPowerWatts"))?,
+            )
+        } else {
+            None
+        };
     let template = snapshot
         .as_ref()
         .and_then(|snapshot| snapshot.template.as_ref());
@@ -297,6 +352,7 @@ fn build_string(
         id: string.id.unwrap_or_default(),
         inverter_id,
         name: string.name,
+        tracker_number: string.tracker,
         panel_count: string.panel_count,
         // A blank identity is no identity; forecast readiness reports it as missing.
         panel_manufacturer: string
@@ -308,8 +364,8 @@ fn build_string(
         module_catalog_revision: template.map(|template| template.revision.0.clone()),
         value_provenance,
         module_specification_snapshot: snapshot,
-        module_peak_power_watts: Some(string.module_peak_power_watts),
-        total_peak_power_watts: Some(total_peak_power_watts),
+        module_peak_power_watts: string.module_peak_power_watts,
+        total_peak_power_watts,
         orientation_degrees: string.orientation_degrees,
         tilt_degrees: string.tilt_degrees,
         temperature_coefficient_ppm_per_celsius: string.temperature_coefficient_ppm_per_celsius,
@@ -323,22 +379,31 @@ fn build_string(
 
 fn validate(input: &InverterInput) -> Result<(), InverterApiError> {
     if input.name.trim().is_empty()
-        || input.strings.is_empty()
         || input
             .effective_to
             .is_some_and(|value| value <= input.effective_from)
         || input.strings.iter().any(|string| {
             string.name.trim().is_empty()
-                || string.panel_count == 0
-                || string.module_peak_power_watts <= 0
+                || string.tracker == Some(0)
+                || string.panel_count == Some(0)
+                || string.module_peak_power_watts.is_some_and(|peak| peak <= 0)
                 || string.orientation_degrees.is_some_and(|value| value > 359)
                 || string.tilt_degrees.is_some_and(|value| value > 90)
                 || string
                     .effective_to
                     .is_some_and(|value| value <= string.effective_from)
         })
+        || input.trackers.iter().any(|tracker| tracker.number == 0)
     {
         return Err(InverterApiError::InvalidInput("equipment"));
+    }
+    let mut tracker_numbers = std::collections::BTreeSet::new();
+    if input
+        .trackers
+        .iter()
+        .any(|tracker| !tracker_numbers.insert(tracker.number))
+    {
+        return Err(InverterApiError::InvalidInput("trackers"));
     }
     for string in &input.strings {
         if string
@@ -355,6 +420,8 @@ fn validate(input: &InverterInput) -> Result<(), InverterApiError> {
             return Err(InverterApiError::InvalidInput("shading"));
         }
     }
+    // Several parallel strings may share one tracker; tracker numbers are
+    // sparse and not renumbered.
     Ok(())
 }
 
@@ -376,6 +443,14 @@ fn response(record: InverterRecord) -> InverterResponse {
         version: 1,
         firmware_version: record.firmware_version,
         firmware_changed_at: record.firmware_changed_at,
+        trackers: record
+            .trackers
+            .into_iter()
+            .map(|tracker| InverterTrackerResponse {
+                id: tracker.id,
+                number: tracker.tracker_number,
+            })
+            .collect(),
         strings: record
             .strings
             .into_iter()
@@ -383,6 +458,7 @@ fn response(record: InverterRecord) -> InverterResponse {
                 id: string.id,
                 inverter_id: string.inverter_id,
                 name: string.name,
+                tracker: string.tracker_number,
                 panel_count: string.panel_count,
                 panel_manufacturer: string.panel_manufacturer,
                 panel_model: string.panel_model,

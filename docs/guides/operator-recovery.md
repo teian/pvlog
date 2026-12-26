@@ -74,6 +74,13 @@ quarantined account files are kept as they were before the split; delete them
 once the new layout has served for the rollback window and a fresh backup with
 `pvlog export` has been verified.
 
+Server startup does not apply migrations. When a database has pending,
+changed, dirty or unknown migrations, the server and worker refuse to start and
+list each blocking database and migration in their error output. Pending
+migrations are applied with `pvlog migrate apply`; a changed, dirty or unknown
+migration points at the backup taken before the upgrade or the release that
+wrote the database instead, because this release must not apply on top of it.
+
 Maintenance ownership is explicit: `pvlog migrate plan/status/apply` owns schema,
 partition-horizon, and index changes; the continuous worker owns leased
 compaction, rollup/projection reconciliation, provider-cache refresh, and bounded
@@ -117,3 +124,11 @@ WAL/checkpoint age, database/disk capacity, and integrity results. Alert on
 readiness loss, sustained p95 regression, exhausted capacity, dead-letter growth,
 stale backups, and failed integrity checks; avoid labels containing users,
 tokens, request bodies, or high-cardinality observation IDs.
+
+## Log output format
+
+The server writes human-readable text logs by default. Inside a container that
+collects structured logs (Docker or Kubernetes) it writes one JSON object per
+line instead; detection uses `PVLOG_CONTAINER=1` or the container marker files
+and cgroup. Set `PVLOG_LOGGING__FORMAT=text` or `json` to choose explicitly.
+The Compose deployment sets `PVLOG_CONTAINER=1`.

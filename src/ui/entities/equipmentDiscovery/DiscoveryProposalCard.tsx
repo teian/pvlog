@@ -29,16 +29,30 @@ export function DiscoveryProposalCard({
   const { t } = useTranslation();
   const title =
     proposal.reportedName ??
-    t("discovery.inverterTitle", { serial: proposal.deviceSerial });
+    t("discovery.deviceTitle", {
+      kind: t(`equipment.kinds.${proposal.kind}`),
+      serial: proposal.deviceSerial,
+    });
   const facts: [label: string, value: string | null][] = [
     [t("discovery.serial"), proposal.deviceSerial],
+    [t("discovery.kind"), t(`equipment.kinds.${proposal.kind}`)],
+    [t("discovery.manufacturer"), proposal.manufacturer],
     [t("discovery.model"), proposal.model],
     [t("discovery.firmware"), proposal.firmware],
+    [
+      t("discovery.role"),
+      proposal.role ? t(`equipment.roles.${proposal.role}`) : null,
+    ],
+    [
+      t("discovery.capacity"),
+      proposal.capacityWh === null ? null : String(proposal.capacityWh),
+    ],
   ];
   return (
     <Card aria-label={title} role="group">
       <CardHeader className="flex flex-row flex-wrap items-center gap-2">
         <CardTitle className="text-base">{title}</CardTitle>
+        <Badge variant="outline">{t(`equipment.kinds.${proposal.kind}`)}</Badge>
         <Badge variant="outline">
           {t("discovery.channelCount", { count: proposal.channelCount })}
         </Badge>

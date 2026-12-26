@@ -3,21 +3,22 @@
 use std::{error::Error, sync::Arc};
 
 use pvlog::{
+    analytics::StorageAnalyticsApi,
     channel_aggregation::rebuild_channel_rollups,
     channels::{StorageChannelApi, channel_repository},
 };
 use pvlog_api::{
     ChannelAggregateQuery, ChannelAggregateResponse, ChannelApiError, ChannelApiUseCases as _,
 };
-use pvlog_application::Clock;
+use pvlog_application::{Clock, DataQualityKind, ModernAnalyticsUseCases as _};
 use pvlog_domain::{
-    AccountId, ChannelId, EquipmentValueProvenance, InverterId, MembershipId, ObservationId,
-    StringId, SystemId, UserId, UtcTimestamp,
+    AccountId, ChannelId, EquipmentId, EquipmentValueProvenance, InverterId, MembershipId,
+    ObservationId, QualityFlags, StringId, SystemId, UserId, UtcTimestamp,
 };
 use pvlog_storage::{
-    AccountConfigurationRepository as _, AccountRecord, ChannelBindingRecord, ChannelRegistration,
-    ChannelRepository, DatabaseTarget, InverterRecord, ManagementRepository, MembershipRecord,
-    PostgresAccountConfigurationRepository, PostgresManagementRepository,
+    AccountConfigurationRepository, AccountRecord, ChannelBindingRecord, ChannelRegistration,
+    ChannelRepository, DatabaseTarget, EquipmentRecord, InverterRecord, ManagementRepository,
+    MembershipRecord, PostgresAccountConfigurationRepository, PostgresManagementRepository,
     PostgresTelemetryRepository, PvStringRecord, SqliteAccountConfigurationRepository,
     SqliteManagementRepository, SqliteSystemPoolConfig, SqliteSystemPoolRouter,
     SqliteSystemProvisioner, SqliteTelemetryRepository, StoredMeasurements, StoredObservation,
@@ -39,7 +40,10 @@ const YEAR: i64 = FIRST_DAY - 14 * DAY;
 struct Fixture {
     channels: Box<dyn ChannelRepository>,
     telemetry: Box<dyn TelemetryRepository>,
+    configuration: Box<dyn AccountConfigurationRepository>,
     api: StorageChannelApi,
+    analytics: StorageAnalyticsApi,
+    owner: UserId,
     system_id: SystemId,
     inverter: Uuid,
     _directory: Option<TempDir>,
@@ -57,7 +61,7 @@ impl Fixture {
         apply_migrations(&target).await?;
         let management: Arc<dyn ManagementRepository> =
             Arc::new(SqliteManagementRepository::new(management_path.clone()));
-        let account_id = seed_account(management.as_ref(), "active").await?;
+        let (account_id, owner) = seed_account(management.as_ref(), "active").await?;
         let system_id = SystemId::new();
         SqliteSystemProvisioner::new(management_path.clone(), systems_dir.clone())
             .provision(system_id, account_id)
@@ -76,7 +80,9 @@ impl Fixture {
             target,
             management,
             Box::new(SqliteTelemetryRepository::new(account)),
+            Box::new(configuration),
             account_id,
+            owner,
             system_id,
             &roof,
             Some(directory),
@@ -89,7 +95,7 @@ impl Fixture {
         apply_migrations(&target).await?;
         let management: Arc<dyn ManagementRepository> =
             Arc::new(PostgresManagementRepository::new(url.clone()));
-        let account_id = seed_account(management.as_ref(), "active").await?;
+        let (account_id, owner) = seed_account(management.as_ref(), "active").await?;
         let system_id = SystemId::new();
         let roof = inverter(system_id);
         let configuration = PostgresAccountConfigurationRepository::new(url.clone(), account_id);
@@ -99,7 +105,9 @@ impl Fixture {
             target,
             management,
             Box::new(PostgresTelemetryRepository::new(url, account_id)),
+            Box::new(configuration),
             account_id,
+            owner,
             system_id,
             &roof,
             None,
@@ -107,11 +115,14 @@ impl Fixture {
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn assemble(
         target: DatabaseTarget,
         management: Arc<dyn ManagementRepository>,
         telemetry: Box<dyn TelemetryRepository>,
+        configuration: Box<dyn AccountConfigurationRepository>,
         account_id: AccountId,
+        owner: UserId,
         system_id: SystemId,
         roof: &InverterRecord,
         directory: Option<TempDir>,
@@ -129,6 +140,13 @@ impl Fixture {
                 .await
                 .ok_or("channel storage is unavailable")?,
             telemetry,
+            configuration,
+            analytics: StorageAnalyticsApi::new(
+                target.clone(),
+                Arc::clone(&management),
+                Arc::new(FixedClock),
+            ),
+            owner,
             api: StorageChannelApi::new(target, management, Arc::new(FixedClock)),
             system_id,
             inverter: roof.id.as_uuid(),
@@ -156,6 +174,7 @@ impl Fixture {
                     unit: unit.to_owned(),
                     scale: 0,
                     aggregation: aggregation.to_owned(),
+                    source_profile: None,
                 },
                 START,
             )
@@ -196,6 +215,18 @@ impl Fixture {
         received_at: i64,
         values: &[(ChannelId, i64)],
     ) -> Result<(), Box<dyn Error>> {
+        self.marked_reading(measured_at, received_at, values, QualityFlags::NONE)
+            .await
+    }
+
+    /// Stores one reading with the given channel values and quality marks.
+    async fn marked_reading(
+        &self,
+        measured_at: i64,
+        received_at: i64,
+        values: &[(ChannelId, i64)],
+        quality: QualityFlags,
+    ) -> Result<(), Box<dyn Error>> {
         let id = ObservationId::new();
         self.telemetry
             .insert_observation(&StoredObservation {
@@ -206,7 +237,7 @@ impl Fixture {
                 source_kind: "modern_api".to_owned(),
                 source_identity: "aggregates-test".to_owned(),
                 idempotency_identity: Some(format!("aggregates-test:{id}")),
-                quality_flags: 0,
+                quality_flags: i32::from(quality.bits()),
                 generation_power_watts: None,
                 generation_energy_wh: None,
                 consumption_power_watts: None,
@@ -222,6 +253,10 @@ impl Fixture {
             .write_channel_values(id, measured_at, values, received_at)
             .await?;
         Ok(())
+    }
+
+    fn inverter_id(&self) -> Result<InverterId, pvlog_domain::IdentifierError> {
+        InverterId::from_uuid(self.inverter)
     }
 
     /// Runs one aggregation pass and reports how many rows it wrote.
@@ -604,6 +639,92 @@ async fn history_of_several_years_is_aggregated(fixture: Fixture) -> Result<(), 
     Ok(())
 }
 
+/// Distinct reporting buckets count once, and correction candidates retain their versions.
+async fn quality_review_counts_intervals(fixture: Fixture) -> Result<(), Box<dyn Error>> {
+    let mut system = system(fixture.system_id);
+    system.status_interval_seconds = 60;
+    fixture.configuration.save_system(&system).await?;
+    fixture.reading(START, START, &[]).await?;
+    fixture.reading(START + 1_000, START + 1_000, &[]).await?;
+    fixture
+        .reading(START + 2 * MINUTE, START + 2 * MINUTE, &[])
+        .await?;
+    let review = fixture
+        .analytics
+        .quality_review(fixture.owner, fixture.system_id, START, START + 3 * MINUTE)
+        .await?;
+    assert_eq!(review.expected_interval_millis, MINUTE);
+    assert_eq!(review.expected_intervals, 3);
+    assert_eq!(review.measured_intervals, 2);
+    assert_eq!(review.observations.len(), 3);
+    assert_eq!(
+        review.observations[0].measured_at_epoch_millis,
+        START + 2 * MINUTE
+    );
+    assert_eq!(review.observations[0].version, 1);
+    assert!(
+        fixture
+            .analytics
+            .quality_review(UserId::new(), fixture.system_id, START, START + MINUTE)
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+/// Where a value came from does not make a reading suspect; only the mark does.
+async fn only_marked_readings_are_suspect(fixture: Fixture) -> Result<(), Box<dyn Error>> {
+    for (step, quality) in [
+        QualityFlags::NONE,
+        QualityFlags::DERIVED,
+        QualityFlags::ESTIMATED,
+        QualityFlags::CORRECTED,
+        QualityFlags::SUSPECT | QualityFlags::DERIVED,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = START + i64::try_from(step)? * MINUTE;
+        fixture.marked_reading(at, at, &[], quality).await?;
+    }
+    let suspect = fixture
+        .analytics
+        .data_quality(fixture.owner, fixture.system_id, START, START + 5 * MINUTE)
+        .await?
+        .into_iter()
+        .filter(|issue| issue.kind == DataQualityKind::SuspectObservation)
+        .map(|issue| issue.start_epoch_millis)
+        .collect::<Vec<_>>();
+    assert_eq!(suspect, vec![START + 4 * MINUTE]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_only_marked_readings_are_suspect() -> Result<(), Box<dyn Error>> {
+    only_marked_readings_are_suspect(Fixture::sqlite().await?).await
+}
+
+#[tokio::test]
+async fn postgres_only_marked_readings_are_suspect_when_configured() -> Result<(), Box<dyn Error>> {
+    let Ok(url) = std::env::var("TEST_POSTGRES_URL") else {
+        return Ok(());
+    };
+    only_marked_readings_are_suspect(Fixture::postgres(url).await?).await
+}
+
+#[tokio::test]
+async fn sqlite_quality_review_counts_intervals() -> Result<(), Box<dyn Error>> {
+    quality_review_counts_intervals(Fixture::sqlite().await?).await
+}
+
+#[tokio::test]
+async fn postgres_quality_review_counts_intervals_when_configured() -> Result<(), Box<dyn Error>> {
+    let Ok(url) = std::env::var("TEST_POSTGRES_URL") else {
+        return Ok(());
+    };
+    quality_review_counts_intervals(Fixture::postgres(url).await?).await
+}
+
 #[tokio::test]
 async fn sqlite_aggregates_history_of_several_years() -> Result<(), Box<dyn Error>> {
     history_of_several_years_is_aggregated(Fixture::sqlite().await?).await
@@ -616,6 +737,19 @@ async fn postgres_aggregates_history_of_several_years_when_configured() -> Resul
         return Ok(());
     };
     history_of_several_years_is_aggregated(Fixture::postgres(url).await?).await
+}
+
+#[tokio::test]
+async fn sqlite_aggregates_generic_targets() -> Result<(), Box<dyn Error>> {
+    generic_targets_are_aggregated(Fixture::sqlite().await?).await
+}
+
+#[tokio::test]
+async fn postgres_aggregates_generic_targets_when_configured() -> Result<(), Box<dyn Error>> {
+    let Ok(url) = std::env::var("TEST_POSTGRES_URL") else {
+        return Ok(());
+    };
+    generic_targets_are_aggregated(Fixture::postgres(url).await?).await
 }
 
 #[tokio::test]
@@ -633,10 +767,219 @@ async fn postgres_aggregates_bound_channels_and_rebuilds_on_rebinding_when_confi
     bound_channels_are_aggregated(Fixture::postgres(url).await?).await
 }
 
+/// Meter, battery and tracker targets aggregate their bound channels
+/// independently of string configuration, and rebinding rebuilds them.
+#[allow(clippy::too_many_lines)]
+async fn generic_targets_are_aggregated(fixture: Fixture) -> Result<(), Box<dyn Error>> {
+    let meter = EquipmentId::new();
+    let battery = EquipmentId::new();
+    // Bind a meter, a battery and a tracker channel to equipment records.
+    fixture
+        .configuration
+        .save_equipment(&EquipmentRecord {
+            id: meter,
+            system_id: fixture.system_id,
+            equipment_kind: "meter".to_owned(),
+            name: "Grid meter".to_owned(),
+            manufacturer: Some("Eastron".to_owned()),
+            model: Some("SDM630".to_owned()),
+            serial_reference: Some("M1".to_owned()),
+            capacity_watts: None,
+            meter_role: Some("grid".to_owned()),
+            battery_capacity_wh: None,
+            effective_from: 0,
+            effective_to: None,
+            configuration: serde_json::json!({}),
+            created_at: 1,
+            updated_at: 1,
+        })
+        .await?;
+    fixture
+        .configuration
+        .save_equipment(&EquipmentRecord {
+            id: battery,
+            system_id: fixture.system_id,
+            equipment_kind: "battery".to_owned(),
+            name: "House battery".to_owned(),
+            manufacturer: Some("BYD".to_owned()),
+            model: Some("HVS".to_owned()),
+            serial_reference: Some("B1".to_owned()),
+            capacity_watts: None,
+            meter_role: None,
+            battery_capacity_wh: Some(10_240),
+            effective_from: 0,
+            effective_to: None,
+            configuration: serde_json::json!({}),
+            created_at: 1,
+            updated_at: 1,
+        })
+        .await?;
+    let meter_power = fixture
+        .channel(
+            "meter.M1.ac.power",
+            "integer",
+            "W",
+            "mean",
+            Some(("meter", Some(meter.as_uuid()))),
+        )
+        .await?;
+    let battery_soc = fixture
+        .channel(
+            "battery.B1.soc",
+            "integer",
+            "‰",
+            "last",
+            Some(("battery", Some(battery.as_uuid()))),
+        )
+        .await?;
+    // A tracker exists without any string configuration on its inverter.
+    let tracker_id = Uuid::now_v7();
+    fixture
+        .configuration
+        .save_inverter_aggregate(&InverterRecord {
+            id: fixture.inverter_id()?,
+            system_id: fixture.system_id,
+            name: "Roof".to_owned(),
+            manufacturer: None,
+            model: None,
+            serial_reference: Some("1".to_owned()),
+            rated_power_watts: None,
+            catalog_entry_id: None,
+            catalog_revision: None,
+            value_provenance: EquipmentValueProvenance::Manual,
+            specification_snapshot: None,
+            effective_from: 0,
+            effective_to: None,
+            created_at: 1,
+            updated_at: 1,
+            firmware_version: None,
+            firmware_changed_at: None,
+            trackers: vec![pvlog_storage::InverterTrackerRecord {
+                id: tracker_id,
+                inverter_id: InverterId::from_uuid(fixture.inverter)?,
+                tracker_number: 3,
+            }],
+            strings: Vec::new(),
+        })
+        .await?;
+    let tracker_power = fixture
+        .channel(
+            "inv.1.mppt.3.power",
+            "integer",
+            "W",
+            "mean",
+            Some(("tracker", Some(tracker_id))),
+        )
+        .await?;
+
+    for (offset, watts, percent, tracker_watts) in
+        [(0, 2_100, 815, 1_100), (15 * MINUTE, 2_400, 810, 1_200)]
+    {
+        fixture
+            .reading(
+                START + offset,
+                START + offset,
+                &[
+                    (meter_power, watts),
+                    (battery_soc, percent),
+                    (tracker_power, tracker_watts),
+                ],
+            )
+            .await?;
+    }
+    assert!(fixture.rebuild().await? > 0);
+
+    let meter_aggregates = fixture
+        .aggregates("meter", Some(meter.as_uuid()), "day")
+        .await?;
+    assert_eq!(keys(&meter_aggregates), vec!["meter.M1.ac.power"]);
+    assert_eq!(
+        buckets(&meter_aggregates, "meter.M1.ac.power"),
+        vec![(FIRST_DAY, Some(2_250), 2_100, 2_400, 2)]
+    );
+    let battery_aggregates = fixture
+        .aggregates("battery", Some(battery.as_uuid()), "day")
+        .await?;
+    assert_eq!(
+        buckets(&battery_aggregates, "battery.B1.soc"),
+        vec![(FIRST_DAY, Some(810), 810, 815, 2)]
+    );
+    let tracker_aggregates = fixture
+        .aggregates("tracker", Some(tracker_id), "day")
+        .await?;
+    assert_eq!(keys(&tracker_aggregates), vec!["inv.1.mppt.3.power"]);
+    assert_eq!(
+        buckets(&tracker_aggregates, "inv.1.mppt.3.power"),
+        vec![(FIRST_DAY, Some(1_150), 1_100, 1_200, 2)]
+    );
+
+    // Rebinding the meter channel to the plant rebuilds the affected
+    // aggregates: the meter has none, the plant holds the channel.
+    fixture.bind("meter.M1.ac.power", "plant", None).await?;
+    assert!(fixture.rebuild().await? > 0);
+    assert!(
+        fixture
+            .aggregates("meter", Some(meter.as_uuid()), "day")
+            .await?
+            .is_empty()
+    );
+    let plant = fixture.aggregates("plant", None, "day").await?;
+    assert_contains_key(&plant, "meter.M1.ac.power");
+
+    // The battery channel is not a meter channel.
+    assert!(matches!(
+        fixture
+            .channels
+            .bind_channel(
+                fixture.system_id,
+                "battery.B1.soc",
+                &ChannelBindingRecord {
+                    target_kind: "meter".to_owned(),
+                    target_id: Some(battery.as_uuid()),
+                    display_name: None,
+                    aggregation: None,
+                },
+                START,
+            )
+            .await,
+        Err(pvlog_storage::AccountRepositoryError::InvalidRecord(
+            "channel target"
+        ))
+    ));
+    // A meter id cannot be bound to a battery target either.
+    assert!(matches!(
+        fixture
+            .channels
+            .bind_channel(
+                fixture.system_id,
+                "meter.M1.ac.power",
+                &ChannelBindingRecord {
+                    target_kind: "battery".to_owned(),
+                    target_id: Some(meter.as_uuid()),
+                    display_name: None,
+                    aggregation: None,
+                },
+                START,
+            )
+            .await,
+        Err(pvlog_storage::AccountRepositoryError::InvalidRecord(
+            "channel target"
+        ))
+    ));
+    Ok(())
+}
+
+fn assert_contains_key(aggregates: &[ChannelAggregateResponse], key: &str) {
+    assert!(
+        aggregates.iter().any(|channel| channel.channel_key == key),
+        "{key} is missing from the aggregates"
+    );
+}
+
 async fn seed_account(
     management: &dyn ManagementRepository,
     account_status: &str,
-) -> Result<AccountId, Box<dyn Error>> {
+) -> Result<(AccountId, UserId), Box<dyn Error>> {
     let owner = UserId::new();
     let account_id = AccountId::new();
     management
@@ -671,7 +1014,7 @@ async fn seed_account(
             updated_at: START,
         })
         .await?;
-    Ok(account_id)
+    Ok((account_id, owner))
 }
 
 fn system(id: SystemId) -> SystemConfigurationRecord {
@@ -710,20 +1053,22 @@ fn inverter(system_id: SystemId) -> InverterRecord {
         updated_at: 1,
         firmware_version: None,
         firmware_changed_at: None,
+        trackers: Vec::new(),
         strings: vec![PvStringRecord {
             id: StringId::new(),
             inverter_id,
             name: "South".to_owned(),
-            panel_count: 10,
+            tracker_number: None,
+            panel_count: Some(10),
             panel_manufacturer: None,
             panel_model: None,
-            rated_power_watts: 4_000,
+            rated_power_watts: Some(4_000),
             module_catalog_entry_id: None,
             module_catalog_revision: None,
             value_provenance: EquipmentValueProvenance::Manual,
             module_specification_snapshot: None,
-            module_peak_power_watts: None,
-            total_peak_power_watts: None,
+            module_peak_power_watts: Some(400),
+            total_peak_power_watts: Some(4_000),
             orientation_degrees: None,
             tilt_degrees: None,
             temperature_coefficient_ppm_per_celsius: None,

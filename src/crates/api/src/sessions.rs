@@ -82,11 +82,22 @@ struct LoginBody {
 async fn session(
     State(state): State<SessionState>,
     principal: Option<Extension<RequestPrincipal>>,
-) -> Result<Json<SessionBootstrap>, SessionApiError> {
+    headers: HeaderMap,
+) -> Result<Response, SessionApiError> {
     let Some(Extension(RequestPrincipal::User(user_id))) = principal else {
-        return Ok(Json(anonymous_bootstrap()));
+        return Ok(Json(anonymous_bootstrap()).into_response());
     };
-    Ok(Json(state.bootstrap.bootstrap(user_id).await?))
+    let mut response = Json(state.bootstrap.bootstrap(user_id).await?).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if let Some(session_token) = session_cookie_token(&headers) {
+        let csrf = state.sessions.csrf_for_session(&session_token).await?;
+        if let Ok(value) = HeaderValue::from_str(csrf.expose_secret()) {
+            response.headers_mut().insert("x-csrf-token", value);
+        }
+    }
+    Ok(response)
 }
 
 async fn login(
@@ -128,7 +139,10 @@ fn anonymous_bootstrap() -> SessionBootstrap {
     }
 }
 
-fn login_response(browser_session: &BrowserSession, bootstrap: SessionBootstrap) -> Response {
+pub(crate) fn login_response(
+    browser_session: &BrowserSession,
+    bootstrap: SessionBootstrap,
+) -> Response {
     let mut response = (StatusCode::OK, Json(bootstrap)).into_response();
     let secure = if browser_session.session_cookie.secure {
         "; Secure"

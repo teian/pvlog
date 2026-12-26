@@ -334,7 +334,11 @@ impl InsightApiUseCases for StorageInsightApi {
                     name: row.get("name"),
                     inverter_id: row_uuid(row, "inverter_id")?,
                     inverter_name: row.get("inverter_name"),
-                    rated_power_watts: row.try_get("rated").unwrap_or_default(),
+                    rated_power_watts: row
+                        .try_get::<Option<i64>, _>("rated")
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default(),
                     generation_energy_wh: row.try_get("energy_wh").unwrap_or_default(),
                     status: string_status(
                         metered,
@@ -709,7 +713,7 @@ async fn read_buckets(
         .map(|quarter| SummaryBucket {
             start: quarter.start,
             energy_wh: quarter.generation_energy_wh,
-            consumption_wh: Some(quarter.consumption_energy_wh),
+            consumption_wh: quarter.consumption_energy_wh,
             peak_watts: quarter.maximum_watts,
             last_watts: quarter.last_watts,
         })

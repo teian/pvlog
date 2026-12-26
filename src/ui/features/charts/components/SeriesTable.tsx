@@ -14,6 +14,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/shared/components";
+import { formatNumber, formatPercent } from "@/shared/lib/format";
 import { useTranslation } from "react-i18next";
 
 /** Accessible series table properties. */
@@ -62,14 +63,10 @@ export function SeriesTable({
                 )}
               </TableCell>
               <TableCell className="tabular-nums">
-                {convertSeriesValue(unit, point.value).toLocaleString(locale)}
+                {formatNumber(convertSeriesValue(unit, point.value), locale, 3)}
               </TableCell>
               <TableCell className="tabular-nums">
-                {t("charts.table.coveragePercent", {
-                  value: (point.coverageBasisPoints / 100).toLocaleString(
-                    locale,
-                  ),
-                })}
+                {formatPercent(point.coverageBasisPoints / 10_000, locale)}
               </TableCell>
               <TableCell>
                 {point.provenance

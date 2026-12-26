@@ -20,8 +20,9 @@ use pvlog_storage::{
     DataSourceRepository, DatabaseTarget, SourceDailySummaryRecord,
 };
 
-/// Earliest and latest local dates, for reads that span a system's history.
-pub const ALL_DATES: (&str, &str) = ("0001-01-01", "9999-12-31");
+/// First and last local date a calendar report covers. An earlier date stems
+/// from a device whose clock was never set, which then reports 1970.
+pub const REPORTED_DATES: (&str, &str) = ("1990-01-01", "9999-12-31");
 
 /// One local day with the value it reports and both of its origins.
 #[derive(Clone, Debug, PartialEq)]
@@ -36,6 +37,30 @@ pub struct DailyValue {
     /// summarized the system itself.
     pub supplied_devices: Vec<SourceDailySummaryRecord>,
     pub computed: Option<ComputedDailySummaryRecord>,
+}
+
+impl DailyValue {
+    /// True when the day reports generated or consumed energy.
+    #[must_use]
+    pub const fn is_measured(&self) -> bool {
+        self.energy.generation_energy_wh.is_some() || self.energy.consumption_energy_wh.is_some()
+    }
+
+    /// Highest generation power of the day, from the origin its energy has and
+    /// otherwise from the other one.
+    #[must_use]
+    pub fn peak_power_watts(&self) -> Option<i64> {
+        let supplied = self.supplied.as_ref().and_then(|day| day.peak_power_watts);
+        let computed = self
+            .computed
+            .as_ref()
+            .and_then(|day| day.peak_generation_power_watts);
+        if self.basis.is_supplied() {
+            supplied.or(computed)
+        } else {
+            computed.or(supplied)
+        }
+    }
 }
 
 /// Adds up the summaries one source supplied for its devices on one day.

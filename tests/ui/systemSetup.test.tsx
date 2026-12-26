@@ -126,6 +126,8 @@ function installBackend(): Backend {
       if (url === "/api/v1/session") return json(session([]));
       if (url === "/api/v1/systems" && method === "POST")
         return json(systemRecord("Roof"), 201);
+      if (url.endsWith("/inverters") || url.endsWith("/equipment"))
+        return json([]);
       if (url === "/api/v1/data-source-profiles") return json(profiles);
       if (
         url === `/api/v1/systems/${systemId}/data-sources` &&
@@ -198,16 +200,18 @@ function installBackend(): Backend {
   return backend;
 }
 
-function renderSetup() {
+function renderSetup(path = "/setup") {
   render(
     <QueryClientProvider
       client={
         new QueryClient({ defaultOptions: { queries: { retry: false } } })
       }
     >
-      <MemoryRouter initialEntries={["/setup"]}>
+      <MemoryRouter initialEntries={[path]}>
         <Routes>
           <Route element={<SetupPage />} path="/setup" />
+          <Route element={<SetupPage />} path="/setup/:systemId" />
+          <Route element={<p>systems list</p>} path="/systems" />
           <Route element={<p>system page</p>} path="/systems/:systemId" />
         </Routes>
       </MemoryRouter>
@@ -238,8 +242,8 @@ describe("guided system setup", () => {
     );
 
     expect(
-      await screen.findByRole("group", {
-        name: "Which logger sends the data?",
+      await screen.findByRole("radio", {
+        name: /Enter inverters manually/,
       }),
     ).toBeVisible();
     const [body] = backend.requests["POST /api/v1/systems"] ?? [];
@@ -248,8 +252,22 @@ describe("guided system setup", () => {
       clientTimezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     });
     expect(screen.getByRole("listitem", { current: "step" })).toHaveTextContent(
-      "Data source",
+      "Inverters",
     );
+  });
+
+  it("can be cancelled before a system exists", async () => {
+    const backend = installBackend();
+    const user = userEvent.setup();
+    renderSetup();
+
+    expect(
+      await screen.findByRole("link", { name: "Back to the systems" }),
+    ).toHaveAttribute("href", "/systems");
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+
+    expect(await screen.findByText("systems list")).toBeVisible();
+    expect(backend.requests).toEqual({});
   });
 
   it("sends optional values only when they were entered", async () => {
@@ -259,13 +277,12 @@ describe("guided system setup", () => {
 
     await user.type(await screen.findByLabelText("System name"), " Roof ");
     await user.type(screen.getByLabelText("Installed capacity (kWp)"), "9,9");
-    await user.click(screen.getByText("More options"));
     await user.type(screen.getByLabelText("Seconds between readings"), "60");
     await user.click(
       screen.getByRole("button", { name: "Create system and continue" }),
     );
 
-    await screen.findByRole("group", { name: "Which logger sends the data?" });
+    await screen.findByRole("radio", { name: /Enter inverters manually/ });
     expect(backend.requests["POST /api/v1/systems"]?.[0]).toMatchObject({
       name: "Roof",
       declaredCapacityWatts: 9900,
@@ -283,7 +300,10 @@ describe("guided system setup", () => {
       screen.getByRole("button", { name: "Create system and continue" }),
     );
     await user.click(
-      await screen.findByRole("button", { name: "Connect later" }),
+      await screen.findByRole("radio", { name: /Detect automatically/ }),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Open system" }),
     );
 
     expect(await screen.findByText("system page")).toBeVisible();
@@ -295,12 +315,7 @@ describe("guided system setup", () => {
   it("shows the configuration once, then waits for and confirms the first reading", async () => {
     const backend = installBackend();
     const user = userEvent.setup();
-    renderSetup();
-
-    await user.type(await screen.findByLabelText("System name"), "Roof");
-    await user.click(
-      screen.getByRole("button", { name: "Create system and continue" }),
-    );
+    renderSetup(`/setup/${systemId}`);
     await user.click(
       await screen.findByRole("button", { name: "Create data source" }),
     );

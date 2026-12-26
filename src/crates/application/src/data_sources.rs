@@ -6,7 +6,9 @@
 
 use serde::Serialize;
 
-use crate::channel_values::{DEVICE_CHANNEL_KEYS, DeviceChannelKey, SBFSPOT_CHANNEL_KEYS};
+use crate::channel_values::{
+    DeviceChannelKey, FRONIUS_CHANNEL_KEYS, SBFSPOT_CHANNEL_KEYS, SMALOG_CHANNEL_KEYS,
+};
 
 /// Kind of uploader a data source represents.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -32,7 +34,7 @@ pub const SOURCE_PROFILES: &[SourceProfile] = &[
         display_name: "smalog",
         issues_credential: true,
         snippet_kinds: &["smalog-config", "environment"],
-        channel_keys: DEVICE_CHANNEL_KEYS,
+        channel_keys: SMALOG_CHANNEL_KEYS,
     },
     SourceProfile {
         id: "sbfspot",
@@ -40,6 +42,13 @@ pub const SOURCE_PROFILES: &[SourceProfile] = &[
         issues_credential: true,
         snippet_kinds: &["sbfspot-environment"],
         channel_keys: SBFSPOT_CHANNEL_KEYS,
+    },
+    SourceProfile {
+        id: "fronius",
+        display_name: "Fronius",
+        issues_credential: true,
+        snippet_kinds: &["curl", "http"],
+        channel_keys: FRONIUS_CHANNEL_KEYS,
     },
     SourceProfile {
         id: "generic",
@@ -116,6 +125,30 @@ pub fn render_configuration(
                  SBFSPOT_PUSH_START_AT=0\n"
             ),
         }],
+        "fronius" => vec![
+            ConfigurationSnippet {
+                id: "curl",
+                title: "curl",
+                language: "shell",
+                content: format!(
+                    "curl -X POST '{server_url}/api/v1/systems/{system_id}/ingest' \\\n  \
+                     -H 'Authorization: Bearer {api_key}' \\\n  \
+                     -H 'Content-Type: application/json' \\\n  \
+                     -d @fronius-ingest.json\n"
+                ),
+            },
+            ConfigurationSnippet {
+                id: "http",
+                title: "HTTP request",
+                language: "http",
+                content: format!(
+                    "POST {server_url}/api/v1/systems/{system_id}/ingest\n\
+                     Authorization: Bearer {api_key}\n\
+                     Content-Type: application/json\n\n\
+                     < normalized Fronius ingestion request >\n"
+                ),
+            },
+        ],
         "generic" => vec![
             ConfigurationSnippet {
                 id: "curl",

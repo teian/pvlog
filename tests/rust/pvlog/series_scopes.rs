@@ -100,6 +100,83 @@ async fn an_unbound_channel_contributes_to_no_scope() -> Result<(), Box<dyn Erro
     Ok(())
 }
 
+/// Channels bound directly to a tracker (without a configured string) are
+/// metered generation too: the inverter and system scopes sum them.
+#[tokio::test]
+async fn tracker_bound_channels_contribute_to_system_and_inverter_scopes()
+-> Result<(), Box<dyn Error>> {
+    let mut fixture = Fixture::new().await?;
+    let bare = fixture
+        .add_system_without_equipment(&[100, 100, 100])
+        .await?;
+    fixture.system_id = bare;
+    let inverter = Uuid::now_v7();
+    let tracker = Uuid::now_v7();
+    let channel = Uuid::now_v7();
+    let mut account = connect(&fixture.systems_dir.join(format!("{bare}.sqlite3"))).await?;
+    sqlx::query(
+        "INSERT INTO inverters (id, system_id, name, effective_from, created_at, updated_at) \
+         VALUES (?, ?, 'Tracker inverter', 0, 1, 1)",
+    )
+    .bind(inverter.as_bytes().as_slice())
+    .bind(bare.as_uuid().as_bytes().as_slice())
+    .execute(&mut account)
+    .await?;
+    sqlx::query("INSERT INTO inverter_trackers (id, inverter_id, tracker_number) VALUES (?, ?, 1)")
+        .bind(tracker.as_bytes().as_slice())
+        .bind(inverter.as_bytes().as_slice())
+        .execute(&mut account)
+        .await?;
+    sqlx::query(
+        "INSERT INTO channel_definitions (id, system_id, channel_key, display_name, data_type, \
+         unit, scale, effective_from, created_at, updated_at, target_kind, target_id) \
+         VALUES (?, ?, 'inv.T1.mppt.1.power', 'MPPT 1 power', 'integer', 'W', 0, 0, 1, 1, \
+         'tracker', ?)",
+    )
+    .bind(channel.as_bytes().as_slice())
+    .bind(bare.as_uuid().as_bytes().as_slice())
+    .bind(tracker.as_bytes().to_vec())
+    .execute(&mut account)
+    .await?;
+    for (index, value) in [700_i64, 800, 900].iter().enumerate() {
+        let observation = observation_id(index + 100);
+        let measured_at = FIRST_INSTANT + STEP_MILLIS * i64::try_from(index).unwrap_or_default();
+        sqlx::query(
+            "INSERT INTO telemetry_hot (observation_id, system_id, measured_at, received_at, \
+             source_kind, source_identity, quality_flags, generation_power_watts, \
+             canonical_hash) VALUES (?, ?, ?, ?, 'modern_api', 'tracker-test', 0, 100, zeroblob(32))",
+        )
+        .bind(observation.as_bytes().as_slice())
+        .bind(bare.as_uuid().as_bytes().as_slice())
+        .bind(measured_at)
+        .bind(measured_at)
+        .execute(&mut account)
+        .await?;
+        insert_value(&mut account, observation, channel, *value).await?;
+    }
+    account.close().await?;
+    let system = fixture.read(SeriesScope::System).await?;
+    let scope = SeriesScope::Inverter(inverter);
+    let inverter = fixture.read(scope).await?;
+    assert_eq!(system, vec![700, 800, 900]);
+    assert_eq!(inverter, vec![700, 800, 900]);
+
+    // The energy comes from the aggregates and has to know trackers as well.
+    let energy = fixture
+        .read_at(
+            scope,
+            RequestedResolution::FifteenMinutes,
+            SeriesField::GenerationEnergy,
+        )
+        .await?;
+    let expected: i64 = [700, 800, 900]
+        .iter()
+        .map(|watts| watts * STEP_MILLIS / 3_600_000)
+        .sum();
+    assert_eq!(energy, vec![expected]);
+    Ok(())
+}
+
 /// A system created from a name alone has no strings to sum, so its series is
 /// what the uploader reported for the plant.
 #[tokio::test]

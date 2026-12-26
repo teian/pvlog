@@ -36,10 +36,12 @@ pub struct ChannelResponse {
     pub scale: i32,
     /// `mean`, `sum`, `min`, `max`, `last`, or `counter_delta`.
     pub aggregation: String,
-    /// `unassigned`, `plant`, `inverter`, or `string`.
+    /// `unassigned`, `plant`, `inverter`, `tracker`, `meter`, `battery`, `sensor` or `string`.
     pub target_kind: String,
-    /// Equipment identifier for the `inverter` and `string` targets.
+    /// Equipment identifier for the bound target.
     pub target_id: Option<Uuid>,
+    /// Source profile that delivered the key; labels status codes.
+    pub source_profile: Option<String>,
     pub discovered_at_epoch_millis: Option<i64>,
     pub last_value_at_epoch_millis: Option<i64>,
     /// Newest value as a scaled integer.
@@ -61,9 +63,9 @@ pub struct ChannelBindingInput {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChannelAggregateQuery {
-    /// `plant`, `inverter`, or `string`.
+    /// `plant`, `inverter`, `tracker`, `meter`, `battery`, `sensor` or `string`.
     pub target_kind: String,
-    /// Equipment identifier for the `inverter` and `string` targets.
+    /// Equipment identifier for non-plant targets.
     pub target_id: Option<Uuid>,
     /// `fifteen_minute`, `hour`, `day`, `month`, or `year`.
     pub resolution: String,
@@ -182,9 +184,10 @@ async fn aggregates(
         return Err(ChannelApiError::InvalidInput("unknown_resolution"));
     }
     match (query.target_kind.as_str(), query.target_id) {
-        ("plant", None) | ("inverter" | "string", Some(_)) => {}
+        ("plant", None)
+        | ("inverter" | "tracker" | "meter" | "battery" | "sensor" | "string", Some(_)) => {}
         ("plant", Some(_)) => return Err(ChannelApiError::InvalidInput("target_id_not_allowed")),
-        ("inverter" | "string", None) => {
+        ("inverter" | "tracker" | "meter" | "battery" | "sensor" | "string", None) => {
             return Err(ChannelApiError::InvalidInput("target_id_required"));
         }
         _ => return Err(ChannelApiError::InvalidInput("unknown_target_kind")),
@@ -235,13 +238,16 @@ fn validate(input: &ChannelBindingInput) -> Result<(), ChannelApiError> {
         return Err(ChannelApiError::InvalidInput("unknown_aggregation"));
     }
     match input.target_kind.as_str() {
-        "inverter" | "string" if input.target_id.is_none() => {
+        "inverter" | "tracker" | "meter" | "battery" | "sensor" | "string"
+            if input.target_id.is_none() =>
+        {
             Err(ChannelApiError::InvalidInput("target_id_required"))
         }
         "unassigned" | "plant" if input.target_id.is_some() => {
             Err(ChannelApiError::InvalidInput("target_id_not_allowed"))
         }
-        "unassigned" | "plant" | "inverter" | "string" => Ok(()),
+        "unassigned" | "plant" | "inverter" | "tracker" | "meter" | "battery" | "sensor"
+        | "string" => Ok(()),
         _ => Err(ChannelApiError::InvalidInput("unknown_target_kind")),
     }
 }

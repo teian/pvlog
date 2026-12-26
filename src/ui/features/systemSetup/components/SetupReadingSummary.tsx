@@ -1,14 +1,16 @@
 import type { VerifiedReading } from "@/entities/system";
+import { formatInstant, formatQuantity } from "@/shared/lib/format";
 import { useTranslation } from "react-i18next";
 
-/** Shows a received reading in normalized form with where it came from. @param props - The reading to show. @returns A definition list of the reading's time, source and values. */
-export function SetupReadingSummary({ reading }: { reading: VerifiedReading }) {
+/** Shows a received reading in normalized form with where it came from. @param props - The reading to show and the timezone of its system. @returns A definition list of the reading's time, source and values. */
+export function SetupReadingSummary({
+  reading,
+  timezone,
+}: {
+  reading: VerifiedReading;
+  timezone: string | undefined;
+}) {
   const { t, i18n } = useTranslation();
-  const number = new Intl.NumberFormat(i18n.language);
-  const time = new Intl.DateTimeFormat(i18n.language, {
-    dateStyle: "medium",
-    timeStyle: "medium",
-  });
   const values = [
     ["generationPower", reading.generationPowerWatts, "W"],
     ["generationEnergy", reading.generationEnergyWh, "Wh"],
@@ -21,7 +23,14 @@ export function SetupReadingSummary({ reading }: { reading: VerifiedReading }) {
         <dt className="text-muted-foreground">
           {t("setup.verify.measuredAt")}
         </dt>
-        <dd>{time.format(reading.measuredAtEpochMillis)}</dd>
+        <dd>
+          {formatInstant(
+            reading.measuredAtEpochMillis,
+            i18n.language,
+            timezone,
+            { dateStyle: "medium", timeStyle: "medium" },
+          )}
+        </dd>
       </div>
       <div>
         <dt className="text-muted-foreground">{t("setup.verify.source")}</dt>
@@ -34,7 +43,7 @@ export function SetupReadingSummary({ reading }: { reading: VerifiedReading }) {
               {t(`setup.verify.${key}`)}
             </dt>
             <dd className="font-mono">
-              {number.format(value)} {unit}
+              {formatQuantity(value, unit, i18n.language)}
             </dd>
           </div>
         ),

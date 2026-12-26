@@ -2,7 +2,8 @@
 
 use pvlog_application::{
     ChannelAggregation, ChannelReading, ChannelTyping, ChannelValueError, ChannelValueType,
-    DecimalValue, DeviceChannelTarget, channel_typing_for, device_channel, scaled_channel_value,
+    DecimalValue, DeviceChannelTarget, channel_typing_for, device_channel, resolved_channel_name,
+    scaled_channel_value,
 };
 
 fn decimal(text: &str) -> Option<DecimalValue> {
@@ -23,6 +24,34 @@ fn typing(value_type: ChannelValueType, unit: &str, scale: u8) -> ChannelTyping 
         unit: unit.to_owned(),
         scale,
         aggregation: ChannelAggregation::Mean,
+    }
+}
+
+#[test]
+fn channel_names_take_their_numbers_from_the_key() {
+    for (name, key, expected) in [
+        (
+            "AC phase {phase} current",
+            "inv.A1.ac.l2.current",
+            "AC phase 2 current",
+        ),
+        ("Phase {phase}", "meter.M1.ac.l3.power", "Phase 3"),
+        (
+            "MPPT {tracker} power",
+            "inv.A1.mppt.12.power",
+            "MPPT 12 power",
+        ),
+        ("{serial} power", "inv.A1.ac.power", "A1 power"),
+        // A key without the number leaves no placeholder behind.
+        (
+            "AC phase {phase} current",
+            "inv.A1.ac.power",
+            "AC phase current",
+        ),
+        // A name without a pattern stays as the user wrote it.
+        ("Roof  south", "inv.A1.mppt.1.power", "Roof  south"),
+    ] {
+        assert_eq!(resolved_channel_name(name, key), expected);
     }
 }
 
@@ -152,10 +181,130 @@ fn device_keys_take_the_definition_of_the_key_scheme() {
             "{key}"
         );
     }
+    // Generic device kinds: meter, battery and sensor keys have their own
+    // namespace, unit, scale and aggregation; extended tracker and normalized
+    // state keys are part of the scheme.
+    for (key, unit, aggregation) in [
+        ("inv.2000123456.state", "state", ChannelAggregation::Last),
+        (
+            "inv.2000123456.mppt.5.energy.lifetime",
+            "Wh",
+            ChannelAggregation::CounterDelta,
+        ),
+        (
+            "inv.2000123456.mppt.5.temperature",
+            "m°C",
+            ChannelAggregation::Max,
+        ),
+        (
+            "inv.2000123456.mppt.5.state",
+            "state",
+            ChannelAggregation::Last,
+        ),
+        ("meter.2200000001.role", "role", ChannelAggregation::Last),
+        (
+            "meter.2200000001.ac.l2.power",
+            "W",
+            ChannelAggregation::Mean,
+        ),
+        ("meter.2200000001.ac.power", "W", ChannelAggregation::Mean),
+        (
+            "meter.2200000001.ac.frequency",
+            "mHz",
+            ChannelAggregation::Mean,
+        ),
+        (
+            "meter.2200000001.energy.import",
+            "Wh",
+            ChannelAggregation::CounterDelta,
+        ),
+        (
+            "meter.2200000001.energy.export_today",
+            "Wh",
+            ChannelAggregation::Last,
+        ),
+        ("meter.2200000001.status", "code", ChannelAggregation::Last),
+        ("meter.2200000001.state", "state", ChannelAggregation::Last),
+        ("battery.3300000001.soc", "‰", ChannelAggregation::Last),
+        ("battery.3300000001.soh", "‰", ChannelAggregation::Last),
+        ("battery.3300000001.power", "W", ChannelAggregation::Mean),
+        (
+            "battery.3300000001.capacity",
+            "Wh",
+            ChannelAggregation::Last,
+        ),
+        (
+            "battery.3300000001.cycle_count",
+            "cycles",
+            ChannelAggregation::Last,
+        ),
+        (
+            "battery.3300000001.energy.charge",
+            "Wh",
+            ChannelAggregation::CounterDelta,
+        ),
+        (
+            "battery.3300000001.state",
+            "state",
+            ChannelAggregation::Last,
+        ),
+        ("sensor.4400000001.status", "code", ChannelAggregation::Last),
+    ] {
+        let Some(channel) = device_channel(key) else {
+            panic!("{key} belongs to the key scheme");
+        };
+        assert_eq!(channel.typing.unit, unit, "{key}");
+        assert_eq!(channel.typing.scale, 0, "{key}");
+        assert_eq!(channel.typing.aggregation, aggregation, "{key}");
+        assert_eq!(
+            channel.typing.value_type,
+            if aggregation == ChannelAggregation::CounterDelta {
+                ChannelValueType::Counter
+            } else {
+                ChannelValueType::Integer
+            },
+            "{key}"
+        );
+    }
     assert_eq!(
         device_channel("inv.2000123456.energy.lifetime").map(|channel| channel.typing.value_type),
         Some(ChannelValueType::Counter)
     );
+    assert_eq!(
+        device_channel("meter.2200000001.energy.import").map(|channel| channel.target),
+        Some(DeviceChannelTarget::Device {
+            kind: pvlog_application::DeviceChannelKind::Meter,
+            serial: "2200000001",
+        })
+    );
+    assert_eq!(
+        device_channel("battery.3300000001.soc").map(|channel| channel.target),
+        Some(DeviceChannelTarget::Device {
+            kind: pvlog_application::DeviceChannelKind::Battery,
+            serial: "3300000001",
+        })
+    );
+    assert_eq!(
+        device_channel("sensor.4400000001.status").map(|channel| channel.target),
+        Some(DeviceChannelTarget::Device {
+            kind: pvlog_application::DeviceChannelKind::Sensor,
+            serial: "4400000001",
+        })
+    );
+    // Unknown keys in a generic namespace are still registered from the
+    // first reading with the reading's own unit and scale.
+    assert_eq!(
+        channel_typing_for("meter.2200000001.x.temperature", &value("21.5", Some("°C"))),
+        ChannelTyping {
+            value_type: ChannelValueType::Decimal,
+            unit: "°C".to_owned(),
+            scale: 3,
+            aggregation: ChannelAggregation::Mean,
+        }
+    );
+    assert_eq!(device_channel("meter.2200000001.unknown"), None);
+    assert_eq!(device_channel("battery."), None);
+    assert_eq!(device_channel("sensor..status"), None);
     assert_eq!(
         device_channel("inv.A-1_b.mppt.5.power").map(|channel| channel.target),
         Some(DeviceChannelTarget::Tracker {

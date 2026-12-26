@@ -58,7 +58,9 @@ describe("manual inverter editor", () => {
     render(<InverterEditorHarness />);
 
     expect(screen.getByRole("heading", { name: "PV-Strings" })).toBeVisible();
-    expect(screen.getAllByLabelText("String-Bezeichnung")).toHaveLength(1);
+    expect(
+      screen.queryByLabelText("String-Bezeichnung"),
+    ).not.toBeInTheDocument();
 
     await user.click(
       screen.getByRole("button", {
@@ -66,7 +68,8 @@ describe("manual inverter editor", () => {
       }),
     );
 
-    expect(screen.getAllByLabelText("String-Bezeichnung")).toHaveLength(2);
+    expect(screen.getAllByLabelText("String-Bezeichnung")).toHaveLength(1);
+    expect(screen.getByText("Leistung fehlt")).toBeVisible();
   });
 
   it("accepts a rated power without retaining the default zero", async () => {
@@ -81,9 +84,32 @@ describe("manual inverter editor", () => {
     expect(ratedPower).toHaveValue(5000);
   });
 
+  it("adds trackers and lets strings optionally refer to them", async () => {
+    const user = userEvent.setup();
+    render(<InverterEditorHarness />);
+
+    await user.click(
+      screen.getByRole("button", { name: "MPPT-Eingang hinzufügen" }),
+    );
+    expect(screen.getByLabelText("MPPT-Nummer")).toHaveValue(1);
+    await user.click(
+      screen.getByRole("button", {
+        name: "String zu Wechselrichter 1 hinzufügen",
+      }),
+    );
+    expect(screen.getByLabelText("MPPT-Eingang")).toHaveValue("");
+    await user.selectOptions(screen.getByLabelText("MPPT-Eingang"), "1");
+    expect(screen.getByLabelText("MPPT-Eingang")).toHaveValue("1");
+  });
+
   it("allows panel count and module power to be cleared and overwritten", async () => {
     const user = userEvent.setup();
     render(<InverterEditorHarness />);
+    await user.click(
+      screen.getByRole("button", {
+        name: "String zu Wechselrichter 1 hinzufügen",
+      }),
+    );
 
     const panelCount = screen.getByLabelText("Module");
     const modulePower = screen.getByLabelText("Leistung (Wp)");

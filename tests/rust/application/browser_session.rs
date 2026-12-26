@@ -48,6 +48,40 @@ async fn sessions_enforce_cookie_csrf_rotation_expiry_limit_and_logout()
             true,
         )
         .await?;
+    let recovered = service
+        .csrf_for_session(&session.session_cookie.value)
+        .await?;
+    assert_eq!(
+        recovered.expose_secret(),
+        session.csrf_token.expose_secret()
+    );
+    service
+        .authenticate(&session.session_cookie.value, Some(&recovered), true)
+        .await?;
+    let unrelated = service.issue(UserId::new()).await?;
+    assert!(
+        service
+            .authenticate(
+                &session.session_cookie.value,
+                Some(&unrelated.csrf_token),
+                true
+            )
+            .await
+            .is_err()
+    );
+    // Sessions issued before this change have a separately generated stored proof.
+    let legacy = SecretString::from("legacy-test-csrf-token");
+    {
+        let mut state = repository.state.lock().map_err(|_| "poisoned")?;
+        state.sessions[0].csrf_digest =
+            *blake3::keyed_hash(&[7; 32], legacy.expose_secret().as_bytes()).as_bytes();
+    }
+    service
+        .authenticate(&session.session_cookie.value, Some(&legacy), true)
+        .await?;
+    service
+        .authenticate(&session.session_cookie.value, Some(&recovered), true)
+        .await?;
     let old_token = SecretString::from(session.session_cookie.value.expose_secret().to_owned());
     let rotated = service.rotate(&old_token).await?;
     assert!(service.authenticate(&old_token, None, false).await.is_err());

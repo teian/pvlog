@@ -68,8 +68,10 @@ That key carries `telemetry:write` for one system and can read nothing else.
 ```
 
 Every list is optional. The complete schema is `IngestRequest` in the
-[API reference](../../openapi/pvlog-v1.yaml); a complete request is the
-[contract fixture](../../tests/fixtures/ingest/smalog-schema-v1.request.json).
+[API reference](../../openapi/pvlog-v1.yaml); the smalog request is the
+[contract fixture](../../tests/fixtures/ingest/smalog-schema-v1.request.json)
+and a request covering every device kind is the
+[generic fixture](../../tests/fixtures/ingest/generic-device-kinds-v1.request.json).
 
 Three rules hold for every value:
 
@@ -240,3 +242,76 @@ limits the body as it is sent and `decodedBodyBytes` the body after
 decompression, so a request that carries thousands of measurements has to be
 compressed. Read the limits instead of assuming them; they may differ between
 servers.
+
+## Device kinds and generic values
+
+A device declares its kind in the identity block (`devices[]`) or on each
+measurement (`devices[]` of a measurement). An absent kind is `inverter`. The
+kinds are:
+
+| Kind      | What it is                         | Kind-specific values                                           |
+| --------- | ---------------------------------- | -------------------------------------------------------------- |
+| `inverter`| PV inverter, with optional battery | AC phases/total, energy counters, trackers, energy and status  |
+| `meter`   | Grid, consumption, production or submeter | AC phases/total, grid import/export power, energy counters, status, temperature |
+| `battery` | Standalone battery                 | `battery` block, status                                       |
+| `sensor`  | Any other measured device          | status                                                         |
+
+Optional identity metadata is additive and never required: `manufacturer`,
+`rating` (`acPowerW`, `capacityWh`, `mpptCount`), and for a meter `role`
+(`grid`, `consumption`, `production`, `submeter`). A value whose shape
+contradicts its device's declared kind is rejected item by item with a
+`kind_mismatch` reason naming the member; the rest of the request is stored.
+
+### Meter and battery values
+
+A meter reports AC phases or `acTotal`, `gridImportPowerW` /
+`gridExportPowerW`, energy counters and temperature. A meter's role states
+which system flow it measures: system grid import/export is taken from a
+`grid` meter when one reports (inverters remain the fallback), and consumption
+power and energy from a `consumption` meter when one reports. Multiple meters
+of the same role add up. A grid meter that states explicit import/export power
+is not additionally counted from its signed AC total.
+
+A standalone battery sends a `battery` block exactly like an inverter's
+attached battery and is stored under `battery.<serial>.*`. It contributes to
+the system's battery state of charge (mean across all batteries that report
+one) and battery power. Batteries may declare `capacityWh` in `rating` or in
+the battery block; capacity is optional and never derived from a placeholder.
+
+### Trackers and normalized status
+
+`trackers[]` keeps sparse device numbering: trackers 1 and 5 stay 1 and 5,
+never renumbered. Beyond power, current and voltage, a tracker may report
+`energyLifetimeWh`, `temperatureMillicelsius` and a normalized `state`.
+Tracker lifetime energy is a per-tracker channel value and is not added to
+system generation, so it cannot double count the inverter's total.
+
+A device may report a normalized `state` next to the vendor's raw status:
+
+```json
+"status": { "state": "running", "code": 7, "text": "Running" }
+```
+
+`state` is one of `off`, `sleeping`, `starting`, `running`, `limited`,
+`standby`, `fault`, `test`, `unknown`; the raw `code` is kept unchanged. Raw
+codes are labelled from the source profile that delivered the channel, never
+from another vendor's table: a Fronius code 7 is labelled by the Fronius
+profile, a smalog code 307 keeps its smalog label, and a code no profile
+labels is shown as the number it is.
+
+### Device schemas
+
+A device schema for a model declares its channel mappings, status-code meanings
+and technical defaults. The bundled system schemas cover common inverter,
+meter, battery and PV-module models; a system owner can define or override a
+schema in the system settings. Mapped keys are stored under their canonical
+channels and assigned automatically, while channels outside the schema stay
+unassigned for manual assignment. See [device schemas](device-schemas.md).
+
+### Optional PV string data
+
+Ingestion never requires strings. String configuration (including module data)
+lives in the equipment settings and is optional: a string may omit module
+count, module peak power, orientation, tilt and shading independently. Capacity
+is derived only when both module count and peak power are present; otherwise
+it is reported as unknown and forecast readiness names the missing inputs.

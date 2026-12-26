@@ -11,6 +11,7 @@ pub struct QualitySample {
     pub value_fingerprint: [u8; 32],
     pub quality_flags: u32,
     pub cumulative_energy_wh: Option<u64>,
+    pub generation_power_watts: Option<i64>,
     pub counter_reset_sequence: Option<u32>,
 }
 
@@ -48,6 +49,9 @@ pub struct DataQualityIssue {
     pub end_epoch_millis: i64,
     pub source_references: Vec<String>,
     pub reason_code: Option<String>,
+    /// Original generation power for a flagged observation, when available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generation_power_watts: Option<i64>,
 }
 
 /// Detects quality issues without constructing or interpolating observation values.
@@ -90,6 +94,7 @@ pub fn detect_data_quality(
                 start_epoch_millis: sample.timestamp_epoch_millis,
                 end_epoch_millis: sample.timestamp_epoch_millis.saturating_add(1),
                 source_references: vec![sample.source_reference.clone()],
+                generation_power_watts: sample.generation_power_watts,
                 reason_code: None,
             });
         }
@@ -113,6 +118,7 @@ pub fn detect_data_quality(
                 start_epoch_millis: same_time[0].timestamp_epoch_millis,
                 end_epoch_millis: same_time[0].timestamp_epoch_millis.saturating_add(1),
                 source_references: sources,
+                generation_power_watts: None,
                 reason_code: None,
             });
         }
@@ -124,6 +130,7 @@ pub fn detect_data_quality(
         end_epoch_millis: item.timestamp_epoch_millis.saturating_add(1),
         source_references: vec![item.source_reference.clone()],
         reason_code: Some(item.reason_code.clone()),
+        generation_power_watts: None,
     }));
     if let Some(watermark) = aggregate_watermark_epoch_millis {
         let threshold = i64::try_from(policy.aggregate_lag_threshold_millis)
@@ -135,6 +142,7 @@ pub fn detect_data_quality(
                 end_epoch_millis: now_epoch_millis,
                 source_references: Vec::new(),
                 reason_code: Some("aggregate_watermark_lag".to_owned()),
+                generation_power_watts: None,
             });
         }
     }
@@ -191,10 +199,7 @@ fn detect_missing_intervals(
             timestamps
         });
     let mut previous = start.saturating_sub(expected);
-    for timestamp in unique_timestamps
-        .into_iter()
-        .chain(std::iter::once(end.saturating_add(expected)))
-    {
+    for timestamp in unique_timestamps.into_iter().chain(std::iter::once(end)) {
         let expected_next = previous.saturating_add(expected);
         if timestamp.saturating_sub(expected_next) > tolerance {
             issues.push(DataQualityIssue {
@@ -203,6 +208,7 @@ fn detect_missing_intervals(
                 end_epoch_millis: timestamp.min(end),
                 source_references: Vec::new(),
                 reason_code: Some("not_reported".to_owned()),
+                generation_power_watts: None,
             });
         }
         previous = timestamp;
@@ -230,6 +236,7 @@ fn detect_counter_resets(samples: &[QualitySample], issues: &mut Vec<DataQuality
                 start_epoch_millis: current.timestamp_epoch_millis,
                 end_epoch_millis: current.timestamp_epoch_millis.saturating_add(1),
                 source_references: vec![current.source_reference.clone()],
+                generation_power_watts: current.generation_power_watts,
                 reason_code: Some(
                     if reset_sequence_advanced {
                         "declared_counter_reset"

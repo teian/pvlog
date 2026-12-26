@@ -119,10 +119,110 @@ describe("DataQualityPage", () => {
     expect(table.getByText("uploader:legacy")).toBeVisible();
   });
 
+  it("names the data source of a finding and pages a long list", async () => {
+    const original = fetchMock.getMockImplementation()!;
+    const removedSource = "019505c8-7c85-7f0b-9bc3-2a3c4d5e6f7f";
+    fetchMock.mockImplementation(async (input: string, init?: RequestInit) => {
+      const url = new URL(input, "http://localhost");
+      if (url.pathname === `/api/v1/systems/${SYSTEM_ID}/data-sources`)
+        return Response.json([
+          {
+            id: OBSERVATION_ID,
+            systemId: SYSTEM_ID,
+            name: "Roof logger",
+            profile: "smalog",
+            state: "receiving",
+            serverUrl: "https://pvlog.example",
+            credentialId: null,
+            lastReadingAtEpochMillis: null,
+            lastReceivedAtEpochMillis: null,
+            readingsLastDay: 0,
+            createdAtEpochMillis: 1,
+            updatedAtEpochMillis: 1,
+          },
+        ]);
+      if (url.pathname.endsWith("/data-quality"))
+        return Response.json(
+          Array.from({ length: 27 }, (_, index) => ({
+            kind: "suspect_observation",
+            startEpochMillis: 1_700_000_000_000 + index * 600_000,
+            endEpochMillis: 1_700_000_300_000 + index * 600_000,
+            sourceReferences: [index < 26 ? OBSERVATION_ID : removedSource],
+            reasonCode: "suspect",
+          })),
+        );
+      return original(input, init);
+    });
+    const user = userEvent.setup();
+    renderApp();
+
+    // Sources appear by name, never by their identifier.
+    expect(await screen.findAllByText("Roof logger")).toHaveLength(25);
+    expect(screen.queryByText(OBSERVATION_ID)).not.toBeInTheDocument();
+    const paging = within(
+      screen.getByRole("navigation", { name: "Pages of findings" }),
+    );
+    expect(paging.getByText("Page 1 of 2")).toBeVisible();
+    expect(paging.getByRole("button", { name: "Back" })).toBeDisabled();
+
+    await user.click(paging.getByRole("button", { name: "Next" }));
+    expect(paging.getByText("Page 2 of 2")).toBeVisible();
+    expect(paging.getByRole("button", { name: "Next" })).toBeDisabled();
+    expect(screen.getAllByText("Roof logger")).toHaveLength(1);
+    expect(screen.getByText("Unknown data source")).toBeVisible();
+    expect(screen.queryByText(removedSource)).not.toBeInTheDocument();
+  });
+
+  it("loads interval coverage and selects the stored version of a flagged reading", async () => {
+    const original = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input: string, init?: RequestInit) => {
+      const url = new URL(input, "http://localhost");
+      if (url.pathname.endsWith("/data-quality/review")) {
+        return Response.json({
+          expectedIntervalMillis: 300000,
+          expectedIntervals: 4,
+          measuredIntervals: 3,
+          observations: [
+            {
+              id: OBSERVATION_ID,
+              version: 3,
+              measuredAtEpochMillis: 1700000000000,
+              sourceReference: "logger",
+              generationPowerWatts: 4500,
+            },
+          ],
+        });
+      }
+      if (url.pathname.endsWith("/data-quality")) {
+        return Response.json([
+          {
+            kind: "suspect_observation",
+            startEpochMillis: 1700000000000,
+            endEpochMillis: 1700000300000,
+            sourceReferences: ["logger"],
+            reasonCode: "suspect",
+          },
+        ]);
+      }
+      return original(input, init);
+    });
+    const user = userEvent.setup();
+    renderApp();
+    expect(await screen.findByText("1 missing interval")).toBeVisible();
+    await user.click(await screen.findByRole("button", { name: "Review" }));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Observation ID")).toHaveValue(
+        OBSERVATION_ID,
+      ),
+    );
+    expect(screen.getByLabelText("Expected version")).toHaveValue(3);
+  });
+
   it("submits a correction and shows the reconciliation indicator", async () => {
     const user = userEvent.setup();
     renderApp();
     await screen.findByRole("heading", { name: "Data quality" });
+    await user.click(screen.getByText("Correct or delete a reading"));
     await user.type(screen.getByLabelText("Observation ID"), OBSERVATION_ID);
     await user.type(screen.getByLabelText("Expected version"), "3");
     await user.type(screen.getByLabelText("Reason"), "Sensor recalibrated");
@@ -135,6 +235,7 @@ describe("DataQualityPage", () => {
     const user = userEvent.setup();
     renderApp();
     await screen.findByRole("heading", { name: "Data quality" });
+    await user.click(screen.getByText("Correct or delete a reading"));
     await user.type(screen.getByLabelText("Observation ID"), OBSERVATION_ID);
     await user.type(screen.getByLabelText("Expected version"), "999");
     await user.type(screen.getByLabelText("Reason"), "Sensor recalibrated");
@@ -150,9 +251,9 @@ describe("DataQualityPage", () => {
     const user = userEvent.setup();
     renderApp();
     await screen.findByRole("heading", { name: "Data quality" });
-    await user.click(screen.getByRole("link", { name: "Charts" }));
+    await user.click(screen.getByRole("link", { name: "System data" }));
     expect(
-      await screen.findByRole("heading", { name: "Historical charts" }),
+      await screen.findByRole("heading", { name: "System data" }),
     ).toBeVisible();
   });
 });

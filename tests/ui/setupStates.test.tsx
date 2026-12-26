@@ -2,12 +2,14 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactElement } from "react";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, Route, Routes } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SetupChecklist } from "@/features/systemSetup";
 import { DashboardPage } from "@/pages/DashboardPage";
-import { StatisticsPage, SystemsPage } from "@/pages/ReportingPages";
+import { StatisticsPage } from "@/pages/StatisticsPage";
+import { SystemLayoutPage } from "@/pages/SystemLayoutPage";
+import { SystemsPage } from "@/pages/SystemsPage";
 import i18n from "@/shared/lib/i18n";
 
 const accountId = "019505c8-7c85-7f0b-9bc3-2a3c4d5e6f70";
@@ -262,6 +264,40 @@ describe("setup checklist", () => {
         "href",
         `/systems/${systemId}/settings/${section}`,
       );
+  });
+
+  it("appears on the plant data tab only", async () => {
+    installBackend({
+      items: withItems({
+        key: "tariff",
+        state: "optional",
+        reason: "tariff_missing",
+      }),
+    });
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider
+        client={
+          new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        }
+      >
+        <MemoryRouter initialEntries={[`/systems/${systemId}`]}>
+          <Routes>
+            <Route element={<SystemLayoutPage />} path="/systems/:systemId">
+              <Route element={<p>plant data</p>} index />
+              <Route element={<p>quality</p>} path="data-quality" />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(
+      await screen.findByRole("list", { name: "Finish setting up" }),
+    ).toBeVisible();
+    await user.click(screen.getByRole("link", { name: "Data quality" }));
+    expect(screen.getByText("quality")).toBeVisible();
+    expect(screen.queryByText("Finish setting up")).not.toBeInTheDocument();
   });
 
   it("is hidden once every item is done", async () => {

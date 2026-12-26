@@ -58,7 +58,7 @@ test("boots the browser application from runtime configuration", async ({
   ]) {
     await expect(page.getByText(label, { exact: true }).first()).toBeVisible();
   }
-  expect((await page.locator("aside").boundingBox())?.width).toBe(252);
+  expect((await page.locator("aside").boundingBox())?.width).toBe(224);
   await expect(page.locator("html")).toHaveAttribute("lang", /^(de|en)$/);
 });
 

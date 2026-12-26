@@ -51,6 +51,9 @@ impl Resolution {
 }
 
 /// One accepted observation reduced to the columns aggregates need.
+///
+/// Columns that may be empty have to be read as `Option<i64>`: `SQLite` turns a
+/// missing value read as a plain `i64` into zero instead of an error.
 #[derive(Clone, Copy, Debug)]
 struct Sample {
     measured_at: i64,
@@ -72,9 +75,9 @@ struct Bucket {
     start: i64,
     end: i64,
     generation_energy_wh: i64,
-    consumption_energy_wh: i64,
-    /// Grid sums stay absent until a sample reports them: a system without a
-    /// grid meter imported an unknown amount, not zero.
+    /// Consumption and grid sums stay absent until a sample reports them: a
+    /// system without a meter consumed and imported an unknown amount, not zero.
+    consumption_energy_wh: Option<i64>,
     grid_import_energy_wh: Option<i64>,
     grid_export_energy_wh: Option<i64>,
     minimum_temperature: Option<i64>,
@@ -97,8 +100,11 @@ impl Bucket {
     fn accept(&mut self, sample: Sample) {
         self.points += 1;
         self.generation_energy_wh += sample.generation_energy_wh.unwrap_or_default();
-        self.consumption_energy_wh += sample.consumption_energy_wh.unwrap_or_default();
         self.quality_flags |= sample.quality_flags;
+        add(
+            &mut self.consumption_energy_wh,
+            sample.consumption_energy_wh,
+        );
         add(
             &mut self.grid_import_energy_wh,
             sample.grid_import_energy_wh,
@@ -138,8 +144,8 @@ impl Bucket {
     fn merge(&mut self, later: &Self) {
         self.points += later.points;
         self.generation_energy_wh += later.generation_energy_wh;
-        self.consumption_energy_wh += later.consumption_energy_wh;
         self.quality_flags |= later.quality_flags;
+        add(&mut self.consumption_energy_wh, later.consumption_energy_wh);
         add(&mut self.grid_import_energy_wh, later.grid_import_energy_wh);
         add(&mut self.grid_export_energy_wh, later.grid_export_energy_wh);
         self.minimum_temperature = extreme(
@@ -465,7 +471,12 @@ async fn rebuild_run(
     .fetch_optional(&mut *connection)
     .await
     .map_err(|_| AggregationError::Unavailable)?
-    .map(|row| (row.try_get("first").ok(), row.try_get("last").ok()));
+    .map(|row| {
+        (
+            row.try_get("first").ok().flatten(),
+            row.try_get("last").ok().flatten(),
+        )
+    });
     let (Some(Some(first)), Some(Some(last))) = (
         pending.map(|(first, _)| first),
         pending.map(|(_, last)| last),
@@ -491,7 +502,7 @@ pub struct QuarterHour {
     pub start: i64,
     pub end: i64,
     pub generation_energy_wh: i64,
-    pub consumption_energy_wh: i64,
+    pub consumption_energy_wh: Option<i64>,
     pub grid_import_energy_wh: Option<i64>,
     pub grid_export_energy_wh: Option<i64>,
     pub battery_energy_delta_wh: Option<i64>,
@@ -600,9 +611,9 @@ async fn plant_samples(
         rows.iter()
             .map(|row| Sample {
                 measured_at: row.get("measured_at"),
-                generation_power_watts: row.try_get("generation_power_watts").ok(),
-                generation_energy_wh: row.try_get("generation_energy_wh").ok(),
-                consumption_energy_wh: row.try_get("consumption_energy_wh").ok(),
+                generation_power_watts: row.try_get("generation_power_watts").ok().flatten(),
+                generation_energy_wh: row.try_get("generation_energy_wh").ok().flatten(),
+                consumption_energy_wh: row.try_get("consumption_energy_wh").ok().flatten(),
                 grid_import_energy_wh: row.try_get("grid_import_energy_wh").ok().flatten(),
                 grid_export_energy_wh: row.try_get("grid_export_energy_wh").ok().flatten(),
                 temperature_millidegrees_c: row
@@ -619,10 +630,14 @@ async fn plant_samples(
 
 /// Collects one sample series per metered string and per inverter above them.
 ///
-/// Only a string's power channels count: channels in watts that are averaged
-/// over a period. The energy a bucket needs is that power held for one
-/// reporting interval, which is the same integration the plant-wide columns
-/// already represent.
+/// Only DC power channels count: channels in watts that are averaged over a
+/// period. The energy a bucket needs is that power held for one reporting
+/// interval, which is the same integration the plant-wide columns already
+/// represent.
+///
+/// A channel is bound either to a string or to the tracker it was measured at.
+/// Both add to their inverter. A tracker's power is not split among the
+/// strings connected to it, because several of them may share one tracker.
 #[cfg(feature = "sqlite")]
 async fn metered_scopes(
     connection: &mut sqlx::SqliteConnection,
@@ -632,7 +647,18 @@ async fn metered_scopes(
     interval_millis: i64,
 ) -> Result<Vec<(&'static str, Vec<u8>, Vec<Sample>)>, AggregationError> {
     let rows = sqlx::query(
-        "SELECT c.target_id AS string_id,p.inverter_id AS inverter_id,h.measured_at AS measured_at,         SUM(v.integer_value) AS power,MAX(h.quality_flags) AS quality_flags          FROM telemetry_hot_extended_values v          JOIN telemetry_hot h ON h.observation_id=v.observation_id          JOIN channel_definitions c ON c.id=v.channel_id          JOIN pv_strings p ON p.id=c.target_id          WHERE h.system_id=? AND h.measured_at>=? AND h.measured_at<?          AND c.lifecycle='active' AND c.target_kind='string'          AND c.unit='W' AND c.aggregation='mean'          GROUP BY c.target_id,h.measured_at ORDER BY c.target_id,h.measured_at",
+        "SELECT p.id AS string_id,COALESCE(p.inverter_id,t.inverter_id) AS inverter_id,\
+         h.measured_at AS measured_at,SUM(v.integer_value) AS power,\
+         MAX(h.quality_flags) AS quality_flags \
+         FROM telemetry_hot_extended_values v \
+         JOIN telemetry_hot h ON h.observation_id=v.observation_id \
+         JOIN channel_definitions c ON c.id=v.channel_id \
+         LEFT JOIN pv_strings p ON c.target_kind='string' AND p.id=c.target_id \
+         LEFT JOIN inverter_trackers t ON c.target_kind='tracker' AND t.id=c.target_id \
+         WHERE h.system_id=? AND h.measured_at>=? AND h.measured_at<? \
+         AND c.lifecycle='active' AND c.unit='W' AND c.aggregation='mean' \
+         AND (p.id IS NOT NULL OR t.id IS NOT NULL) \
+         GROUP BY c.target_id,h.measured_at ORDER BY c.target_id,h.measured_at",
     )
     .bind(system.to_vec())
     .bind(start)
@@ -644,7 +670,7 @@ async fn metered_scopes(
     let mut strings: BTreeMap<Vec<u8>, Vec<Sample>> = BTreeMap::new();
     let mut inverters: BTreeMap<Vec<u8>, BTreeMap<i64, Sample>> = BTreeMap::new();
     for row in &rows {
-        let string_id: Vec<u8> = row.get("string_id");
+        let string_id: Option<Vec<u8>> = row.get("string_id");
         let inverter_id: Vec<u8> = row.get("inverter_id");
         let measured_at: i64 = row.get("measured_at");
         let power: Option<i64> = row.try_get("power").ok().flatten();
@@ -660,7 +686,9 @@ async fn metered_scopes(
             battery_energy_wh: None,
             quality_flags: row.try_get("quality_flags").unwrap_or_default(),
         };
-        strings.entry(string_id).or_default().push(sample);
+        if let Some(string_id) = string_id {
+            strings.entry(string_id).or_default().push(sample);
+        }
         let bucket = inverters.entry(inverter_id).or_default();
         let merged = bucket.entry(measured_at).or_insert(Sample {
             measured_at,
@@ -938,11 +966,21 @@ async fn rebuild_lifetime(
          calculated_at=excluded.calculated_at",
     )
     .bind(blob.to_vec())
-    .bind(observed.try_get::<i64, _>("first").ok())
-    .bind(observed.try_get::<i64, _>("last").ok())
-    .bind(totals.try_get::<i64, _>("generation").ok())
-    .bind(totals.try_get::<i64, _>("consumption").ok())
-    .bind(observed.try_get::<i64, _>("peak").ok())
+    .bind(observed.try_get::<Option<i64>, _>("first").ok().flatten())
+    .bind(observed.try_get::<Option<i64>, _>("last").ok().flatten())
+    .bind(
+        totals
+            .try_get::<Option<i64>, _>("generation")
+            .ok()
+            .flatten(),
+    )
+    .bind(
+        totals
+            .try_get::<Option<i64>, _>("consumption")
+            .ok()
+            .flatten(),
+    )
+    .bind(observed.try_get::<Option<i64>, _>("peak").ok().flatten())
     .bind(coverage)
     .bind(calculated_at)
     .bind(

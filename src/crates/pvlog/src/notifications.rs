@@ -9,16 +9,21 @@ use pvlog_storage::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 #[derive(Clone, Debug)]
 pub struct ManagementNotificationApi {
     target: DatabaseTarget,
+    webhook_encryption_key: [u8; 32],
 }
 
 impl ManagementNotificationApi {
     #[must_use]
-    pub const fn new(target: DatabaseTarget) -> Self {
-        Self { target }
+    pub fn new(target: DatabaseTarget, webhook_encryption_key: [u8; 32]) -> Self {
+        Self {
+            target,
+            webhook_encryption_key,
+        }
     }
 
     // A storage engine that is not compiled in is unavailable.
@@ -75,6 +80,13 @@ struct AlertInput {
     condition: Value,
     #[serde(default)]
     system_id: Option<SystemId>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WebhookInput {
+    endpoint: String,
+    events: Vec<String>,
 }
 
 #[async_trait]
@@ -171,19 +183,70 @@ impl NotificationApiUseCases for ManagementNotificationApi {
 
     async fn create_webhook(
         &self,
-        _account_id: AccountId,
-        _input: Value,
+        account_id: AccountId,
+        input: Value,
     ) -> Result<Value, NotificationApiError> {
-        Err(NotificationApiError::Unavailable)
+        let input: WebhookInput =
+            serde_json::from_value(input).map_err(|_| NotificationApiError::Invalid)?;
+        if input.endpoint.trim().is_empty()
+            || !(input.endpoint.starts_with("https://") || input.endpoint.starts_with("http://"))
+            || input.events.is_empty()
+        {
+            return Err(NotificationApiError::Invalid);
+        }
+        let now = now();
+        let challenge = Uuid::new_v4().to_string();
+        let digest = *blake3::hash(challenge.as_bytes()).as_bytes();
+        let id = WebhookSubscriptionId::new();
+        let record = WebhookSubscriptionRecord {
+            id,
+            name: format!("Webhook {id}"),
+            endpoint_url: input.endpoint.clone(),
+            state: "pending_verification".to_owned(),
+            event_types: json!(input.events),
+            encryption_key_id: "webhook-v1".to_owned(),
+            encrypted_signing_secret: self.webhook_encryption_key.to_vec(),
+            verification_digest: Some(digest.to_vec()),
+            created_at: now,
+            updated_at: now,
+        };
+        self.repository(account_id)?
+            .save_webhook(&record)
+            .await
+            .map_err(|_| NotificationApiError::Unavailable)?;
+        Ok(json!({
+            "id": record.id,
+            "endpoint": record.endpoint_url,
+            "events": input.events,
+            "state": record.state,
+            "challenge": challenge,
+        }))
     }
 
     async fn verify_webhook(
         &self,
-        _account_id: AccountId,
-        _id: WebhookSubscriptionId,
-        _challenge: String,
+        account_id: AccountId,
+        id: WebhookSubscriptionId,
+        challenge: String,
     ) -> Result<Value, NotificationApiError> {
-        Err(NotificationApiError::Unavailable)
+        let repository = self.repository(account_id)?;
+        let mut record = repository
+            .webhook(id)
+            .await
+            .map_err(|_| NotificationApiError::Unavailable)?
+            .ok_or(NotificationApiError::NotFound)?;
+        let digest = *blake3::hash(challenge.as_bytes()).as_bytes();
+        if record.verification_digest.as_deref() != Some(digest.as_slice()) {
+            return Err(NotificationApiError::Invalid);
+        }
+        "active".clone_into(&mut record.state);
+        record.verification_digest = None;
+        record.updated_at = now();
+        repository
+            .save_webhook(&record)
+            .await
+            .map_err(|_| NotificationApiError::Unavailable)?;
+        Ok(webhook_response(&record))
     }
 
     async fn delete_webhook(

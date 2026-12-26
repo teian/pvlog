@@ -2,6 +2,8 @@ name: pvlog
 
 x-runtime-environment: &runtime-environment
   PVLOG_ENVIRONMENT: production
+  # Container log collectors expect JSON lines.
+  PVLOG_CONTAINER: "1"
   PVLOG_HTTP__BIND: 0.0.0.0:8080
   PVLOG_HTTP__PUBLIC_BASE_URL: ${PVLOG_PUBLIC_BASE_URL}
   PVLOG_HTTP__SECURE_COOKIES: "true"

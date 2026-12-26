@@ -60,7 +60,7 @@ describe("route permission mapping", () => {
     render(<App runtimeConfig={runtimeConfig} />);
 
     expect(
-      await screen.findByRole("heading", { name: "All Systems" }),
+      await screen.findByRole("heading", { name: "Systems" }),
     ).toBeVisible();
     // The name now appears in the sidebar as well as the table, so the
     // assertion names the table cell it actually cares about.

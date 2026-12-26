@@ -28,7 +28,8 @@ export function DismissedProposals({
             {t("discovery.dismissedItem", {
               name:
                 proposal.reportedName ??
-                t("discovery.inverterTitle", {
+                t(`discovery.deviceTitle`, {
+                  kind: t(`equipment.kinds.${proposal.kind}`),
                   serial: proposal.deviceSerial,
                 }),
             })}

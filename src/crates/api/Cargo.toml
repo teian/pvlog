@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 async-trait.workspace = true
 axum.workspace = true
+base64.workspace = true
 flate2.workspace = true
 opentelemetry.workspace = true
 pvlog-application = { version = "0.1.0", path = "../application" }
@@ -141,3 +142,7 @@ workspace = true
 [[test]]
 name = "history-import-endpoints"
 path = "../../../tests/rust/api/history_import_endpoints.rs"
+
+[[test]]
+name = "device-schema-endpoints"
+path = "../../../tests/rust/api/device_schema_endpoints.rs"

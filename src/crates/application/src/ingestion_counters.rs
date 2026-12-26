@@ -4,6 +4,7 @@
 //! instead of, or in addition to, the energy of the last interval. The interval
 //! is then the difference to the counter the same source reported before.
 
+use crate::read_generation_counter;
 use pvlog_domain::{CanonicalObservation, EnergyReading, QualityFlags, WattHours};
 
 /// Lifetime counters the same source reported most recently before a reading.
@@ -38,13 +39,17 @@ pub const fn counter_step(previous: Option<i64>, current: i64) -> CounterStep {
 ///
 /// Supplied interval energy is never replaced. Nothing is derived across a
 /// reset or without a predecessor, because the energy of that interval is
-/// unknown rather than zero; a reset is flagged on the reading.
+/// unknown rather than zero; a reset is flagged on the reading. A generation
+/// counter of zero was not read and says nothing.
 pub fn derive_counter_energy(observation: &mut CanonicalObservation, baseline: CounterBaseline) {
     let mut flags = observation.quality;
     for (lifetime, previous, interval) in [
         (
-            observation.values.generation_lifetime,
-            baseline.generation_lifetime_wh,
+            observation
+                .values
+                .generation_lifetime
+                .filter(|lifetime| lifetime.value() > 0),
+            read_generation_counter(baseline.generation_lifetime_wh),
             &mut observation.values.generation_energy,
         ),
         (

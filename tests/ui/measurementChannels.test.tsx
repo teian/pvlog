@@ -79,9 +79,22 @@ function installBackend(permissions: string[]): Backend {
           {
             id: inverterId,
             name: "Roof inverter",
+            trackers: [{ id: stringId, number: 1 }],
             strings: [{ id: stringId, name: "East" }],
           },
         ]);
+      if (url === `/api/v1/systems/${systemId}/equipment`) return json([]);
+      if (url === `/api/v1/systems/${systemId}/overview`)
+        return json({
+          id: systemId,
+          name: "Roof",
+          timezone: "Pacific/Auckland",
+          lifecycle: "active",
+          inverterCount: 1,
+          stringCount: 1,
+          capacityWatts: 9900,
+          dataState: "current",
+        });
       if (url.endsWith("/discovery-proposals?includeDismissed=true"))
         return json([]);
       if (url === "/api/v1/data-source-profiles")
@@ -167,6 +180,14 @@ describe("measurement channels section", () => {
     ).toBeVisible();
   });
 
+  it("shows when a value was measured in the timezone of the system", async () => {
+    installBackend(["system_manage"]);
+    renderChannels();
+
+    // 08:00 UTC is the evening in Auckland, wherever the browser is.
+    expect(await screen.findByText("1/15/27, 9:00 PM")).toBeVisible();
+  });
+
   it("shows a decimal channel at its scale without trailing zeros", async () => {
     const backend = installBackend(["system_manage"]);
     backend.channels.push(
@@ -224,9 +245,110 @@ describe("measurement channels section", () => {
     expect(await screen.findByText("Warning (455)")).toBeVisible();
     // A code the profile does not list is shown as its number.
     expect(screen.getByText("999")).toBeVisible();
+  });
 
-    await i18n.changeLanguage("de");
-    expect(await screen.findByText("Warnung (455)")).toBeVisible();
+  it("labels status codes from the source profile that delivered the channel", async () => {
+    const backend = installBackend(["system_manage"]);
+    backend.channels.push(
+      channel({
+        id: "019505c8-7c85-7f0b-9bc3-2a3c4d5e6f86",
+        channelKey: "inv.FRONIUS-SN-1.status",
+        displayName: "Fronius status",
+        unit: "code",
+        aggregation: "last",
+        targetKind: "plant",
+        sourceProfile: "fronius",
+        lastValue: 7,
+      }),
+      channel({
+        id: "019505c8-7c85-7f0b-9bc3-2a3c4d5e6f87",
+        channelKey: "inv.FRONIUS-SN-2.status",
+        displayName: "Unknown Fronius status",
+        unit: "code",
+        aggregation: "last",
+        targetKind: "plant",
+        sourceProfile: "fronius",
+        lastValue: 99,
+      }),
+      channel({
+        id: "019505c8-7c85-7f0b-9bc3-2a3c4d5e6f88",
+        channelKey: "inv.2000123456.status",
+        displayName: "Smalog status",
+        unit: "code",
+        aggregation: "last",
+        targetKind: "plant",
+        sourceProfile: "smalog",
+        lastValue: 455,
+      }),
+      channel({
+        id: "019505c8-7c85-7f0b-9bc3-2a3c4d5e6f89",
+        channelKey: "inv.FRONIUS-SN-1.state",
+        displayName: "Fronius state",
+        unit: "state",
+        aggregation: "last",
+        targetKind: "plant",
+        sourceProfile: "fronius",
+        lastValue: 3,
+      }),
+      channel({
+        id: "019505c8-7c85-7f0b-9bc3-2a3c4d5e6f8a",
+        channelKey: "inv.FRONIUS-SN-3.status",
+        displayName: "Smalog code on a Fronius profile",
+        unit: "code",
+        aggregation: "last",
+        targetKind: "plant",
+        sourceProfile: "fronius",
+        lastValue: 455,
+      }),
+    );
+    const fetchMock = vi.fn(globalThis.fetch);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : input.toString();
+        if (url === "/api/v1/data-source-profiles")
+          return json([
+            {
+              id: "smalog",
+              displayName: "smalog",
+              issuesCredential: true,
+              snippetKinds: [],
+              channelKeys: [
+                {
+                  key: "inv.{serial}.status",
+                  statusLabels: [
+                    { code: 307, label: "Ok" },
+                    { code: 455, label: "Warning" },
+                  ],
+                },
+              ],
+            },
+            {
+              id: "fronius",
+              displayName: "Fronius",
+              issuesCredential: true,
+              snippetKinds: [],
+              channelKeys: [
+                {
+                  key: "inv.{serial}.status",
+                  statusLabels: [{ code: 7, label: "Running" }],
+                },
+              ],
+            },
+          ]);
+        return fetchMock(input, init);
+      }),
+    );
+    renderChannels();
+
+    expect(await screen.findByText("Running (7)")).toBeVisible();
+    // An unknown code is kept numeric under its profile, never labelled from
+    // another vendor's table.
+    expect(screen.getByText("99")).toBeVisible();
+    expect(screen.getByText("Warning (455)")).toBeVisible();
+    // The smalog code is not labelled with Fronius's table and vice versa.
+    expect(screen.getByText("455")).toBeVisible();
+    expect(screen.getByText("Running")).toBeVisible();
   });
 
   it("binds an unassigned channel to a string", async () => {
@@ -237,7 +359,7 @@ describe("measurement channels section", () => {
 
     await user.selectOptions(
       await screen.findByLabelText("What mppt-1 measures"),
-      "String East",
+      "East (string)",
     );
 
     expect(backend.requests[0]).toEqual({

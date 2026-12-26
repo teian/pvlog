@@ -60,5 +60,7 @@ test("collapses the brand panel on a narrow viewport", async ({ page }) => {
   await expect(
     page.getByRole("heading", { level: 1, name: "Sign in" }),
   ).toBeVisible();
-  await expect(page.getByRole("button", { name: "Sign in" })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Sign in", exact: true }),
+  ).toBeVisible();
 });

@@ -3,6 +3,7 @@ import type { DataSource } from "@/entities/dataSource";
 import { DataSourceConfirmButton } from "@/features/dataSources/components/DataSourceConfirmButton";
 import { DataSourceStateBadge } from "@/features/dataSources/components/DataSourceStateBadge";
 import { Button, Input, TableCell, TableRow } from "@/shared/components";
+import { formatInstant } from "@/shared/lib/format";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -14,24 +15,22 @@ export interface DataSourceRowActions {
   sendTest: (id: string) => void;
 }
 
-/** Shows one data source with its state and, when allowed, its actions. @param props - The source, whether it may only be viewed, whether a request is running, and the actions. @returns A table row. */
+/** Shows one data source with its state and, when allowed, its actions. @param props - The source, the timezone of its system, whether it may only be viewed, whether a request is running, and the actions. @returns A table row. */
 export function DataSourceRow({
   dataSource,
+  timezone,
   readOnly,
   busy,
   actions,
 }: {
   dataSource: DataSource;
+  timezone: string | undefined;
   readOnly: boolean;
   busy: boolean;
   actions: DataSourceRowActions;
 }) {
   const { t, i18n } = useTranslation();
   const [name, setName] = useState<string>();
-  const time = new Intl.DateTimeFormat(i18n.language, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  });
   const profile = t(`dataSources.profiles.${dataSource.profile}.name`, {
     defaultValue: dataSource.profile,
   });
@@ -74,7 +73,11 @@ export function DataSourceRow({
       <TableCell>
         {dataSource.lastReadingAtEpochMillis === null
           ? t("dataSources.noReading")
-          : time.format(dataSource.lastReadingAtEpochMillis)}
+          : formatInstant(
+              dataSource.lastReadingAtEpochMillis,
+              i18n.language,
+              timezone,
+            )}
       </TableCell>
       {readOnly ? null : (
         <TableCell>

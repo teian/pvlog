@@ -12,6 +12,7 @@ Documentation version: 1.0
 - [smalog export and column mapping](guides/smalog-export.md)
 - [SBFspot push service](guides/sbfspot-push-service.md)
 - [Equipment catalog and custom equipment](guides/equipment-catalog.md)
+- [Device schemas](guides/device-schemas.md)
 - [PV yield forecasting and performance](guides/pv-yield-forecasting.md)
 - [API and domain reference](reference/api-domain-reference.md)
 - [PVOutput field mapping](reference/pvoutput-field-mapping.md)

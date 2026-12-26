@@ -10,7 +10,12 @@ import {
   useSourceProfiles,
   type DataSourceConfiguration,
 } from "@/entities/dataSource";
+import {
+  useEquipment,
+  useInverters,
+} from "@/features/systemManagement/hooks/useSystemManagement";
 import { DataSourceCreateForm } from "@/features/dataSources/components/DataSourceCreateForm";
+import { useSystemTimezone } from "@/features/reporting";
 import { DataSourceRow } from "@/features/dataSources/components/DataSourceRow";
 import { HistoryImportPanel } from "@/features/dataSources/components/HistoryImportPanel";
 import {
@@ -44,8 +49,11 @@ export function DataSourceManager({
   readOnly: boolean;
 }) {
   const { t } = useTranslation();
+  const inverters = useInverters(systemId);
+  const equipment = useEquipment(systemId);
   const sources = useDataSources(systemId, STATE_REFRESH_INTERVAL_MILLIS);
   const profiles = useSourceProfiles();
+  const timezone = useSystemTimezone(systemId);
   // The key lives in this component's memory only and is dropped on close.
   const [configuration, setConfiguration] =
     useState<DataSourceConfiguration | null>(null);
@@ -82,6 +90,16 @@ export function DataSourceManager({
       <p className="text-sm text-muted-foreground">
         {t("dataSources.description")}
       </p>
+      {readOnly || !profiles.data ? null : (
+        <DataSourceCreateForm
+          failed={create.isError}
+          onSubmit={(input) => {
+            create.mutate(input);
+          }}
+          pending={create.isPending}
+          profiles={profiles.data}
+        />
+      )}
       {sources.data.length === 0 ? (
         <Alert>
           <AlertTitle>{t("dataSources.empty.title")}</AlertTitle>
@@ -123,6 +141,7 @@ export function DataSourceManager({
                 dataSource={dataSource}
                 key={dataSource.id}
                 readOnly={readOnly}
+                timezone={timezone}
               />
             ))}
           </TableBody>
@@ -147,16 +166,38 @@ export function DataSourceManager({
           {t("dataSources.testSent")}
         </p>
       ) : null}
-      {readOnly || !profiles.data ? null : (
-        <DataSourceCreateForm
-          failed={create.isError}
-          onSubmit={(input) => {
-            create.mutate(input);
-          }}
-          pending={create.isPending}
-          profiles={profiles.data}
-        />
-      )}
+      <div className="flex flex-col gap-2">
+        <h3 className="text-sm font-semibold">{t("tabsDesign.devices")}</h3>
+        {inverters.data?.map((device) => (
+          <div key={device.id} className="rounded-md border px-3 py-2">
+            <strong className="text-sm">{device.name}</strong>
+            <p className="text-xs text-muted-foreground">
+              {[
+                device.serialReference,
+                `${device.trackers.length} MPPT`,
+                t("reporting.systems.strings", {
+                  count: device.strings.length,
+                }),
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </p>
+          </div>
+        ))}
+        {equipment.data?.map((device) => (
+          <div key={device.id} className="rounded-md border px-3 py-2">
+            <strong className="text-sm">{device.name}</strong>
+            <p className="text-xs text-muted-foreground">
+              {[
+                device.serialReference,
+                t(`channels.targets.${device.kind}`, { name: device.name }),
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </p>
+          </div>
+        ))}
+      </div>
       <Dialog
         onOpenChange={(open) => {
           if (!open) setConfiguration(null);

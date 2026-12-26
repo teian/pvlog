@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 argon2.workspace = true
 async-trait.workspace = true
+base64.workspace = true
 blake3.workspace = true
 chacha20poly1305.workspace = true
 chrono-tz.workspace = true
@@ -16,6 +17,7 @@ chrono.workspace = true
 openidconnect.workspace = true
 oauth2.workspace = true
 pvlog-domain = { version = "0.1.0", path = "../domain" }
+ring.workspace = true
 secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -173,3 +175,7 @@ workspace = true
 [[test]]
 name = "pvoutput-import"
 path = "../../../tests/rust/application/pvoutput_import.rs"
+
+[[test]]
+name = "device-schemas"
+path = "../../../tests/rust/application/device_schemas.rs"

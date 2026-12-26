@@ -10,6 +10,11 @@ import {
   CardHeader,
   CardTitle,
 } from "@/shared/components";
+import {
+  formatNumber,
+  formatPercent,
+  MISSING_VALUE,
+} from "@/shared/lib/format";
 import { Link } from "react-router";
 import { useTranslation } from "react-i18next";
 
@@ -18,6 +23,7 @@ export interface ForecastCompletenessPanelProps {
   /** Effective readiness response, when loaded. */ completeness?: ForecastInputCompleteness;
   /** Whether the resource is loading. */ loading: boolean;
   /** Whether the resource failed. */ error: boolean;
+  /** System whose equipment is checked. */ systemId: string;
 }
 
 /** Shows actionable forecast-input gaps and effective capacity. @param props - Query state and completeness response. @returns Localized readiness panel. */
@@ -25,8 +31,9 @@ export function ForecastCompletenessPanel({
   completeness,
   loading,
   error,
+  systemId,
 }: ForecastCompletenessPanelProps) {
-  const { t } = useTranslation();
+  const { i18n, t } = useTranslation();
   if (loading) return <Card className="h-44 animate-pulse bg-muted" />;
   if (error || !completeness)
     return (
@@ -61,17 +68,19 @@ export function ForecastCompletenessPanel({
           </Badge>
           <span className="text-sm tabular-nums">
             {coverage === null
-              ? t("forecasting.notAvailable")
+              ? MISSING_VALUE
               : t("forecasting.completeness.capacity", {
-                  included: (
-                    completeness.includedCapacityWatts / 1000
-                  ).toLocaleString(),
-                  total: (
-                    completeness.totalEffectiveCapacityWatts / 1000
-                  ).toLocaleString(),
-                  percent: (coverage * 100).toLocaleString(undefined, {
-                    maximumFractionDigits: 1,
-                  }),
+                  included: formatNumber(
+                    completeness.includedCapacityWatts / 1000,
+                    i18n.language,
+                    2,
+                  ),
+                  total: formatNumber(
+                    completeness.totalEffectiveCapacityWatts / 1000,
+                    i18n.language,
+                    2,
+                  ),
+                  percent: formatPercent(coverage, i18n.language),
                 })}
           </span>
         </div>
@@ -88,7 +97,7 @@ export function ForecastCompletenessPanel({
         )}
         <Link
           className="w-fit text-sm font-medium underline underline-offset-4"
-          to="/administration"
+          to={`/systems/${systemId}/settings/equipment`}
         >
           {t("forecasting.completeness.configureEquipment")}
         </Link>

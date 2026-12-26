@@ -77,6 +77,11 @@ pub trait BrowserSessionUseCases: Send + Sync {
         csrf_token: Option<&SecretString>,
         state_changing: bool,
     ) -> Result<BrowserSessionRecord, BrowserSessionError>;
+    /// Recovers a CSRF proof for the current valid browser session.
+    async fn csrf_for_session(
+        &self,
+        session_token: &SecretString,
+    ) -> Result<SecretString, BrowserSessionError>;
     async fn rotate(
         &self,
         session_token: &SecretString,
@@ -127,7 +132,7 @@ impl BrowserSessionService {
         now: i64,
     ) -> Result<BrowserSession, BrowserSessionError> {
         let session_token = Self::token();
-        let csrf_token = Self::token();
+        let csrf_token = session_csrf_token(&self.digest_key, &session_token);
         let idle_expires_at = now
             .checked_add(i64::from(self.policy.idle_lifetime_seconds) * 1_000)
             .ok_or(BrowserSessionError::Time)?;
@@ -193,12 +198,20 @@ impl BrowserSessionUseCases for BrowserSessionService {
             .map_err(BrowserSessionError::Repository)?
             .ok_or(BrowserSessionError::InvalidSession)?;
         if state_changing
-            && !csrf_token
-                .is_some_and(|token| constant_time_eq(&record.csrf_digest, &self.digest(token)))
+            && !csrf_token.is_some_and(|token| {
+                session_csrf_matches(&self.digest_key, session_token, &record.csrf_digest, token)
+            })
         {
             return Err(BrowserSessionError::InvalidCsrf);
         }
         Ok(record)
+    }
+    async fn csrf_for_session(
+        &self,
+        session_token: &SecretString,
+    ) -> Result<SecretString, BrowserSessionError> {
+        self.authenticate(session_token, None, false).await?;
+        Ok(session_csrf_token(&self.digest_key, session_token))
     }
     async fn rotate(
         &self,
@@ -226,6 +239,31 @@ impl BrowserSessionUseCases for BrowserSessionService {
         }
         Ok(())
     }
+}
+
+/// Derives a session-bound CSRF proof with a separate keyed-hash domain.
+fn session_csrf_token(key: &[u8; 32], session_token: &SecretString) -> SecretString {
+    let digest = blake3::Hasher::new_keyed(key)
+        .update(b"pvlog/csrf/v1\0")
+        .update(session_token.expose_secret().as_bytes())
+        .finalize();
+    SecretString::from(digest.to_hex().to_string())
+}
+
+/// Validates the session-bound proof and still accepts the stored proof of an
+/// existing session issued before recoverable CSRF tokens were introduced.
+#[must_use]
+pub fn session_csrf_matches(
+    key: &[u8; 32],
+    session_token: &SecretString,
+    stored_digest: &[u8; 32],
+    supplied: &SecretString,
+) -> bool {
+    let supplied_digest = blake3::keyed_hash(key, supplied.expose_secret().as_bytes());
+    let recovered = session_csrf_token(key, session_token);
+    let recovered_digest = blake3::keyed_hash(key, recovered.expose_secret().as_bytes());
+    constant_time_eq(stored_digest, supplied_digest.as_bytes())
+        | constant_time_eq(recovered_digest.as_bytes(), supplied_digest.as_bytes())
 }
 
 fn constant_time_eq(left: &[u8; 32], right: &[u8; 32]) -> bool {

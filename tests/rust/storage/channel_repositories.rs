@@ -311,22 +311,24 @@ fn inverter(system_id: SystemId, strings: &[&str]) -> InverterRecord {
         updated_at: 1,
         firmware_version: None,
         firmware_changed_at: None,
+        trackers: Vec::new(),
         strings: strings
             .iter()
             .map(|name| PvStringRecord {
                 id: StringId::new(),
                 inverter_id,
                 name: (*name).to_owned(),
-                panel_count: 10,
+                tracker_number: None,
+                panel_count: Some(10),
                 panel_manufacturer: None,
                 panel_model: None,
-                rated_power_watts: 4_000,
+                rated_power_watts: Some(4_000),
                 module_catalog_entry_id: None,
                 module_catalog_revision: None,
                 value_provenance: EquipmentValueProvenance::Manual,
                 module_specification_snapshot: None,
-                module_peak_power_watts: None,
-                total_peak_power_watts: None,
+                module_peak_power_watts: Some(400),
+                total_peak_power_watts: Some(4_000),
                 orientation_degrees: None,
                 tilt_degrees: None,
                 temperature_coefficient_ppm_per_celsius: None,
@@ -357,6 +359,7 @@ fn registration(key: &str, data_type: &str, unit: &str, scale: i32) -> ChannelRe
         unit: unit.to_owned(),
         scale,
         aggregation: "mean".to_owned(),
+        source_profile: None,
     }
 }
 

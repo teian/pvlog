@@ -66,123 +66,148 @@ export function SharingSettings({
       : null;
   return (
     <div className="flex flex-col gap-6">
-      <Field>
-        <FieldLabel htmlFor="sharing-visibility">
-          {t("sharing.visibility")}
-        </FieldLabel>
-        <select
-          aria-describedby="sharing-visibility-hint"
-          className="h-9 w-fit rounded-md border border-input bg-transparent px-3 text-sm"
-          disabled={disabled}
-          id="sharing-visibility"
-          onChange={(event) => {
-            const visibility = VISIBILITIES.find(
-              (value) => value === event.target.value,
-            );
-            if (visibility)
-              update.mutate({ linkEnabled: state.linkEnabled, visibility });
-          }}
-          value={state.visibility}
-        >
-          {VISIBILITIES.map((value) => (
-            <option key={value} value={value}>
-              {t(`sharing.visibilities.${value}.name`)}
-            </option>
-          ))}
-        </select>
-        <FieldDescription id="sharing-visibility-hint">
-          {t(`sharing.visibilities.${state.visibility}.description`)}
-        </FieldDescription>
-      </Field>
       <Field orientation="horizontal">
         <Switch
-          checked={state.linkEnabled}
+          id="sharing-public"
+          size="sm"
+          checked={state.visibility === "public"}
           disabled={disabled}
-          id="sharing-link"
-          onCheckedChange={(linkEnabled) => {
-            setRotated(false);
-            update.mutate({ linkEnabled });
-          }}
+          onCheckedChange={(checked) =>
+            update.mutate({
+              visibility: checked ? "public" : "private",
+              linkEnabled: state.linkEnabled,
+            })
+          }
         />
-        <FieldLabel htmlFor="sharing-link">{t("sharing.link")}</FieldLabel>
+        <FieldLabel htmlFor="sharing-public">
+          {t("tabsDesign.publicSystem")}
+        </FieldLabel>
       </Field>
-      {link ? (
-        <div className="flex flex-col gap-3">
+      <FieldDescription>{t("tabsDesign.privateSystem")}</FieldDescription>
+      <details className="rounded-md border p-3">
+        <summary className="cursor-pointer font-semibold text-sm">
+          {t("tabsDesign.advancedSharing")}
+        </summary>
+        <div className="mt-3 flex flex-col gap-4">
           <Field>
-            <FieldLabel htmlFor="sharing-link-value">
-              {t("sharing.linkValue")}
+            <FieldLabel htmlFor="sharing-visibility">
+              {t("sharing.visibility")}
             </FieldLabel>
-            <div className="flex gap-2">
-              <Input
-                className="font-mono"
-                id="sharing-link-value"
-                readOnly
-                value={link}
-              />
-              <Button
-                onClick={() => {
-                  void navigator.clipboard.writeText(link).then(() => {
-                    setCopied(true);
-                  });
-                }}
-                type="button"
-                variant="outline"
-              >
-                {copied ? <CheckIcon /> : <CopyIcon />}
-                {copied ? t("sharing.copied") : t("sharing.copy")}
-              </Button>
-            </div>
+            <select
+              aria-describedby="sharing-visibility-hint"
+              className="h-9 w-fit rounded-md border border-input bg-transparent px-3 text-sm"
+              disabled={disabled}
+              id="sharing-visibility"
+              onChange={(event) => {
+                const visibility = VISIBILITIES.find(
+                  (value) => value === event.target.value,
+                );
+                if (visibility)
+                  update.mutate({ linkEnabled: state.linkEnabled, visibility });
+              }}
+              value={state.visibility}
+            >
+              {VISIBILITIES.map((value) => (
+                <option key={value} value={value}>
+                  {t(`sharing.visibilities.${value}.name`)}
+                </option>
+              ))}
+            </select>
+            <FieldDescription id="sharing-visibility-hint">
+              {t(`sharing.visibilities.${state.visibility}.description`)}
+            </FieldDescription>
           </Field>
-          {rotated ? (
-            <p className="text-sm text-muted-foreground" role="status">
-              {t("sharing.rotate.done")}
-            </p>
-          ) : null}
-          {readOnly ? null : (
-            <AlertDialog>
-              <AlertDialogTrigger asChild>
-                <Button
-                  className="self-start"
-                  disabled={update.isPending}
-                  variant="outline"
-                >
-                  {t("sharing.rotate.action")}
-                </Button>
-              </AlertDialogTrigger>
-              <AlertDialogContent>
-                <AlertDialogHeader>
-                  <AlertDialogTitle>
-                    {t("sharing.rotate.title")}
-                  </AlertDialogTitle>
-                  <AlertDialogDescription>
-                    {t("sharing.rotate.description")}
-                  </AlertDialogDescription>
-                </AlertDialogHeader>
-                <AlertDialogFooter>
-                  <AlertDialogCancel>
-                    {t("dataSources.cancel")}
-                  </AlertDialogCancel>
-                  <AlertDialogAction
+          <Field orientation="horizontal">
+            <Switch
+              checked={state.linkEnabled}
+              disabled={disabled}
+              id="sharing-link"
+              onCheckedChange={(linkEnabled) => {
+                setRotated(false);
+                update.mutate({ linkEnabled });
+              }}
+            />
+            <FieldLabel htmlFor="sharing-link">{t("sharing.link")}</FieldLabel>
+          </Field>
+          {link ? (
+            <div className="flex flex-col gap-3">
+              <Field>
+                <FieldLabel htmlFor="sharing-link-value">
+                  {t("sharing.linkValue")}
+                </FieldLabel>
+                <div className="flex gap-2">
+                  <Input
+                    className="font-mono"
+                    id="sharing-link-value"
+                    readOnly
+                    value={link}
+                  />
+                  <Button
                     onClick={() => {
-                      setCopied(false);
-                      update.mutate(
-                        { linkEnabled: true, rotateToken: true },
-                        {
-                          onSuccess: () => {
-                            setRotated(true);
-                          },
-                        },
-                      );
+                      void navigator.clipboard.writeText(link).then(() => {
+                        setCopied(true);
+                      });
                     }}
+                    type="button"
+                    variant="outline"
                   >
-                    {t("sharing.rotate.confirm")}
-                  </AlertDialogAction>
-                </AlertDialogFooter>
-              </AlertDialogContent>
-            </AlertDialog>
-          )}
+                    {copied ? <CheckIcon /> : <CopyIcon />}
+                    {copied ? t("sharing.copied") : t("sharing.copy")}
+                  </Button>
+                </div>
+              </Field>
+              {rotated ? (
+                <p className="text-sm text-muted-foreground" role="status">
+                  {t("sharing.rotate.done")}
+                </p>
+              ) : null}
+              {readOnly ? null : (
+                <AlertDialog>
+                  <AlertDialogTrigger asChild>
+                    <Button
+                      className="self-start"
+                      disabled={update.isPending}
+                      variant="outline"
+                    >
+                      {t("sharing.rotate.action")}
+                    </Button>
+                  </AlertDialogTrigger>
+                  <AlertDialogContent>
+                    <AlertDialogHeader>
+                      <AlertDialogTitle>
+                        {t("sharing.rotate.title")}
+                      </AlertDialogTitle>
+                      <AlertDialogDescription>
+                        {t("sharing.rotate.description")}
+                      </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                      <AlertDialogCancel>
+                        {t("dataSources.cancel")}
+                      </AlertDialogCancel>
+                      <AlertDialogAction
+                        onClick={() => {
+                          setCopied(false);
+                          update.mutate(
+                            { linkEnabled: true, rotateToken: true },
+                            {
+                              onSuccess: () => {
+                                setRotated(true);
+                              },
+                            },
+                          );
+                        }}
+                      >
+                        {t("sharing.rotate.confirm")}
+                      </AlertDialogAction>
+                    </AlertDialogFooter>
+                  </AlertDialogContent>
+                </AlertDialog>
+              )}
+            </div>
+          ) : null}
         </div>
-      ) : null}
+      </details>
       {update.isError ? (
         <p className="text-sm text-destructive" role="alert">
           {t("sharing.errors.save")}

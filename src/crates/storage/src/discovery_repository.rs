@@ -19,9 +19,16 @@ use crate::RoutedSqliteSystem;
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct DiscoveredDeviceRecord {
     pub device_serial: String,
+    /// Kind of device as the source names it; `inverter` when not stated.
+    pub kind: Option<String>,
+    pub manufacturer: Option<String>,
     pub reported_name: Option<String>,
     pub model: Option<String>,
     pub firmware: Option<String>,
+    /// Meter role when the source reported one.
+    pub role: Option<String>,
+    /// Reported battery or device capacity in watt-hours.
+    pub capacity_wh: Option<i64>,
 }
 
 /// The identity a source reported for one of its devices.
@@ -32,12 +39,19 @@ pub struct ReportedDeviceRecord {
     pub device_serial: String,
     /// Kind of device as the source names it; `inverter` when not stated.
     pub kind: Option<String>,
+    pub manufacturer: Option<String>,
     pub family_id: Option<String>,
     pub configured_name: Option<String>,
     pub reported_name: Option<String>,
     pub model: Option<String>,
     pub firmware: Option<String>,
     pub transport: Option<String>,
+    /// Optional rating metadata reported by the source.
+    pub rated_power_watts: Option<i64>,
+    pub capacity_wh: Option<i64>,
+    pub mppt_count: Option<i64>,
+    /// Meter role, for a device of kind `meter`.
+    pub role: Option<String>,
 }
 
 /// The latest identity held for a device, with the times it was reported.
@@ -54,12 +68,19 @@ pub struct DiscoveryProposalRecord {
     pub id: Uuid,
     pub system_id: SystemId,
     pub device_serial: String,
+    /// Kind of device: `inverter`, `meter`, `battery` or `sensor`.
+    pub kind: String,
+    pub manufacturer: Option<String>,
     pub reported_name: Option<String>,
     pub model: Option<String>,
     pub firmware: Option<String>,
+    /// Meter role when the reported identity states one.
+    pub role: Option<String>,
+    /// Battery or device capacity when the reported identity states one.
+    pub capacity_wh: Option<i64>,
     /// `open`, `dismissed` or `adopted`.
     pub state: String,
-    /// The inverter an adopted proposal created.
+    /// The inverter or equipment an adopted proposal created.
     pub inverter_id: Option<Uuid>,
     pub first_seen_at: i64,
     pub last_seen_at: i64,
@@ -149,12 +170,17 @@ where
         identity: ReportedDeviceRecord {
             device_serial: row.get("device_serial"),
             kind: Some(row.get("kind")),
+            manufacturer: row.get("manufacturer"),
             family_id: row.get("family_id"),
             configured_name: row.get("configured_name"),
             reported_name: row.get("reported_name"),
             model: row.get("model"),
             firmware: row.get("firmware"),
             transport: row.get("transport"),
+            rated_power_watts: row.get("ac_power_watts"),
+            capacity_wh: row.get("capacity_watts"),
+            mppt_count: row.get("mppt_count"),
+            role: row.get("role"),
         },
         first_reported_at: row.get("first_reported_at"),
         last_reported_at: row.get("last_reported_at"),
@@ -201,9 +227,13 @@ fn sqlite_proposal(
         system_id: SystemId::from_uuid(uuid(row.get("system_id"))?)
             .map_err(|_| AccountRepositoryError::InvalidStoredValue)?,
         device_serial: row.get("device_serial"),
+        kind: row.get("kind"),
+        manufacturer: row.get("manufacturer"),
         reported_name: row.get("reported_name"),
         model: row.get("model"),
         firmware: row.get("firmware"),
+        role: row.get("role"),
+        capacity_wh: row.get("capacity_watts"),
         state: row.get("state"),
         inverter_id: row
             .get::<Option<Vec<u8>>, _>("inverter_id")
@@ -227,28 +257,39 @@ impl DiscoveryRepository for SqliteDiscoveryRepository {
         validate_identity(device)?;
         let mut writer = self.account.acquire_writer().await?;
         sqlx::query(
-            "INSERT INTO reported_devices (system_id,device_serial,kind,family_id,\
-             configured_name,reported_name,model,firmware,transport,first_reported_at,\
-             last_reported_at) VALUES (?,?,COALESCE(?,'inverter'),?,?,?,?,?,?,?,?) \
+            "INSERT INTO reported_devices (system_id,device_serial,kind,manufacturer,family_id,\
+             configured_name,reported_name,model,firmware,transport,ac_power_watts,capacity_watts,\
+             mppt_count,role,first_reported_at,last_reported_at) \
+             VALUES (?,?,COALESCE(?,'inverter'),?,?,?,?,?,?,?,?,?,?,?,?,?) \
              ON CONFLICT(system_id,device_serial) DO UPDATE SET \
              kind=COALESCE(?,kind),\
+             manufacturer=COALESCE(excluded.manufacturer,manufacturer),\
              family_id=COALESCE(excluded.family_id,family_id),\
              configured_name=COALESCE(excluded.configured_name,configured_name),\
              reported_name=COALESCE(excluded.reported_name,reported_name),\
              model=COALESCE(excluded.model,model),\
              firmware=COALESCE(excluded.firmware,firmware),\
              transport=COALESCE(excluded.transport,transport),\
+             ac_power_watts=COALESCE(excluded.ac_power_watts,ac_power_watts),\
+             capacity_watts=COALESCE(excluded.capacity_watts,capacity_watts),\
+             mppt_count=COALESCE(excluded.mppt_count,mppt_count),\
+             role=COALESCE(excluded.role,role),\
              last_reported_at=excluded.last_reported_at",
         )
         .bind(blob(system_id.as_uuid()))
         .bind(&device.device_serial)
         .bind(device.kind.as_deref())
+        .bind(device.manufacturer.as_deref())
         .bind(device.family_id.as_deref())
         .bind(device.configured_name.as_deref())
         .bind(device.reported_name.as_deref())
         .bind(device.model.as_deref())
         .bind(device.firmware.as_deref())
         .bind(device.transport.as_deref())
+        .bind(device.rated_power_watts)
+        .bind(device.capacity_wh)
+        .bind(device.mppt_count)
+        .bind(device.role.as_deref())
         .bind(now)
         .bind(now)
         .bind(device.kind.as_deref())
@@ -284,8 +325,9 @@ impl DiscoveryRepository for SqliteDiscoveryRepository {
     ) -> Result<Vec<StoredReportedDevice>, AccountRepositoryError> {
         let mut connection = self.account.acquire().await?;
         Ok(sqlx::query(
-            "SELECT device_serial,kind,family_id,configured_name,reported_name,model,firmware,\
-             transport,first_reported_at,last_reported_at FROM reported_devices \
+            "SELECT device_serial,kind,manufacturer,family_id,configured_name,reported_name,\
+             model,firmware,transport,ac_power_watts,capacity_watts,mppt_count,role,\
+             first_reported_at,last_reported_at FROM reported_devices \
              WHERE system_id=? ORDER BY device_serial",
         )
         .bind(blob(system_id.as_uuid()))
@@ -306,16 +348,24 @@ impl DiscoveryRepository for SqliteDiscoveryRepository {
         let mut writer = self.account.acquire_writer().await?;
         sqlx::query(
             "INSERT INTO equipment_discovery_proposals \
-             (id,system_id,device_serial,reported_name,model,firmware,state,\
-              first_seen_at,last_seen_at) \
-             SELECT ?,?,?,?,?,?,'open',?,? WHERE NOT EXISTS (\
+             (id,system_id,device_serial,kind,manufacturer,reported_name,model,firmware,role,\
+              capacity_watts,state,first_seen_at,last_seen_at) \
+             SELECT ?,?,?,COALESCE(?,'inverter'),?,?,?,?,?,?,'open',?,? WHERE NOT EXISTS (\
                SELECT 1 FROM inverters WHERE system_id=? AND serial_reference=? \
+               AND effective_from<=? AND (effective_to IS NULL OR effective_to>?)) \
+             AND NOT EXISTS (\
+               SELECT 1 FROM equipment WHERE system_id=? AND serial_reference=? \
+               AND equipment_kind=COALESCE(?,'inverter') \
                AND effective_from<=? AND (effective_to IS NULL OR effective_to>?)) \
              ON CONFLICT(system_id,device_serial) DO UPDATE SET \
              last_seen_at=excluded.last_seen_at,\
+             kind=COALESCE(excluded.kind,kind),\
+             manufacturer=COALESCE(excluded.manufacturer,manufacturer),\
              reported_name=COALESCE(excluded.reported_name,reported_name),\
              model=COALESCE(excluded.model,model),\
              firmware=COALESCE(excluded.firmware,firmware),\
+             role=COALESCE(excluded.role,role),\
+             capacity_watts=COALESCE(excluded.capacity_watts,capacity_watts),\
              inverter_id=CASE WHEN state='adopted' THEN NULL ELSE inverter_id END,\
              decided_at=CASE WHEN state='adopted' THEN NULL ELSE decided_at END,\
              state=CASE WHEN state='adopted' THEN 'open' ELSE state END",
@@ -323,13 +373,22 @@ impl DiscoveryRepository for SqliteDiscoveryRepository {
         .bind(blob(Uuid::now_v7()))
         .bind(blob(system_id.as_uuid()))
         .bind(&device.device_serial)
+        .bind(device.kind.as_deref())
+        .bind(device.manufacturer.as_deref())
         .bind(device.reported_name.as_deref())
         .bind(device.model.as_deref())
         .bind(device.firmware.as_deref())
+        .bind(device.role.as_deref())
+        .bind(device.capacity_wh)
         .bind(now)
         .bind(now)
         .bind(blob(system_id.as_uuid()))
         .bind(&device.device_serial)
+        .bind(now)
+        .bind(now)
+        .bind(blob(system_id.as_uuid()))
+        .bind(&device.device_serial)
+        .bind(device.kind.as_deref())
         .bind(now)
         .bind(now)
         .execute(writer.connection())
@@ -343,8 +402,9 @@ impl DiscoveryRepository for SqliteDiscoveryRepository {
     ) -> Result<Vec<DiscoveryProposalRecord>, AccountRepositoryError> {
         let mut connection = self.account.acquire().await?;
         sqlx::query(
-            "SELECT id,system_id,device_serial,reported_name,model,firmware,state,inverter_id,\
-             first_seen_at,last_seen_at,decided_at FROM equipment_discovery_proposals \
+            "SELECT id,system_id,device_serial,kind,manufacturer,reported_name,model,firmware,\
+             role,capacity_watts,state,inverter_id,first_seen_at,last_seen_at,decided_at \
+             FROM equipment_discovery_proposals \
              WHERE system_id=? ORDER BY first_seen_at,device_serial",
         )
         .bind(blob(system_id.as_uuid()))
@@ -440,9 +500,13 @@ fn postgres_proposal(
         system_id: SystemId::from_uuid(row.get("system_id"))
             .map_err(|_| AccountRepositoryError::InvalidStoredValue)?,
         device_serial: row.get("device_serial"),
+        kind: row.get("kind"),
+        manufacturer: row.get("manufacturer"),
         reported_name: row.get("reported_name"),
         model: row.get("model"),
         firmware: row.get("firmware"),
+        role: row.get("role"),
+        capacity_wh: row.get("capacity_watts"),
         state: row.get("state"),
         inverter_id: row.get("inverter_id"),
         first_seen_at: row.get("first_seen_at"),
@@ -464,29 +528,39 @@ impl DiscoveryRepository for PostgresDiscoveryRepository {
         let mut connection = self.connection().await?;
         sqlx::query(
             "INSERT INTO account_data.reported_devices AS d (account_id,system_id,device_serial,\
-             kind,family_id,configured_name,reported_name,model,firmware,transport,\
-             first_reported_at,last_reported_at) \
-             VALUES ($1,$2,$3,COALESCE($4,'inverter'),$5,$6,$7,$8,$9,$10,$11,$11) \
+             kind,manufacturer,family_id,configured_name,reported_name,model,firmware,transport,\
+             ac_power_watts,capacity_watts,mppt_count,role,first_reported_at,last_reported_at) \
+             VALUES ($1,$2,$3,COALESCE($4,'inverter'),$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$16) \
              ON CONFLICT(account_id,system_id,device_serial) DO UPDATE SET \
              kind=COALESCE($4,d.kind),\
+             manufacturer=COALESCE(excluded.manufacturer,d.manufacturer),\
              family_id=COALESCE(excluded.family_id,d.family_id),\
              configured_name=COALESCE(excluded.configured_name,d.configured_name),\
              reported_name=COALESCE(excluded.reported_name,d.reported_name),\
              model=COALESCE(excluded.model,d.model),\
              firmware=COALESCE(excluded.firmware,d.firmware),\
              transport=COALESCE(excluded.transport,d.transport),\
+             ac_power_watts=COALESCE(excluded.ac_power_watts,d.ac_power_watts),\
+             capacity_watts=COALESCE(excluded.capacity_watts,d.capacity_watts),\
+             mppt_count=COALESCE(excluded.mppt_count,d.mppt_count),\
+             role=COALESCE(excluded.role,d.role),\
              last_reported_at=excluded.last_reported_at",
         )
         .bind(self.account_id.as_uuid())
         .bind(system_id.as_uuid())
         .bind(&device.device_serial)
         .bind(device.kind.as_deref())
+        .bind(device.manufacturer.as_deref())
         .bind(device.family_id.as_deref())
         .bind(device.configured_name.as_deref())
         .bind(device.reported_name.as_deref())
         .bind(device.model.as_deref())
         .bind(device.firmware.as_deref())
         .bind(device.transport.as_deref())
+        .bind(device.rated_power_watts)
+        .bind(device.capacity_wh)
+        .bind(device.mppt_count)
+        .bind(device.role.as_deref())
         .bind(now)
         .execute(&mut *connection)
         .await?;
@@ -523,8 +597,9 @@ impl DiscoveryRepository for PostgresDiscoveryRepository {
     ) -> Result<Vec<StoredReportedDevice>, AccountRepositoryError> {
         let mut connection = self.connection().await?;
         let rows = sqlx::query(
-            "SELECT device_serial,kind,family_id,configured_name,reported_name,model,firmware,\
-             transport,first_reported_at,last_reported_at FROM account_data.reported_devices \
+            "SELECT device_serial,kind,manufacturer,family_id,configured_name,reported_name,\
+             model,firmware,transport,ac_power_watts,capacity_watts,mppt_count,role,\
+             first_reported_at,last_reported_at FROM account_data.reported_devices \
              WHERE account_id=$1 AND system_id=$2 ORDER BY device_serial",
         )
         .bind(self.account_id.as_uuid())
@@ -545,17 +620,26 @@ impl DiscoveryRepository for PostgresDiscoveryRepository {
         let mut connection = self.connection().await?;
         sqlx::query(
             "INSERT INTO account_data.equipment_discovery_proposals AS p \
-             (account_id,id,system_id,device_serial,reported_name,model,firmware,state,\
-              first_seen_at,last_seen_at) \
-             SELECT $1,$2,$3,$4,$5,$6,$7,'open',$8,$8 WHERE NOT EXISTS (\
+             (account_id,id,system_id,device_serial,kind,manufacturer,reported_name,model,\
+              firmware,role,capacity_watts,state,first_seen_at,last_seen_at) \
+             SELECT $1,$2,$3,$4,COALESCE($5,'inverter'),$6,$7,$8,$9,$10,$11,'open',$12,$12 \
+             WHERE NOT EXISTS (\
                SELECT 1 FROM account_data.inverters WHERE account_id=$1 AND system_id=$3 \
-               AND serial_reference=$4 AND effective_from<=$8 \
-               AND (effective_to IS NULL OR effective_to>$8)) \
+               AND serial_reference=$4 AND effective_from<=$12 \
+               AND (effective_to IS NULL OR effective_to>$12)) \
+             AND NOT EXISTS (\
+               SELECT 1 FROM account_data.equipment WHERE account_id=$1 AND system_id=$3 \
+               AND serial_reference=$4 AND equipment_kind=COALESCE($5,'inverter') \
+               AND effective_from<=$12 AND (effective_to IS NULL OR effective_to>$12)) \
              ON CONFLICT(account_id,system_id,device_serial) DO UPDATE SET \
              last_seen_at=excluded.last_seen_at,\
+             kind=COALESCE(excluded.kind,p.kind),\
+             manufacturer=COALESCE(excluded.manufacturer,p.manufacturer),\
              reported_name=COALESCE(excluded.reported_name,p.reported_name),\
              model=COALESCE(excluded.model,p.model),\
              firmware=COALESCE(excluded.firmware,p.firmware),\
+             role=COALESCE(excluded.role,p.role),\
+             capacity_watts=COALESCE(excluded.capacity_watts,p.capacity_watts),\
              inverter_id=CASE WHEN p.state='adopted' THEN NULL ELSE p.inverter_id END,\
              decided_at=CASE WHEN p.state='adopted' THEN NULL ELSE p.decided_at END,\
              state=CASE WHEN p.state='adopted' THEN 'open' ELSE p.state END",
@@ -564,9 +648,13 @@ impl DiscoveryRepository for PostgresDiscoveryRepository {
         .bind(Uuid::now_v7())
         .bind(system_id.as_uuid())
         .bind(&device.device_serial)
+        .bind(device.kind.as_deref())
+        .bind(device.manufacturer.as_deref())
         .bind(device.reported_name.as_deref())
         .bind(device.model.as_deref())
         .bind(device.firmware.as_deref())
+        .bind(device.role.as_deref())
+        .bind(device.capacity_wh)
         .bind(now)
         .execute(&mut *connection)
         .await?;
@@ -580,8 +668,8 @@ impl DiscoveryRepository for PostgresDiscoveryRepository {
     ) -> Result<Vec<DiscoveryProposalRecord>, AccountRepositoryError> {
         let mut connection = self.connection().await?;
         let rows = sqlx::query(
-            "SELECT id,system_id,device_serial,reported_name,model,firmware,state,inverter_id,\
-             first_seen_at,last_seen_at,decided_at \
+            "SELECT id,system_id,device_serial,kind,manufacturer,reported_name,model,firmware,\
+             role,capacity_watts,state,inverter_id,first_seen_at,last_seen_at,decided_at \
              FROM account_data.equipment_discovery_proposals \
              WHERE account_id=$1 AND system_id=$2 ORDER BY first_seen_at,device_serial",
         )

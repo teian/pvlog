@@ -830,8 +830,8 @@ async fn string_readiness(
     let mut out = Vec::with_capacity(strings.len());
     for string_id in &strings {
         let Some(row) = sqlx::query(
-            "SELECT p.rated_power_watts,p.orientation_degrees,p.tilt_degrees,\
-             p.module_peak_power_watts,s.latitude_e6,\
+            "SELECT p.rated_power_watts,p.module_peak_power_watts,p.panel_count,\
+             p.orientation_degrees,p.tilt_degrees,s.latitude_e6,\
              (SELECT COUNT(*) FROM pv_string_forecast_settings f WHERE f.string_id=p.id) \
               AS settings_count \
              FROM pv_strings p JOIN inverters i ON i.id=p.inverter_id \
@@ -874,6 +874,11 @@ async fn string_readiness(
             .ok()
             .flatten()
             .is_none()
+            || row
+                .try_get::<Option<i64>, _>("panel_count")
+                .ok()
+                .flatten()
+                .is_none()
         {
             reasons.push(ForecastCompletenessReason::MissingModuleCapacity);
         }
@@ -881,7 +886,11 @@ async fn string_readiness(
             reasons.push(ForecastCompletenessReason::MissingForecastSettings);
         }
         out.push(StringReadiness {
-            capacity_watts: row.try_get("rated_power_watts").unwrap_or_default(),
+            capacity_watts: row
+                .try_get::<Option<i64>, _>("rated_power_watts")
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
             reasons,
         });
     }

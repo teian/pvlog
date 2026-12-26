@@ -97,6 +97,7 @@ export interface FetchSeriesParams {
   startEpochMillis: number;
   /** Exclusive UTC range end in epoch milliseconds. */ endEpochMillis: number;
   /** Single field to query. */ field: SeriesField;
+  /** Optional inverter scope for device-specific readings. */ scopeId?: string;
   /** Requested resolution; the server may return a coarser one. */
   resolution: ResolutionParam;
   /** IANA timezone used for calendar bucket boundaries. */ timezone: string;
@@ -117,6 +118,10 @@ export async function fetchSeries(
     timezone: params.timezone,
     maximumPoints: String(params.maximumPoints),
   });
+  if (params.scopeId) {
+    query.set("scope", "inverter");
+    query.set("scopeId", params.scopeId);
+  }
   const response = await fetch(
     `/api/v1/systems/${params.systemId}/series?${query.toString()}`,
     { credentials: "same-origin", signal: params.signal ?? null },

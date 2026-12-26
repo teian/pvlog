@@ -6,6 +6,7 @@ import { emptyString } from "@/features/systemManagement/utils/systemManagementD
 import {
   Button,
   Field,
+  FieldDescription,
   FieldGroup,
   FieldLabel,
   Input,
@@ -39,6 +40,7 @@ export function InverterDraftEditor({
   const patch = (next: Partial<SystemInverterDraft>) => {
     onChange({ ...value, ...next });
   };
+  const trackerNumbers = value.trackers.map((tracker) => tracker.number);
   return (
     <article className="flex flex-col gap-5 rounded-lg border bg-card p-4 shadow-xs">
       <header className="flex items-center gap-3">
@@ -120,7 +122,21 @@ export function InverterDraftEditor({
         }}
         value={[value.manufacturer, value.model].filter(Boolean).join(" ")}
       />
-      <FieldGroup className="grid gap-3 sm:grid-cols-2">
+      <FieldGroup className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        {!value.id ? (
+          <Field>
+            <FieldLabel htmlFor={`${prefix}-serial`}>
+              {t("systemManagement.wizard.serial")}
+            </FieldLabel>
+            <Input
+              id={`${prefix}-serial`}
+              value={value.serialReference ?? ""}
+              onChange={(event) =>
+                patch({ serialReference: event.target.value || null })
+              }
+            />
+          </Field>
+        ) : null}
         <Field>
           <FieldLabel htmlFor={`${prefix}-name`}>
             {t("systemManagement.wizard.modelName")}
@@ -167,15 +183,112 @@ export function InverterDraftEditor({
       <section className="flex flex-col gap-3">
         <div className="flex flex-col gap-1">
           <h4 className="text-xs font-bold text-muted-foreground">
+            {t("systemManagement.wizard.trackers")}
+          </h4>
+          <p className="text-xs text-muted-foreground">
+            {t("systemManagement.wizard.trackersDescription")}
+          </p>
+        </div>
+        {value.trackers.length === 0 ? (
+          <FieldDescription>
+            {t("systemManagement.wizard.noTrackers")}
+          </FieldDescription>
+        ) : (
+          <div className="flex flex-wrap gap-2">
+            {value.trackers.map((tracker, trackerIndex) => (
+              <div
+                className="flex items-center gap-2"
+                key={tracker.id ?? tracker.number}
+              >
+                <Field>
+                  <FieldLabel
+                    htmlFor={`${prefix}-tracker-${String(trackerIndex)}`}
+                  >
+                    {t("systemManagement.wizard.trackerNumber")}
+                  </FieldLabel>
+                  <Input
+                    aria-label={t("systemManagement.wizard.trackerNumber")}
+                    id={`${prefix}-tracker-${String(trackerIndex)}`}
+                    max={255}
+                    min={1}
+                    onChange={(event) => {
+                      patch({
+                        trackers: value.trackers.map((current, currentIndex) =>
+                          currentIndex === trackerIndex
+                            ? { ...current, number: Number(event.target.value) }
+                            : current,
+                        ),
+                      });
+                    }}
+                    type="number"
+                    value={tracker.number}
+                  />
+                </Field>
+                <Button
+                  aria-label={t("systemManagement.actions.deleteTracker", {
+                    number: tracker.number,
+                  })}
+                  onClick={() => {
+                    patch({
+                      trackers: value.trackers.filter(
+                        (_, currentIndex) => currentIndex !== trackerIndex,
+                      ),
+                      strings: value.strings.map((string) =>
+                        string.tracker === tracker.number
+                          ? { ...string, tracker: null }
+                          : string,
+                      ),
+                    });
+                  }}
+                  size="icon-sm"
+                  type="button"
+                  variant="ghost"
+                >
+                  <Trash2Icon />
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
+        <Button
+          className="self-start border-dashed"
+          onClick={() => {
+            const highest = trackerNumbers.reduce(
+              (max, current) => Math.max(max, current),
+              0,
+            );
+            const nextNumber = Math.min(255, highest + 1);
+            if (trackerNumbers.includes(nextNumber)) return;
+            patch({
+              trackers: [...value.trackers, { number: nextNumber }],
+            });
+          }}
+          size="sm"
+          type="button"
+          variant="outline"
+        >
+          <PlusIcon data-icon="inline-start" />
+          {t("systemManagement.wizard.addTracker")}
+        </Button>
+      </section>
+      <Separator />
+      <section className="flex flex-col gap-3">
+        <div className="flex flex-col gap-1">
+          <h4 className="text-xs font-bold text-muted-foreground">
             {t("systemManagement.wizard.strings")}
           </h4>
           <p className="text-xs text-muted-foreground">
             {t("systemManagement.wizard.stringsDescription")}
           </p>
         </div>
+        {value.strings.length === 0 ? (
+          <FieldDescription>
+            {t("systemManagement.wizard.noStrings")}
+          </FieldDescription>
+        ) : null}
         {value.strings.map((string, stringIndex) => (
           <StringDraftEditor
-            canRemove={value.strings.length > 1}
+            canRemove
             id={`${prefix}-string-${String(stringIndex)}`}
             key={string.id ?? `string-${String(index)}-${String(stringIndex)}`}
             onChange={(next) => {
@@ -192,6 +305,7 @@ export function InverterDraftEditor({
                 ),
               });
             }}
+            trackers={trackerNumbers}
             value={string}
           />
         ))}

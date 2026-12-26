@@ -9,7 +9,7 @@ use pvlog_application::{
     AuthorizationBoundaryError, AuthorizationBoundaryPorts, AuthorizedAccountRoute, Clock,
     CreateCustomRole, ExternalIdentityLinkingUseCases, PortError, ProtectedAccountRequest,
     ProtectedSystemRequest, RbacManagementError, RbacRepository, RoleManagementService,
-    UpdateCustomRole, built_in_account_roles,
+    UpdateCustomRole, built_in_account_roles, session_csrf_matches,
 };
 use pvlog_domain::{
     AccountId, ApiScope, AuditEventId, BuiltInRole, MembershipId, Permission, PrincipalId,
@@ -1269,8 +1269,14 @@ impl RequestAuthenticator for ManagementRequestAuthenticator {
             .map_err(map_port)?
             .ok_or(RequestAuthenticationError::Invalid)?;
         if state_changing
-            && !csrf_token
-                .is_some_and(|token| constant_time_eq(&record.csrf_digest, &self.digest(&token)))
+            && !csrf_token.is_some_and(|token| {
+                session_csrf_matches(
+                    &self.digest_key,
+                    &session_token,
+                    &record.csrf_digest,
+                    &token,
+                )
+            })
         {
             return Err(RequestAuthenticationError::Invalid);
         }
@@ -1287,15 +1293,6 @@ fn parse_scope(scope: &str) -> Result<ApiScope, RequestAuthenticationError> {
         "integrations_manage" => Ok(ApiScope::IntegrationsManage),
         _ => Err(RequestAuthenticationError::Invalid),
     }
-}
-
-fn constant_time_eq(left: &[u8; 32], right: &[u8; 32]) -> bool {
-    left.iter()
-        .zip(right)
-        .fold(0_u8, |difference, (left, right)| {
-            difference | (left ^ right)
-        })
-        == 0
 }
 
 fn map_port(_: pvlog_storage::ManagementRepositoryError) -> RequestAuthenticationError {

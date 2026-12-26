@@ -92,12 +92,23 @@ struct ReportedDeviceBody {
     /// The source's identifier of the device; for an inverter its serial number.
     id: String,
     kind: Option<String>,
+    manufacturer: Option<String>,
     family_id: Option<String>,
     configured_name: Option<String>,
     reported_name: Option<String>,
     model: Option<String>,
     firmware: Option<String>,
     transport: Option<String>,
+    rating: Option<ReportedDeviceRatingBody>,
+    role: Option<String>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReportedDeviceRatingBody {
+    ac_power_w: Option<i64>,
+    capacity_wh: Option<i64>,
+    mppt_count: Option<i64>,
 }
 
 impl From<ReportedDeviceBody> for ReportedDevice {
@@ -105,12 +116,17 @@ impl From<ReportedDeviceBody> for ReportedDevice {
         Self {
             id: body.id,
             kind: body.kind,
+            manufacturer: body.manufacturer,
             family_id: body.family_id,
             configured_name: body.configured_name,
             reported_name: body.reported_name,
             model: body.model,
             firmware: body.firmware,
             transport: body.transport,
+            rated_power_watts: body.rating.as_ref().and_then(|rating| rating.ac_power_w),
+            capacity_wh: body.rating.as_ref().and_then(|rating| rating.capacity_wh),
+            mppt_count: body.rating.and_then(|rating| rating.mppt_count),
+            role: body.role,
         }
     }
 }

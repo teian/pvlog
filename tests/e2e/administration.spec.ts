@@ -183,7 +183,7 @@ test("matches the dedicated administration frame at desktop and mobile widths", 
     "aria-current",
     "page",
   );
-  expect((await page.locator("aside").boundingBox())?.width).toBe(252);
+  expect((await page.locator("aside").boundingBox())?.width).toBe(224);
   await expect(page.getByText("Low yield vs. forecast")).toBeVisible();
   const accessibility = await new AxeBuilder({ page }).analyze();
   expect(accessibility.violations).toEqual([]);
@@ -191,7 +191,7 @@ test("matches the dedicated administration frame at desktop and mobile widths", 
   await page.setViewportSize({ width: 375, height: 812 });
   await expect(
     page.getByRole("navigation", { name: "Administration" }),
-  ).toBeHidden();
+  ).toBeVisible();
   await page.getByRole("button", { name: "Open navigation" }).click();
   await expect(
     page.getByRole("navigation", { name: "Administration" }),

@@ -17,11 +17,16 @@ use pvlog_api::{
     IngestWriter,
 };
 use pvlog_application::{
-    ChannelReading, ChannelTyping, Clock, DecimalValue, IngestMeasurement, IngestRejection,
-    IngestRequest, LifetimeCounters, ReportedDevice, channel_typing_for, derive_generation,
-    device_channel, device_channel_readings, device_totals, scaled_channel_value,
+    ChannelAggregation, ChannelReading, ChannelTyping, ChannelValueType, Clock, DecimalValue,
+    IngestDeviceValues, IngestMeasurement, IngestRejection, IngestRequest, ReportedDevice,
+    SystemCounters, channel_typing_for, derive_consumption, derive_generation, derive_grid_export,
+    derive_grid_import, device_channel, device_totals, find_matching_schema,
+    mapped_device_readings, read_generation_counter, scaled_channel_value,
 };
-use pvlog_domain::{AccountId, ChannelId, DataSourceId, ObservationId, QualityFlags, SystemId};
+use pvlog_domain::{
+    AccountId, ChannelId, DataSourceId, DeviceSchema, DeviceSchemaKind, ObservationId,
+    QualityFlags, SystemId,
+};
 use pvlog_storage::{
     ChannelRegistration, DataSourceRepository, DatabaseTarget, DeviceEventDetails,
     DeviceEventRecord, DeviceEventRepository, DiscoveredDeviceRecord, ENERGY_SAMPLE_ORIGIN,
@@ -52,6 +57,8 @@ struct Source {
     /// Stable name of the source: its data source when it has one, and the
     /// principal otherwise, so that regenerating a key starts no second series.
     key: String,
+    /// Source profile that delivered the request, when known.
+    profile: Option<String>,
 }
 
 /// A registered measurement channel with the definition its values must fit.
@@ -64,10 +71,45 @@ struct Channel {
 /// interval energy is measured against.
 #[derive(Clone, Default)]
 struct Baseline {
-    /// Lifetime counters of the devices of the previous reading that had any.
-    devices: Option<LifetimeCounters>,
+    /// Lifetime counters of the devices of the previous reading that had any,
+    /// per derived energy flow.
+    devices: Option<SystemCounters>,
     generation_lifetime_wh: Option<i64>,
     consumption_lifetime_wh: Option<i64>,
+}
+
+impl Baseline {
+    /// Counters of a previous reading, reconstructed from its stored channels.
+    fn from_stored_device_counters(counters: &pvlog_storage::DeviceCounters) -> SystemCounters {
+        let mut series = SystemCounters::default();
+        for (key, value) in &counters.lifetime_wh {
+            let Some(device) = device_channel(key) else {
+                continue;
+            };
+            match device.definition.key {
+                "inv.{serial}.energy.lifetime" => {
+                    series.insert_generation(device.target.serial().to_owned(), *value);
+                }
+                "inv.{serial}.energy.import" | "meter.{serial}.energy.import" => {
+                    series
+                        .grid_import
+                        .insert(device.target.serial().to_owned(), *value);
+                }
+                "inv.{serial}.energy.export" | "meter.{serial}.energy.export" => {
+                    series
+                        .grid_export
+                        .insert(device.target.serial().to_owned(), *value);
+                }
+                "meter.{serial}.energy.consumption" => {
+                    series
+                        .consumption
+                        .insert(device.target.serial().to_owned(), *value);
+                }
+                _ => {}
+            }
+        }
+        series
+    }
 }
 
 fn unavailable<E>(_: E) -> IngestApiError {
@@ -184,7 +226,7 @@ impl StorageIngestApi {
         system_id: SystemId,
         writer: &IngestWriter,
     ) -> Result<Source, IngestApiError> {
-        let data_source_id = match writer.credential_id {
+        let data_source = match writer.credential_id {
             Some(credential_id) => repositories
                 .data_sources
                 .data_source_by_credential(credential_id)
@@ -192,47 +234,164 @@ impl StorageIngestApi {
                 .map_err(unavailable)?
                 // A credential is restricted to its system; a source of
                 // another system must never be credited.
-                .filter(|record| record.system_id == system_id)
-                .map(|record| record.id),
+                .filter(|record| record.system_id == system_id),
             None => None,
         };
+        let data_source_id = data_source.as_ref().map(|record| record.id);
         Ok(Source {
             data_source_id,
             key: data_source_id.map_or_else(|| writer.identity.clone(), |id| id.to_string()),
+            profile: data_source.map(|record| record.profile),
         })
     }
 
-    /// Registers the measurement channels a request writes to and proposes
-    /// the devices whose channels are new.
-    async fn register_channels(
+    /// Resolves the device schema matching each device the request names.
+    async fn resolve_device_schemas(
         &self,
         system_id: SystemId,
         request: &IngestRequest,
-        received_at: i64,
-    ) -> Result<BTreeMap<String, Channel>, IngestApiError> {
-        let mut readings: BTreeMap<String, ChannelReading> = BTreeMap::new();
+    ) -> Result<BTreeMap<String, DeviceSchema>, IngestApiError> {
+        let registry = crate::device_schemas::bundled_device_schemas()
+            .map_err(|_| IngestApiError::Unavailable)?;
+        let user = crate::device_schemas::load_user_device_schemas(
+            &self.target,
+            self.management.as_ref(),
+            system_id,
+        )
+        .await
+        .map_err(unavailable)?
+        .ok_or(IngestApiError::NotFound)?;
+        let reported: Vec<ReportedDevice> = request.devices.iter().map(Into::into).collect();
+        let discovery = crate::discovery::discovery_repository(
+            &self.target,
+            self.management.as_ref(),
+            system_id,
+        )
+        .await
+        .ok_or(IngestApiError::Unavailable)?;
+        let stored = discovery
+            .reported_devices(system_id)
+            .await
+            .map_err(unavailable)?;
+        let mut serials: BTreeSet<String> = request
+            .measurements
+            .iter()
+            .flat_map(|measurement| &measurement.devices)
+            .map(|device| device.id.clone())
+            .collect();
+        serials.extend(request.devices.iter().map(|device| device.id.clone()));
+        serials.extend(
+            request
+                .energy_samples
+                .iter()
+                .map(|sample| sample.device_id.clone()),
+        );
+        let mut kinds: BTreeMap<String, String> = BTreeMap::new();
+        for device in &request.devices {
+            if let Some(kind) = &device.kind {
+                kinds.insert(device.id.clone(), kind.clone());
+            }
+        }
         for device in request
             .measurements
             .iter()
             .flat_map(|measurement| &measurement.devices)
         {
-            for (key, reading) in device_channel_readings(device) {
-                readings.entry(key).or_insert(reading);
+            if let Some(kind) = &device.kind {
+                kinds
+                    .entry(device.id.clone())
+                    .or_insert_with(|| kind.clone());
+            }
+        }
+        let mut schemas = BTreeMap::new();
+        for serial in serials {
+            let identity = reported.iter().find(|device| device.id == serial);
+            let stored_identity = stored
+                .iter()
+                .find(|entry| entry.identity.device_serial == serial)
+                .map(|entry| &entry.identity);
+            let kind_name = kinds
+                .get(&serial)
+                .map(String::as_str)
+                .or_else(|| identity.and_then(|value| value.kind.as_deref()))
+                .or_else(|| stored_identity.and_then(|value| value.kind.as_deref()))
+                .unwrap_or("inverter");
+            let Some(kind) = DeviceSchemaKind::parse(kind_name) else {
+                continue;
+            };
+            let manufacturer = identity
+                .and_then(|value| value.manufacturer.as_deref())
+                .or_else(|| stored_identity.and_then(|value| value.manufacturer.as_deref()));
+            let model = identity
+                .and_then(|value| value.model.as_deref())
+                .or_else(|| stored_identity.and_then(|value| value.model.as_deref()));
+            if let Some(schema) = find_matching_schema(registry, &user, kind, manufacturer, model) {
+                schemas.insert(serial, schema.clone());
+            }
+        }
+        Ok(schemas)
+    }
+
+    /// Registers the measurement channels a request writes to and proposes
+    /// the devices whose channels are new.
+    #[allow(clippy::too_many_lines)]
+    async fn register_channels(
+        &self,
+        system_id: SystemId,
+        request: &IngestRequest,
+        profile: Option<&str>,
+        received_at: i64,
+        schemas: &BTreeMap<String, DeviceSchema>,
+    ) -> Result<BTreeMap<String, Channel>, IngestApiError> {
+        let mut readings: BTreeMap<
+            String,
+            (ChannelReading, Option<pvlog_domain::DeviceSchemaMapping>),
+        > = BTreeMap::new();
+        for device in request
+            .measurements
+            .iter()
+            .flat_map(|measurement| &measurement.devices)
+        {
+            let device = resolved_device(device, request);
+            let schema = schemas.get(&device.id);
+            for (key, reading, mapping) in mapped_device_readings(&device, schema) {
+                readings
+                    .entry(key)
+                    .or_insert_with(|| (reading, mapping.cloned()));
             }
         }
         for sample in &request.energy_samples {
             if let Some(lifetime) = sample.energy_lifetime_wh {
                 readings
                     .entry(lifetime_key(&sample.device_id))
-                    .or_insert_with(|| integer_reading(lifetime));
+                    .or_insert_with(|| (integer_reading(lifetime), None));
             }
         }
         if readings.is_empty() {
+            self.record_devices(system_id, request, &BTreeSet::new(), received_at)
+                .await?;
             return Ok(BTreeMap::new());
         }
-        let registrations: Vec<ChannelRegistration> = readings
-            .iter()
-            .map(|(key, reading)| {
+        let mut registrations = Vec::with_capacity(readings.len());
+        for (key, (reading, mapping)) in &readings {
+            let registration = if let Some(mapping) = mapping {
+                let data_type = ChannelValueType::from_name(&mapping.data_type)
+                    .ok_or(IngestApiError::Unavailable)?;
+                let aggregation = ChannelAggregation::from_name(&mapping.aggregation)
+                    .ok_or(IngestApiError::Unavailable)?;
+                ChannelRegistration {
+                    channel_key: key.clone(),
+                    display_name: mapping.display_name.as_deref().map_or_else(
+                        || key.clone(),
+                        |name| pvlog_application::resolved_channel_name(name, key),
+                    ),
+                    data_type: data_type.name().to_owned(),
+                    unit: mapping.unit.clone(),
+                    scale: i32::from(mapping.scale),
+                    aggregation: aggregation.name().to_owned(),
+                    source_profile: profile.map(ToOwned::to_owned),
+                }
+            } else {
                 let typing = channel_typing_for(key, reading);
                 ChannelRegistration {
                     channel_key: key.clone(),
@@ -241,9 +400,11 @@ impl StorageIngestApi {
                     unit: typing.unit,
                     scale: i32::from(typing.scale),
                     aggregation: typing.aggregation.name().to_owned(),
+                    source_profile: profile.map(ToOwned::to_owned),
                 }
-            })
-            .collect();
+            };
+            registrations.push(registration);
+        }
         let channels =
             crate::channels::channel_repository(&self.target, self.management.as_ref(), system_id)
                 .await
@@ -253,8 +414,16 @@ impl StorageIngestApi {
             .await
             .map_err(unavailable)?;
         let mut new_devices = BTreeSet::new();
+        let mut standard_devices = BTreeSet::new();
         let mut registered = BTreeMap::new();
         for (key, record) in readings.keys().zip(records) {
+            if record.version == 1
+                && record.lifecycle == "active"
+                && record.target_kind == "unassigned"
+                && let Some(device) = device_channel(key)
+            {
+                standard_devices.insert(device.target.serial().to_owned());
+            }
             if record.discovered_at == Some(received_at)
                 && record.last_value_at.is_none()
                 && let Some(device) = device_channel(key)
@@ -279,12 +448,35 @@ impl StorageIngestApi {
         }
         self.record_devices(system_id, request, &new_devices, received_at)
             .await?;
+        if !standard_devices.is_empty() {
+            let first = request
+                .measurements
+                .iter()
+                .map(|item| millis(item.measured_at))
+                .chain(
+                    request
+                        .energy_samples
+                        .iter()
+                        .map(|item| millis(item.measured_at)),
+                )
+                .min()
+                .unwrap_or(received_at);
+            crate::discovery::StorageDiscoveryApi::new(
+                self.target.clone(),
+                self.management.clone(),
+                self.clock.clone(),
+            )
+            .assign_standard_devices(system_id, &standard_devices, first)
+            .await
+            .map_err(unavailable)?;
+        }
         Ok(registered)
     }
 
     /// Keeps the identity of the devices a request describes, and proposes
     /// every inverter among them and every device with new channels that
     /// matches no inverter of the system.
+    #[allow(clippy::too_many_lines)]
     async fn record_devices(
         &self,
         system_id: SystemId,
@@ -310,42 +502,96 @@ impl StorageIngestApi {
                     &ReportedDeviceRecord {
                         device_serial: device.id.clone(),
                         kind: device.kind.clone(),
+                        manufacturer: device.manufacturer.clone(),
                         family_id: device.family_id.clone(),
                         configured_name: device.configured_name.clone(),
                         reported_name: device.reported_name.clone(),
                         model: device.model.clone(),
                         firmware: device.firmware.clone(),
                         transport: device.transport.clone(),
+                        rated_power_watts: device.rated_power_watts,
+                        capacity_wh: device.capacity_wh,
+                        mppt_count: device.mppt_count,
+                        role: device.role.clone(),
                     },
                     received_at,
                 )
                 .await
                 .map_err(unavailable)?;
         }
-        let inverters = reported
-            .iter()
-            .filter(|device| device.kind.as_deref().is_none_or(|kind| kind == "inverter"))
-            .map(|device| device.id.as_str());
+        let stored = discovery
+            .reported_devices(system_id)
+            .await
+            .map_err(unavailable)?;
         let serials: BTreeSet<&str> = new_devices
             .iter()
             .map(String::as_str)
-            .chain(inverters)
+            .chain(reported.iter().map(|device| device.id.as_str()))
             .collect();
         for serial in serials {
             let identity = reported.iter().find(|device| device.id == serial);
+            let stored_identity = stored
+                .iter()
+                .find(|entry| entry.identity.device_serial == serial)
+                .map(|entry| &entry.identity);
+            let kind = identity
+                .and_then(|device| device.kind.clone())
+                .or_else(|| stored_identity.and_then(|device| device.kind.clone()))
+                .or_else(|| {
+                    request
+                        .measurements
+                        .iter()
+                        .flat_map(|measurement| &measurement.devices)
+                        .find(|device| device.id == serial)
+                        .and_then(|device| device.kind.clone())
+                });
+            let role = identity
+                .and_then(|device| device.role.clone())
+                .or_else(|| stored_identity.and_then(|device| device.role.clone()))
+                .or_else(|| {
+                    request
+                        .measurements
+                        .iter()
+                        .flat_map(|measurement| &measurement.devices)
+                        .find(|device| device.id == serial)
+                        .and_then(|device| device.role.clone())
+                });
             discovery
                 .record_discovered_device(
                     system_id,
                     &DiscoveredDeviceRecord {
                         device_serial: serial.to_owned(),
-                        reported_name: identity.and_then(|device| {
-                            device
-                                .reported_name
-                                .clone()
-                                .or_else(|| device.configured_name.clone())
-                        }),
-                        model: identity.and_then(|device| device.model.clone()),
-                        firmware: identity.and_then(|device| device.firmware.clone()),
+                        kind,
+                        reported_name: identity
+                            .and_then(|device| {
+                                device
+                                    .reported_name
+                                    .clone()
+                                    .or_else(|| device.configured_name.clone())
+                            })
+                            .or_else(|| {
+                                stored_identity.and_then(|device| {
+                                    device
+                                        .reported_name
+                                        .clone()
+                                        .or_else(|| device.configured_name.clone())
+                                })
+                            }),
+                        model: identity
+                            .and_then(|device| device.model.clone())
+                            .or_else(|| stored_identity.and_then(|device| device.model.clone())),
+                        manufacturer: identity
+                            .and_then(|device| device.manufacturer.clone())
+                            .or_else(|| {
+                                stored_identity.and_then(|device| device.manufacturer.clone())
+                            }),
+                        firmware: identity
+                            .and_then(|device| device.firmware.clone())
+                            .or_else(|| stored_identity.and_then(|device| device.firmware.clone())),
+                        role,
+                        capacity_wh: identity
+                            .and_then(|device| device.capacity_wh)
+                            .or_else(|| stored_identity.and_then(|device| device.capacity_wh)),
                     },
                     received_at,
                 )
@@ -354,6 +600,26 @@ impl StorageIngestApi {
         }
         Ok(())
     }
+}
+
+/// Fills in a device value's kind and role from the identity block when the
+/// value itself leaves them out.
+fn resolved_device(device: &IngestDeviceValues, request: &IngestRequest) -> IngestDeviceValues {
+    let Some(identity) = request
+        .devices
+        .iter()
+        .find(|identity| identity.id == device.id)
+    else {
+        return device.clone();
+    };
+    let mut resolved = device.clone();
+    if resolved.kind.is_none() {
+        resolved.kind.clone_from(&identity.kind);
+    }
+    if resolved.role.is_none() {
+        resolved.role.clone_from(&identity.role);
+    }
+    resolved
 }
 
 fn lifetime_key(device_id: &str) -> String {
@@ -385,6 +651,8 @@ struct Moment<'a> {
     measurement: Option<(usize, &'a IngestMeasurement)>,
     /// Lifetime counter and power of the samples, by device.
     samples: BTreeMap<&'a str, (Option<i64>, Option<i64>)>,
+    /// The whole request, for identities that name a device's kind and role.
+    request: Option<&'a IngestRequest>,
 }
 
 /// Builds the reading of one moment and moves the baseline on to it.
@@ -395,23 +663,38 @@ fn reading(
     measured_at: i64,
     received_at: i64,
     moment: &Moment<'_>,
+    request: &IngestRequest,
     channels: &BTreeMap<String, Channel>,
+    schemas: &BTreeMap<String, DeviceSchema>,
     baseline: &mut Baseline,
     rejected: &mut Vec<IngestRejection>,
 ) -> ObservationUpsert {
     let mut values: BTreeMap<ChannelId, i64> = BTreeMap::new();
-    let mut counters = LifetimeCounters::new();
+    let mut counters = SystemCounters::default();
     let mut measurements = StoredMeasurements::default();
     let (mut generation_power, mut generation_energy) = (None, None);
     let (mut consumption_power, mut consumption_energy) = (None, None);
     let mut flags = QualityFlags::NONE;
     let fills_gap = moment.measurement.is_none();
     if let Some((index, measurement)) = moment.measurement {
-        for device in &measurement.devices {
-            if let Some(lifetime) = device.energy_lifetime_wh {
-                counters.insert(device.id.clone(), lifetime);
+        let resolved_devices: Vec<IngestDeviceValues> = measurement
+            .devices
+            .iter()
+            .map(|device| resolved_device(device, request))
+            .collect();
+        let mut inverter_grid_import = BTreeMap::new();
+        let mut inverter_grid_export = BTreeMap::new();
+        let mut inverter_consumption = BTreeMap::new();
+        let mut meter_grid_import = BTreeMap::new();
+        let mut meter_grid_export = BTreeMap::new();
+        let mut meter_consumption = BTreeMap::new();
+        for resolved in &resolved_devices {
+            if let Some(lifetime) = resolved.energy_lifetime_wh {
+                counters.insert_generation(resolved.id.clone(), lifetime);
             }
-            for (key, reading) in device_channel_readings(device) {
+            for (key, reading, _mapping) in
+                mapped_device_readings(resolved, schemas.get(&resolved.id))
+            {
                 let Some(channel) = channels.get(&key) else {
                     continue;
                 };
@@ -429,12 +712,61 @@ fn reading(
                     }),
                 }
             }
+            // Tracker lifetime energy is a per-tracker channel value; the
+            // system's generation counter remains the inverter's total so a
+            // tracker cannot double-count generation.
+            if resolved.kind.as_deref() == Some("meter") {
+                let role = resolved.role.as_deref().or_else(|| {
+                    request
+                        .devices
+                        .iter()
+                        .find(|identity| identity.id == resolved.id)
+                        .and_then(|identity| identity.role.as_deref())
+                });
+                if role == Some("grid") {
+                    if let Some(energy) = resolved.energy_import_wh {
+                        meter_grid_import.insert(resolved.id.clone(), energy);
+                    }
+                    if let Some(energy) = resolved.energy_export_wh {
+                        meter_grid_export.insert(resolved.id.clone(), energy);
+                    }
+                } else if role == Some("consumption")
+                    && let Some(energy) = resolved.energy_consumption_wh
+                {
+                    meter_consumption.insert(resolved.id.clone(), energy);
+                }
+            } else {
+                if let Some(energy) = resolved.energy_import_wh {
+                    inverter_grid_import.insert(resolved.id.clone(), energy);
+                }
+                if let Some(energy) = resolved.energy_export_wh {
+                    inverter_grid_export.insert(resolved.id.clone(), energy);
+                }
+                if let Some(energy) = resolved.energy_consumption_wh {
+                    inverter_consumption.insert(resolved.id.clone(), energy);
+                }
+            }
         }
-        let totals = device_totals(&measurement.devices);
+        counters.grid_import = if meter_grid_import.is_empty() {
+            inverter_grid_import
+        } else {
+            meter_grid_import
+        };
+        counters.grid_export = if meter_grid_export.is_empty() {
+            inverter_grid_export
+        } else {
+            meter_grid_export
+        };
+        counters.consumption = if meter_consumption.is_empty() {
+            inverter_consumption
+        } else {
+            meter_consumption
+        };
+        let totals = device_totals(&resolved_devices);
         let system = measurement.system.clone().unwrap_or_default();
         generation_power = system.generation_power_w.or(totals.generation_power_w);
         generation_energy = system.generation_energy_wh;
-        consumption_power = system.consumption_power_w;
+        consumption_power = system.consumption_power_w.or(totals.consumption_power_w);
         consumption_energy = system.consumption_energy_wh;
         measurements = StoredMeasurements {
             generation_lifetime_wh: system.generation_lifetime_wh,
@@ -444,7 +776,7 @@ fn reading(
             grid_import_energy_wh: system.grid_import_energy_wh,
             grid_export_energy_wh: system.grid_export_energy_wh,
             net_grid_power_watts: None,
-            battery_power_watts: system.battery_power_w,
+            battery_power_watts: system.battery_power_w.or(totals.battery_power_w),
             battery_energy_wh: system.battery_energy_wh,
             battery_state_basis_points: system
                 .battery_state_of_charge_permille
@@ -457,7 +789,7 @@ fn reading(
     } else {
         for (device, (lifetime, power)) in &moment.samples {
             if let Some(lifetime) = lifetime {
-                counters.insert((*device).to_owned(), *lifetime);
+                counters.insert_generation((*device).to_owned(), *lifetime);
                 if let Some(channel) = channels.get(&lifetime_key(device)) {
                     values.insert(channel.id, *lifetime);
                 }
@@ -490,6 +822,9 @@ fn reading(
         baseline,
     );
     measurements.generation_lifetime_wh = energy.generation_lifetime_wh;
+    measurements.consumption_lifetime_wh = energy.consumption_lifetime_wh;
+    measurements.grid_import_energy_wh = energy.grid_import_energy_wh;
+    measurements.grid_export_energy_wh = energy.grid_export_energy_wh;
     generation_energy = energy.generation_wh;
     consumption_energy = energy.consumption_wh;
     flags = flags | energy.flags;
@@ -582,7 +917,10 @@ impl Derivation {
 struct DerivedEnergy {
     generation_lifetime_wh: Option<i64>,
     generation_wh: Option<i64>,
+    consumption_lifetime_wh: Option<i64>,
     consumption_wh: Option<i64>,
+    grid_import_energy_wh: Option<i64>,
+    grid_export_energy_wh: Option<i64>,
     /// `DERIVED` and `COUNTER_RESET` as the derivation found them.
     flags: QualityFlags,
 }
@@ -591,9 +929,10 @@ struct DerivedEnergy {
 /// the reading and those of the reading before. What the logger states for
 /// the system wins; otherwise the counters of the devices say what the system
 /// generated since the reading before.
+#[allow(clippy::too_many_lines)]
 fn derive_energy(
     derivation: Derivation,
-    counters: &LifetimeCounters,
+    counters: &SystemCounters,
     measurements: &StoredMeasurements,
     (generation_wh, consumption_wh): (Option<i64>, Option<i64>),
     baseline: &Baseline,
@@ -601,12 +940,21 @@ fn derive_energy(
     let mut energy = DerivedEnergy {
         generation_lifetime_wh: measurements.generation_lifetime_wh,
         generation_wh,
+        consumption_lifetime_wh: measurements.consumption_lifetime_wh,
         consumption_wh,
+        grid_import_energy_wh: measurements.grid_import_energy_wh,
+        grid_export_energy_wh: measurements.grid_export_energy_wh,
         flags: QualityFlags::NONE,
     };
     match derivation.generation_counter {
         GenerationCounter::Devices => {
-            let derived = derive_generation(counters, baseline.devices.as_ref());
+            let derived = derive_generation(
+                &counters.generation,
+                baseline
+                    .devices
+                    .as_ref()
+                    .map(|counters| &counters.generation),
+            );
             energy.generation_lifetime_wh = derived.lifetime_wh;
             if derivation.generation {
                 energy.generation_wh = derived.energy_wh;
@@ -620,7 +968,7 @@ fn derive_energy(
         }
         GenerationCounter::System if derivation.generation => {
             let (derived, reset) = counter_energy(
-                measurements.generation_lifetime_wh,
+                read_generation_counter(measurements.generation_lifetime_wh),
                 baseline.generation_lifetime_wh,
             );
             energy.generation_wh = derived;
@@ -629,12 +977,67 @@ fn derive_energy(
         GenerationCounter::System => {}
     }
     if derivation.consumption {
-        let (derived, reset) = counter_energy(
-            measurements.consumption_lifetime_wh,
-            baseline.consumption_lifetime_wh,
+        if measurements.consumption_lifetime_wh.is_some() {
+            let (derived, reset) = counter_energy(
+                measurements.consumption_lifetime_wh,
+                baseline.consumption_lifetime_wh,
+            );
+            energy.consumption_wh = derived;
+            energy.flags = energy.flags | derivation_flags(derived, reset);
+        } else {
+            let derived = derive_consumption(
+                &counters.consumption,
+                baseline
+                    .devices
+                    .as_ref()
+                    .map(|counters| &counters.consumption),
+            );
+            energy.consumption_wh = derived.energy_wh;
+            if derived.energy_wh.is_some() {
+                energy.flags = energy.flags | QualityFlags::DERIVED;
+            }
+            if derived.counter_reset {
+                energy.flags = energy.flags | QualityFlags::COUNTER_RESET;
+            }
+        }
+    }
+    let grid_import = derive_grid_import(
+        &counters.grid_import,
+        baseline
+            .devices
+            .as_ref()
+            .map(|counters| &counters.grid_import),
+    );
+    let grid_export = derive_grid_export(
+        &counters.grid_export,
+        baseline
+            .devices
+            .as_ref()
+            .map(|counters| &counters.grid_export),
+    );
+    if measurements.grid_import_energy_wh.is_none() {
+        energy.grid_import_energy_wh = grid_import.energy_wh;
+    }
+    if measurements.grid_export_energy_wh.is_none() {
+        energy.grid_export_energy_wh = grid_export.energy_wh;
+    }
+    if (measurements.grid_import_energy_wh.is_none() && grid_import.energy_wh.is_some())
+        || (measurements.grid_export_energy_wh.is_none() && grid_export.energy_wh.is_some())
+    {
+        energy.flags = energy.flags | QualityFlags::DERIVED;
+    }
+    if grid_import.counter_reset || grid_export.counter_reset {
+        energy.flags = energy.flags | QualityFlags::COUNTER_RESET;
+    }
+    if measurements.consumption_lifetime_wh.is_none() {
+        let consumption = derive_consumption(
+            &counters.consumption,
+            baseline
+                .devices
+                .as_ref()
+                .map(|counters| &counters.consumption),
         );
-        energy.consumption_wh = derived;
-        energy.flags = energy.flags | derivation_flags(derived, reset);
+        energy.consumption_lifetime_wh = consumption.lifetime_wh;
     }
     energy
 }
@@ -648,12 +1051,15 @@ fn derivation_flags(energy: Option<i64>, reset: bool) -> QualityFlags {
 }
 
 /// Moves the baseline on to a reading.
-fn advance(baseline: &mut Baseline, counters: LifetimeCounters, measurements: &StoredMeasurements) {
-    if !counters.is_empty() {
+fn advance(baseline: &mut Baseline, counters: SystemCounters, measurements: &StoredMeasurements) {
+    if !counters.generation.is_empty()
+        || !counters.grid_import.is_empty()
+        || !counters.grid_export.is_empty()
+        || !counters.consumption.is_empty()
+    {
         baseline.devices = Some(counters);
     }
-    baseline.generation_lifetime_wh = measurements
-        .generation_lifetime_wh
+    baseline.generation_lifetime_wh = read_generation_counter(measurements.generation_lifetime_wh)
         .or(baseline.generation_lifetime_wh);
     baseline.consumption_lifetime_wh = measurements
         .consumption_lifetime_wh
@@ -706,12 +1112,35 @@ fn reading_hash(
 }
 
 /// The lifetime counters of a stored reading, by device.
-fn stored_counters(reading: &StoredReading) -> LifetimeCounters {
-    reading
-        .device_lifetime_wh
-        .iter()
-        .filter_map(|(key, value)| Some((device_channel(key)?.target.serial().to_owned(), *value)))
-        .collect()
+fn stored_counters(reading: &StoredReading) -> SystemCounters {
+    let mut series = SystemCounters::default();
+    for (key, value) in &reading.device_lifetime_wh {
+        let Some(device) = device_channel(key) else {
+            continue;
+        };
+        match device.definition.key {
+            "inv.{serial}.energy.lifetime" => {
+                series.insert_generation(device.target.serial().to_owned(), *value);
+            }
+            "inv.{serial}.energy.import" | "meter.{serial}.energy.import" => {
+                series
+                    .grid_import
+                    .insert(device.target.serial().to_owned(), *value);
+            }
+            "inv.{serial}.energy.export" | "meter.{serial}.energy.export" => {
+                series
+                    .grid_export
+                    .insert(device.target.serial().to_owned(), *value);
+            }
+            "meter.{serial}.energy.consumption" => {
+                series
+                    .consumption
+                    .insert(device.target.serial().to_owned(), *value);
+            }
+            _ => {}
+        }
+    }
+    series
 }
 
 /// Derives the interval energy of a stored reading again against the baseline
@@ -740,6 +1169,9 @@ fn rederive(reading: &StoredReading, baseline: &mut Baseline) -> Option<Observat
         let quality_flags = (stored.quality_flags & !derived_bits) | i32::from(energy.flags.bits());
         if energy.generation_wh == stored.generation_energy_wh
             && energy.consumption_wh == stored.consumption_energy_wh
+            && energy.grid_import_energy_wh == stored.measurements.grid_import_energy_wh
+            && energy.grid_export_energy_wh == stored.measurements.grid_export_energy_wh
+            && energy.consumption_lifetime_wh == stored.measurements.consumption_lifetime_wh
             && quality_flags == stored.quality_flags
         {
             return None;
@@ -755,6 +1187,9 @@ fn rederive(reading: &StoredReading, baseline: &mut Baseline) -> Option<Observat
             quality_flags,
             ..stored.clone()
         };
+        observation.measurements.grid_import_energy_wh = energy.grid_import_energy_wh;
+        observation.measurements.grid_export_energy_wh = energy.grid_export_energy_wh;
+        observation.measurements.consumption_lifetime_wh = energy.consumption_lifetime_wh;
         observation.canonical_hash = reading_hash(&observation, &reading.channel_values, fills_gap);
         Some(ObservationUpsert {
             observation,
@@ -827,8 +1262,15 @@ impl IngestApiUseCases for StorageIngestApi {
         let repositories = self.repositories(system_id).await?;
         let source = Self::source(&repositories, system_id, &writer).await?;
         let received_at = i64::try_from(self.clock.now().epoch_millis()).unwrap_or_default();
+        let schemas = self.resolve_device_schemas(system_id, &request).await?;
         let channels = self
-            .register_channels(system_id, &request, received_at)
+            .register_channels(
+                system_id,
+                &request,
+                source.profile.as_deref(),
+                received_at,
+                &schemas,
+            )
             .await?;
         let mut marks = Marks::default();
 
@@ -836,7 +1278,9 @@ impl IngestApiUseCases for StorageIngestApi {
         let mut moments: BTreeMap<i64, Moment<'_>> = BTreeMap::new();
         for (index, measurement) in request.measurements.iter().enumerate() {
             let at = millis(measurement.measured_at);
-            moments.entry(at).or_default().measurement = Some((index, measurement));
+            let moment = moments.entry(at).or_default();
+            moment.measurement = Some((index, measurement));
+            moment.request = Some(&request);
             later(&mut marks.of("").measured_at, at);
             for device in &measurement.devices {
                 later(&mut marks.of(&device.id).measured_at, at);
@@ -859,22 +1303,15 @@ impl IngestApiUseCases for StorageIngestApi {
                 .await
                 .map_err(unavailable)?
             {
-                baseline.devices = Some(
-                    counters
-                        .lifetime_wh
-                        .iter()
-                        .filter_map(|(key, value)| {
-                            Some((device_channel(key)?.target.serial().to_owned(), *value))
-                        })
-                        .collect(),
-                );
+                baseline.devices = Some(Baseline::from_stored_device_counters(&counters));
             }
             let latest = repositories
                 .telemetry
                 .latest_counters(system_id, source.data_source_id, &source.key, first)
                 .await
                 .map_err(unavailable)?;
-            baseline.generation_lifetime_wh = latest.generation.map(|(_, value)| value);
+            baseline.generation_lifetime_wh =
+                read_generation_counter(latest.generation.map(|(_, value)| value));
             baseline.consumption_lifetime_wh = latest.consumption.map(|(_, value)| value);
 
             // Readings stored earlier between and right after the moments of
@@ -917,7 +1354,9 @@ impl IngestApiUseCases for StorageIngestApi {
                             at,
                             received_at,
                             moment,
+                            &request,
                             &channels,
+                            &schemas,
                             &mut baseline.clone(),
                             &mut rejected,
                         ));
@@ -929,7 +1368,9 @@ impl IngestApiUseCases for StorageIngestApi {
                         at,
                         received_at,
                         moment,
+                        &request,
                         &channels,
+                        &schemas,
                         &mut baseline,
                         &mut rejected,
                     )),

@@ -55,8 +55,13 @@ function installBackend(permissions: string[]): Backend {
       const tariffs = `/api/v1/systems/${systemId}/tariffs`;
       if (url === tariffs && method === "GET") return json(backend.tariffs);
       if (url === tariffs && method === "POST") {
-        const stored = { id: tariffId, ...body };
-        backend.tariffs = [stored];
+        const stored = {
+          id: backend.tariffs.length
+            ? "019505c8-7c85-7f0b-9bc3-2a3c4d5e6f79"
+            : tariffId,
+          ...body,
+        };
+        backend.tariffs = [...backend.tariffs, stored];
         return json(stored, 201);
       }
       if (url === `${tariffs}/${tariffId}` && method === "PUT") {
@@ -116,6 +121,9 @@ describe("tariffs section", () => {
     const client = renderSection("tariffs");
     const invalidated = vi.spyOn(client, "invalidateQueries");
 
+    await userEvent.click(
+      await screen.findByText("Tariff history and other tariffs"),
+    );
     expect(await screen.findByText("No tariff yet")).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Add tariff" }));
     expect(
@@ -173,9 +181,33 @@ describe("tariffs section", () => {
     expect(backend.requests[2]?.method).toBe("DELETE");
   });
 
+  it("saves the two current prices in currency minor units", async () => {
+    const backend = installBackend(["system_manage"]);
+    const user = userEvent.setup();
+    renderSection("tariffs");
+    await user.type(
+      await screen.findByLabelText("Feed-in remuneration (€/kWh)"),
+      "0.08",
+    );
+    await user.type(
+      screen.getByLabelText("Electricity import (€/kWh)"),
+      "0.32",
+    );
+    await user.click(screen.getByRole("button", { name: "Save settings" }));
+    expect(await screen.findByText("Tariffs saved")).toBeVisible();
+    expect(backend.tariffs).toHaveLength(2);
+    expect(backend.requests.map((request) => request.body)).toEqual([
+      expect.objectContaining({ direction: "export", minorUnitsPerKwh: 8 }),
+      expect.objectContaining({ direction: "import", minorUnitsPerKwh: 32 }),
+    ]);
+  });
+
   it("is read-only without management permission", async () => {
     installBackend(["system_read"]);
     renderSection("tariffs");
+    await userEvent.click(
+      await screen.findByText("Tariff history and other tariffs"),
+    );
 
     expect(await screen.findByText("No tariff yet")).toBeVisible();
     expect(
@@ -193,6 +225,7 @@ describe("sharing section", () => {
     const backend = installBackend(["system_manage"]);
     const user = userEvent.setup();
     renderSection("sharing");
+    await userEvent.click(await screen.findByText("More sharing settings"));
 
     const visibility = await screen.findByLabelText("Visibility");
     expect(visibility).toHaveValue("unlisted");
@@ -218,6 +251,7 @@ describe("sharing section", () => {
       value: { writeText },
     });
     renderSection("sharing");
+    await userEvent.click(await screen.findByText("More sharing settings"));
 
     const link = await screen.findByLabelText("Public link");
     expect(link).toHaveValue(
@@ -254,6 +288,7 @@ describe("sharing section", () => {
     const backend = installBackend(["system_manage"]);
     const user = userEvent.setup();
     renderSection("sharing");
+    await userEvent.click(await screen.findByText("More sharing settings"));
 
     await user.click(
       await screen.findByRole("switch", { name: "Public link enabled" }),
@@ -266,6 +301,7 @@ describe("sharing section", () => {
   it("is read-only without management permission", async () => {
     installBackend(["system_read"]);
     renderSection("sharing");
+    await userEvent.click(await screen.findByText("More sharing settings"));
 
     expect(await screen.findByLabelText("Visibility")).toBeDisabled();
     expect(

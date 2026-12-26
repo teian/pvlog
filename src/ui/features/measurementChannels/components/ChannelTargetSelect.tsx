@@ -1,5 +1,5 @@
 import type {
-  BindableInverter,
+  BindableEquipment,
   ChannelTargetKind,
 } from "@/features/measurementChannels/measurementChannels.types";
 import { useTranslation } from "react-i18next";
@@ -21,7 +21,7 @@ export function parseTarget(value: string): {
   };
 }
 
-/** Lets the user choose what a channel measures. @param props - Accessible name, current binding, the system's equipment and the change callback. @returns A select grouped by inverter. */
+/** Lets the user choose what a channel measures. @param props - Accessible name, current binding, the system's equipment and the change callback. @returns A select grouped by inverter and device kind. */
 export function ChannelTargetSelect({
   label,
   value,
@@ -31,7 +31,7 @@ export function ChannelTargetSelect({
 }: {
   label: string;
   value: string;
-  equipment: BindableInverter[];
+  equipment: BindableEquipment;
   disabled: boolean;
   onChange: (value: string) => void;
 }) {
@@ -48,17 +48,30 @@ export function ChannelTargetSelect({
     >
       <option value="unassigned">{t("channels.targets.unassigned")}</option>
       <option value="plant">{t("channels.targets.plant")}</option>
-      {equipment.map((inverter) => (
+      {equipment.inverters.map((inverter) => (
         <optgroup key={inverter.id} label={inverter.name}>
           <option value={targetValue("inverter", inverter.id)}>
             {t("channels.targets.inverter", { name: inverter.name })}
           </option>
+          {inverter.trackers.map((tracker) => (
+            <option key={tracker.id} value={targetValue("tracker", tracker.id)}>
+              {t("channels.targets.tracker", {
+                name: inverter.name,
+                number: tracker.number,
+              })}
+            </option>
+          ))}
           {inverter.strings.map((string) => (
             <option key={string.id} value={targetValue("string", string.id)}>
               {t("channels.targets.string", { name: string.name })}
             </option>
           ))}
         </optgroup>
+      ))}
+      {equipment.devices.map((device) => (
+        <option key={device.id} value={targetValue(device.kind, device.id)}>
+          {t(`channels.targets.${device.kind}`, { name: device.name })}
+        </option>
       ))}
     </select>
   );

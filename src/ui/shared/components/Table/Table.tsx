@@ -1,13 +1,17 @@
 /* eslint-disable react/no-multi-comp -- shadcn compound primitive */
 import type * as React from "react";
 
+import { useScrollableRegion } from "@/shared/hooks";
 import { cn } from "@/shared/lib/utils";
 
 function Table({ className, ...props }: React.ComponentProps<"table">) {
+  const region = useScrollableRegion<HTMLDivElement>();
   return (
     <div
-      className="relative w-full overflow-x-auto"
+      className="relative w-full overflow-x-auto focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
       data-slot="table-container"
+      ref={region.ref}
+      tabIndex={region.tabIndex}
     >
       <table
         className={cn("w-full caption-bottom text-sm", className)}

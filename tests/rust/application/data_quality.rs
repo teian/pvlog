@@ -13,6 +13,7 @@ fn sample(minute: i64, source: &str, value: u8, energy: u64, reset: u32) -> Qual
         value_fingerprint: [value; 32],
         quality_flags: 0,
         cumulative_energy_wh: Some(energy),
+        generation_power_watts: Some(400),
         counter_reset_sequence: Some(reset),
     }
 }
@@ -59,6 +60,13 @@ fn detects_each_quality_class_without_creating_points() -> Result<(), Box<dyn Er
     assert!(kinds.contains(&DataQualityKind::CounterReset));
     assert!(kinds.contains(&DataQualityKind::RejectedIngestion));
     assert!(kinds.contains(&DataQualityKind::AggregateLag));
+    assert_eq!(
+        issues
+            .iter()
+            .find(|issue| issue.kind == DataQualityKind::SuspectObservation)
+            .and_then(|issue| issue.generation_power_watts),
+        Some(400)
+    );
     assert_eq!(samples.len(), 4, "detector must not fabricate raw points");
     Ok(())
 }
@@ -102,4 +110,22 @@ fn unordered_or_out_of_range_events_are_rejected() {
         ),
         Err(DataQualityError::TimestampOutsideRange)
     );
+}
+
+#[test]
+fn current_reporting_interval_is_not_a_gap() -> Result<(), Box<dyn Error>> {
+    let issues = detect_data_quality(
+        0,
+        6 * MINUTE,
+        &[
+            sample(0, "source", 1, 100, 0),
+            sample(5, "source", 2, 101, 0),
+        ],
+        &[],
+        None,
+        6 * MINUTE,
+        policy(),
+    )?;
+    assert_eq!(issues, []);
+    Ok(())
 }

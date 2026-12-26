@@ -10,3 +10,4 @@ export { ForbiddenPage } from "./ForbiddenPage";
 export { LoginPage } from "./LoginPage";
 export { RecoveryPage } from "./RecoveryPage";
 export { SystemLayoutPage } from "./SystemLayoutPage";
+export { SystemInvertersPage } from "./SystemInvertersPage";

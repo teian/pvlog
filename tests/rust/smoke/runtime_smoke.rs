@@ -65,6 +65,36 @@ fn postgres_server_and_worker_boot_when_test_database_is_available() -> Result<(
 }
 
 #[test]
+fn server_refuses_pending_migrations_and_says_what_to_run() -> Result<(), Box<dyn Error>> {
+    let directory = TempDir::new()?;
+    let management_path = directory.path().join("management.sqlite3");
+    let systems_dir = directory.path().join("systems");
+    std::fs::create_dir_all(&systems_dir)?;
+    let settings = [
+        ("PVLOG_DATABASE__BACKEND", "sqlite"),
+        (
+            "PVLOG_DATABASE__SQLITE__MANAGEMENT_PATH",
+            path_text(&management_path)?,
+        ),
+        (
+            "PVLOG_DATABASE__SQLITE__SYSTEMS_DIR",
+            path_text(&systems_dir)?,
+        ),
+    ];
+    let output = configured_command(&settings).arg("server").output()?;
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("incompatible with this release"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("sqlite-management: 0001"), "{stderr}");
+    assert!(stderr.contains("(pending)"), "{stderr}");
+    assert!(stderr.contains("pvlog migrate apply"), "{stderr}");
+    Ok(())
+}
+
+#[test]
 fn dotenv_and_toml_configuration_are_loaded_together() -> Result<(), Box<dyn Error>> {
     let directory = TempDir::new()?;
     let management_path = directory.path().join("from-dotenv.sqlite3");

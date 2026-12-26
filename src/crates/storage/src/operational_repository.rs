@@ -85,6 +85,8 @@ pub struct WebhookSubscriptionRecord {
     pub event_types: Value,
     pub encryption_key_id: String,
     pub encrypted_signing_secret: Vec<u8>,
+    /// Challenge digest while the endpoint awaits verification.
+    pub verification_digest: Option<Vec<u8>>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -483,7 +485,7 @@ impl OperationalRepository for SqliteOperationalRepository {
         r: &WebhookSubscriptionRecord,
     ) -> Result<(), OperationalRepositoryError> {
         let mut m = self.management().await?;
-        sqlx::query("INSERT INTO account_webhook_subscriptions (id,account_id,name,endpoint_url,state,event_types_json,encryption_key_id,encrypted_signing_secret,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,endpoint_url=excluded.endpoint_url,state=excluded.state,event_types_json=excluded.event_types_json,encryption_key_id=excluded.encryption_key_id,encrypted_signing_secret=excluded.encrypted_signing_secret,updated_at=excluded.updated_at,version=version+1 WHERE account_webhook_subscriptions.account_id=excluded.account_id").bind(blob(r.id.as_uuid())).bind(blob(self.account_id.as_uuid())).bind(&r.name).bind(&r.endpoint_url).bind(&r.state).bind(serde_json::to_string(&r.event_types)?).bind(&r.encryption_key_id).bind(&r.encrypted_signing_secret).bind(r.created_at).bind(r.updated_at).execute(&mut *m).await?;
+        sqlx::query("INSERT INTO account_webhook_subscriptions (id,account_id,name,endpoint_url,state,event_types_json,encryption_key_id,encrypted_signing_secret,verification_digest,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,endpoint_url=excluded.endpoint_url,state=excluded.state,event_types_json=excluded.event_types_json,encryption_key_id=excluded.encryption_key_id,encrypted_signing_secret=excluded.encrypted_signing_secret,verification_digest=excluded.verification_digest,updated_at=excluded.updated_at,version=version+1 WHERE account_webhook_subscriptions.account_id=excluded.account_id").bind(blob(r.id.as_uuid())).bind(blob(self.account_id.as_uuid())).bind(&r.name).bind(&r.endpoint_url).bind(&r.state).bind(serde_json::to_string(&r.event_types)?).bind(&r.encryption_key_id).bind(&r.encrypted_signing_secret).bind(r.verification_digest.as_deref()).bind(r.created_at).bind(r.updated_at).execute(&mut *m).await?;
         Ok(())
     }
     async fn webhook(
@@ -491,12 +493,12 @@ impl OperationalRepository for SqliteOperationalRepository {
         id: WebhookSubscriptionId,
     ) -> Result<Option<WebhookSubscriptionRecord>, OperationalRepositoryError> {
         let mut m = self.management().await?;
-        let row=sqlx::query("SELECT id,name,endpoint_url,state,event_types_json,encryption_key_id,encrypted_signing_secret,created_at,updated_at FROM account_webhook_subscriptions WHERE id=? AND account_id=?").bind(blob(id.as_uuid())).bind(blob(self.account_id.as_uuid())).fetch_optional(&mut *m).await?;
+        let row=sqlx::query("SELECT id,name,endpoint_url,state,event_types_json,encryption_key_id,encrypted_signing_secret,verification_digest,created_at,updated_at FROM account_webhook_subscriptions WHERE id=? AND account_id=?").bind(blob(id.as_uuid())).bind(blob(self.account_id.as_uuid())).fetch_optional(&mut *m).await?;
         row.map(|r| sqlite_webhook(&r)).transpose()
     }
     async fn webhooks(&self) -> Result<Vec<WebhookSubscriptionRecord>, OperationalRepositoryError> {
         let mut m = self.management().await?;
-        let rows = sqlx::query("SELECT id,name,endpoint_url,state,event_types_json,encryption_key_id,encrypted_signing_secret,created_at,updated_at FROM account_webhook_subscriptions WHERE account_id=? AND state<>'deleted' ORDER BY name,id").bind(blob(self.account_id.as_uuid())).fetch_all(&mut *m).await?;
+        let rows = sqlx::query("SELECT id,name,endpoint_url,state,event_types_json,encryption_key_id,encrypted_signing_secret,verification_digest,created_at,updated_at FROM account_webhook_subscriptions WHERE account_id=? AND state<>'deleted' ORDER BY name,id").bind(blob(self.account_id.as_uuid())).fetch_all(&mut *m).await?;
         rows.iter().map(sqlite_webhook).collect()
     }
     async fn delete_webhook(
@@ -728,7 +730,7 @@ impl OperationalRepository for PostgresOperationalRepository {
         r: &WebhookSubscriptionRecord,
     ) -> Result<(), OperationalRepositoryError> {
         let mut c = self.connection().await?;
-        sqlx::query("INSERT INTO integrations.webhook_subscriptions (account_id,id,name,endpoint_url,state,event_types,encryption_key_id,encrypted_signing_secret,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(account_id,id) DO UPDATE SET name=excluded.name,endpoint_url=excluded.endpoint_url,state=excluded.state,event_types=excluded.event_types,encryption_key_id=excluded.encryption_key_id,encrypted_signing_secret=excluded.encrypted_signing_secret,updated_at=excluded.updated_at").bind(self.account_id.as_uuid()).bind(r.id.as_uuid()).bind(&r.name).bind(&r.endpoint_url).bind(&r.state).bind(&r.event_types).bind(&r.encryption_key_id).bind(&r.encrypted_signing_secret).bind(r.created_at).bind(r.updated_at).execute(&mut *c).await?;
+        sqlx::query("INSERT INTO integrations.webhook_subscriptions (account_id,id,name,endpoint_url,state,event_types,encryption_key_id,encrypted_signing_secret,verification_digest,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(account_id,id) DO UPDATE SET name=excluded.name,endpoint_url=excluded.endpoint_url,state=excluded.state,event_types=excluded.event_types,encryption_key_id=excluded.encryption_key_id,encrypted_signing_secret=excluded.encrypted_signing_secret,verification_digest=excluded.verification_digest,updated_at=excluded.updated_at").bind(self.account_id.as_uuid()).bind(r.id.as_uuid()).bind(&r.name).bind(&r.endpoint_url).bind(&r.state).bind(&r.event_types).bind(&r.encryption_key_id).bind(&r.encrypted_signing_secret).bind(r.verification_digest.as_deref()).bind(r.created_at).bind(r.updated_at).execute(&mut *c).await?;
         c.close().await?;
         Ok(())
     }
@@ -737,13 +739,13 @@ impl OperationalRepository for PostgresOperationalRepository {
         id: WebhookSubscriptionId,
     ) -> Result<Option<WebhookSubscriptionRecord>, OperationalRepositoryError> {
         let mut c = self.connection().await?;
-        let row=sqlx::query("SELECT id,name,endpoint_url,state,event_types,encryption_key_id,encrypted_signing_secret,created_at,updated_at FROM integrations.webhook_subscriptions WHERE account_id=$1 AND id=$2").bind(self.account_id.as_uuid()).bind(id.as_uuid()).fetch_optional(&mut *c).await?;
+        let row=sqlx::query("SELECT id,name,endpoint_url,state,event_types,encryption_key_id,encrypted_signing_secret,verification_digest,created_at,updated_at FROM integrations.webhook_subscriptions WHERE account_id=$1 AND id=$2").bind(self.account_id.as_uuid()).bind(id.as_uuid()).fetch_optional(&mut *c).await?;
         c.close().await?;
         row.map(|r| pg_webhook(&r)).transpose()
     }
     async fn webhooks(&self) -> Result<Vec<WebhookSubscriptionRecord>, OperationalRepositoryError> {
         let mut c = self.connection().await?;
-        let rows = sqlx::query("SELECT id,name,endpoint_url,state,event_types,encryption_key_id,encrypted_signing_secret,created_at,updated_at FROM integrations.webhook_subscriptions WHERE account_id=$1 AND state<>'deleted' ORDER BY name,id")
+        let rows = sqlx::query("SELECT id,name,endpoint_url,state,event_types,encryption_key_id,encrypted_signing_secret,verification_digest,created_at,updated_at FROM integrations.webhook_subscriptions WHERE account_id=$1 AND state<>'deleted' ORDER BY name,id")
             .bind(self.account_id.as_uuid()).fetch_all(&mut *c).await?;
         c.close().await?;
         rows.iter().map(pg_webhook).collect()
@@ -954,11 +956,11 @@ fn pg_rollup(r: &sqlx::postgres::PgRow) -> Result<RollupRecord, OperationalRepos
         point_count: r.get("point_count"),
         expected_count: r.get("expected_count"),
         generation_energy_wh: r.get("generation_energy_sum_wh"),
-        consumption_energy_wh: r.try_get("consumption_energy_sum_wh").ok(),
-        generation_power_min_watts: r.try_get("generation_power_min_watts").ok(),
-        generation_power_max_watts: r.try_get("generation_power_max_watts").ok(),
-        generation_power_first_watts: r.try_get("generation_power_first_watts").ok(),
-        generation_power_last_watts: r.try_get("generation_power_last_watts").ok(),
+        consumption_energy_wh: r.try_get("consumption_energy_sum_wh").ok().flatten(),
+        generation_power_min_watts: r.try_get("generation_power_min_watts").ok().flatten(),
+        generation_power_max_watts: r.try_get("generation_power_max_watts").ok().flatten(),
+        generation_power_first_watts: r.try_get("generation_power_first_watts").ok().flatten(),
+        generation_power_last_watts: r.try_get("generation_power_last_watts").ok().flatten(),
         quality_flags: r.get("quality_flags"),
         coverage_basis_points: r.get("coverage_basis_points"),
         calculated_at: r.get("calculated_at"),
@@ -1025,6 +1027,7 @@ fn pg_webhook(
         event_types: r.get("event_types"),
         encryption_key_id: r.get("encryption_key_id"),
         encrypted_signing_secret: r.get("encrypted_signing_secret"),
+        verification_digest: r.get("verification_digest"),
         created_at: r.get("created_at"),
         updated_at: r.get("updated_at"),
     })
@@ -1097,11 +1100,11 @@ fn sqlite_rollup(r: &sqlx::sqlite::SqliteRow) -> Result<RollupRecord, Operationa
         point_count: r.get("point_count"),
         expected_count: r.get("expected_count"),
         generation_energy_wh: r.get("generation_energy_sum_wh"),
-        consumption_energy_wh: r.try_get("consumption_energy_sum_wh").ok(),
-        generation_power_min_watts: r.try_get("generation_power_min_watts").ok(),
-        generation_power_max_watts: r.try_get("generation_power_max_watts").ok(),
-        generation_power_first_watts: r.try_get("generation_power_first_watts").ok(),
-        generation_power_last_watts: r.try_get("generation_power_last_watts").ok(),
+        consumption_energy_wh: r.try_get("consumption_energy_sum_wh").ok().flatten(),
+        generation_power_min_watts: r.try_get("generation_power_min_watts").ok().flatten(),
+        generation_power_max_watts: r.try_get("generation_power_max_watts").ok().flatten(),
+        generation_power_first_watts: r.try_get("generation_power_first_watts").ok().flatten(),
+        generation_power_last_watts: r.try_get("generation_power_last_watts").ok().flatten(),
         quality_flags: r.get("quality_flags"),
         coverage_basis_points: r.get("coverage_basis_points"),
         calculated_at: r.get("calculated_at"),
@@ -1168,6 +1171,7 @@ fn sqlite_webhook(
         event_types: serde_json::from_str(&r.get::<String, _>("event_types_json"))?,
         encryption_key_id: r.get("encryption_key_id"),
         encrypted_signing_secret: r.get("encrypted_signing_secret"),
+        verification_digest: r.get("verification_digest"),
         created_at: r.get("created_at"),
         updated_at: r.get("updated_at"),
     })

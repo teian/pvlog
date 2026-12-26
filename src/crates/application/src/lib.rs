@@ -14,6 +14,7 @@ mod daily_values;
 mod data_quality;
 mod data_sources;
 mod device_identity;
+mod device_schemas;
 mod equipment_catalog;
 mod equipment_configuration;
 mod identity_linking;
@@ -30,6 +31,7 @@ mod oauth2_connector;
 mod observation_correction;
 mod oidc;
 mod pagination;
+mod passkey;
 mod ports;
 mod provider_data;
 mod pvoutput_import;
@@ -59,7 +61,7 @@ pub use alert_rules::{
 pub use analytics_api::{
     AnalysisExportFormat, AnalysisExportRequest, AnalysisExportResult,
     ModeledAnalysisExportMetadata, ModeledAnalysisExportSelection, ModernAnalyticsError,
-    ModernAnalyticsUseCases,
+    ModernAnalyticsUseCases, QualityReview, QualityReviewObservation,
 };
 pub use api_token::{ApiToken, ApiTokenError, ApiTokenRecord, ApiTokenRepository, ApiTokenService};
 pub use authorization_boundary::{
@@ -73,12 +75,15 @@ pub use batch_ingestion::{
 pub use browser_session::{
     BrowserSession, BrowserSessionError, BrowserSessionPolicy, BrowserSessionRecord,
     BrowserSessionRepository, BrowserSessionService, BrowserSessionUseCases, SessionCookie,
+    session_csrf_matches,
 };
 pub use channel_values::{
     ChannelAggregation, ChannelReading, ChannelTyping, ChannelValueError, ChannelValueType,
-    DEVICE_CHANNEL_KEYS, DecimalValue, DeviceChannel, DeviceChannelKey, DeviceChannelTarget,
-    MAXIMUM_CHANNEL_SCALE, RejectedChannel, SBFSPOT_CHANNEL_KEYS, StatusCodeLabel,
-    channel_typing_for, device_channel, scaled_channel_value, status_code_label,
+    DEVICE_CHANNEL_KEYS, DEVICE_STATUS_LABELS, DecimalValue, DeviceChannel, DeviceChannelKey,
+    DeviceChannelKind, DeviceChannelTarget, FRONIUS_CHANNEL_KEYS, FRONIUS_STATUS_LABELS,
+    GRID_RELAY_LABELS, MAXIMUM_CHANNEL_SCALE, RejectedChannel, SBFSPOT_CHANNEL_KEYS,
+    SMALOG_CHANNEL_KEYS, StatusCodeLabel, channel_typing_for, device_channel,
+    resolved_channel_name, scaled_channel_value, status_code_label, status_code_label_for_profile,
 };
 pub use daily_values::{
     ComputedDay, DayBasis, DayEnergy, IMPORT_BANDS, MAXIMUM_WEATHER_CONDITION_CHARACTERS,
@@ -98,6 +103,12 @@ pub use device_identity::{
     device_states_of_charge_in_range, system_state_of_charge_basis_points,
     validate_reported_devices,
 };
+pub use device_schemas::{
+    DeviceSchemaPage, DeviceSchemaQuery, DeviceSchemaRegistry, DeviceSchemaRegistryError,
+    find_matching_schema, mapped_device_readings, mapped_status_state,
+    merge_and_page_device_schemas, schema_declares_channel, schema_mapping_for_key,
+    schema_mapping_for_target_key, state_key_for_status_key, validate_device_schema_with_scheme,
+};
 pub use equipment_catalog::{
     EquipmentCatalog, EquipmentCatalogError, EquipmentCatalogPage, EquipmentCatalogQuery,
 };
@@ -116,14 +127,18 @@ pub use import_export::{
 };
 pub use ingest::{
     DerivedGeneration, DeviceTotals, INGEST_CONTENT_ENCODINGS, INGEST_SCHEMA_VERSION,
-    IngestBattery, IngestCapabilities, IngestDailySummary, IngestDevice, IngestDeviceValues,
-    IngestEnergySample, IngestEvent, IngestExtraValue, IngestLimits, IngestMeasurement,
-    IngestPhase, IngestRejection, IngestRequest, IngestRequestProblem, IngestSource,
-    IngestSystemValues, IngestTracker, LifetimeCounters, MAXIMUM_INGEST_BODY_BYTES,
-    MAXIMUM_INGEST_DAILY_SUMMARIES, MAXIMUM_INGEST_DECODED_BYTES, MAXIMUM_INGEST_DEVICES,
-    MAXIMUM_INGEST_ENERGY_SAMPLES, MAXIMUM_INGEST_EVENTS, MAXIMUM_INGEST_EXTRA_VALUES,
-    MAXIMUM_INGEST_MEASUREMENTS, check_ingest_request, derive_generation, device_channel_readings,
-    device_totals, ingest_capabilities, unknown_ingest_member, validate_ingest_request,
+    IngestAcTotal, IngestBattery, IngestCapabilities, IngestDailySummary, IngestDevice,
+    IngestDeviceRating, IngestDeviceValues, IngestEnergySample, IngestEvent, IngestExtraValue,
+    IngestLimits, IngestMeasurement, IngestPhase, IngestRejection, IngestRequest,
+    IngestRequestProblem, IngestSource, IngestStatus, IngestSystemValues, IngestTracker,
+    LifetimeCounters, MAXIMUM_INGEST_BODY_BYTES, MAXIMUM_INGEST_DAILY_SUMMARIES,
+    MAXIMUM_INGEST_DECODED_BYTES, MAXIMUM_INGEST_DEVICES, MAXIMUM_INGEST_ENERGY_SAMPLES,
+    MAXIMUM_INGEST_EVENTS, MAXIMUM_INGEST_EXTRA_VALUES, MAXIMUM_INGEST_MEASUREMENTS,
+    SystemCounters, check_ingest_request, derive_consumption, derive_generation,
+    derive_grid_export, derive_grid_import, device_channel_readings, device_totals,
+    ingest_capabilities, is_generation_lifetime_key, is_meter_consumption_key, is_meter_export_key,
+    is_meter_import_key, is_meter_role_key, read_generation_counter, unknown_ingest_member,
+    validate_ingest_request,
 };
 pub use ingestion_admission::{
     IngestionAdmission, IngestionAdmissionError, IngestionAdmissionMetrics, IngestionPermit,
@@ -162,6 +177,10 @@ pub use oidc::{
     OidcAuthorizationRequest, OidcConnectorSettings, OidcProtocolClient, OidcProtocolError,
 };
 pub use pagination::{CursorPosition, PageCursorCodec, PaginationError};
+pub use passkey::{
+    AuthPreference, AuthenticatePasskeyInput, PasskeyError, PasskeyLoginOptions, PasskeyRecord,
+    PasskeyRepository, PasskeyService, PasskeyUseCases, RegisterPasskeyInput,
+};
 pub use ports::{
     AuthorizationRequest, Clock, CredentialService, EntityRepository, IdentityClaims,
     IdentityService, InsolationPoint, InsolationProvider, JobQueue, PortError, SecretResolver,

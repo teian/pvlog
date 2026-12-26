@@ -15,6 +15,9 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "design:preview": "vite --config docs/design/react-tailwind/vite.config.ts",
+    "design:build": "vite build --config docs/design/react-tailwind/vite.config.ts",
+    "design:typecheck": "tsc -p docs/design/react-tailwind/tsconfig.json --noEmit",
     "backend:server": "cargo run-server",
     "backend:worker": "cargo run-worker",
     "demo:build": "bun scripts/demo/build.mjs",

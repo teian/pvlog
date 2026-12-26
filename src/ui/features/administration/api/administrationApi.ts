@@ -28,13 +28,15 @@ import {
   type EmailNotificationSettings,
   type RetentionBackupSettings,
 } from "@/features/administration/types/administration.types";
-import { sessionJsonRequest } from "@/shared/api/sessionRequest";
+import {
+  SessionRequestError,
+  sessionJsonRequest,
+} from "@/shared/api/sessionRequest";
 import { z } from "zod";
 
 async function getJson(path: string): Promise<unknown> {
   const response = await fetch(path, { credentials: "same-origin" });
-  if (!response.ok)
-    throw new Error(`request_failed:${String(response.status)}`);
+  if (!response.ok) throw new SessionRequestError(response.status, null, null);
   return response.json();
 }
 
@@ -208,6 +210,36 @@ export async function updateAlertRule(
   );
 }
 
+/** Creates a new alert rule for one system in the active account. @param accountId - Owning account. @param input - Rule name, kind, timezone, threshold condition, and system. @returns Validated created rule. */
+export async function createAlertRule(
+  accountId: string,
+  input: {
+    name: string;
+    kind: string;
+    timezone: string;
+    enabled: boolean;
+    condition: Record<string, unknown>;
+    systemId: string;
+  },
+): Promise<AlertRule> {
+  return alertRuleSchema.parse(
+    await sessionJsonRequest(`/api/v1/accounts/${accountId}/alerts`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  );
+}
+
+/** Deletes one account alert rule. @param accountId - Owning account. @param alertId - Rule identifier. @returns Completion after deletion. */
+export async function deleteAlertRule(
+  accountId: string,
+  alertId: string,
+): Promise<void> {
+  await sessionJsonRequest(`/api/v1/accounts/${accountId}/alerts/${alertId}`, {
+    method: "DELETE",
+  });
+}
+
 /** Lists configured webhook notification channels for one account. */
 export async function fetchWebhooks(
   accountId: string,
@@ -215,6 +247,44 @@ export async function fetchWebhooks(
   return z
     .array(webhookSubscriptionSchema)
     .parse(await getJson(`/api/v1/accounts/${accountId}/webhooks`));
+}
+
+/** Creates a pending webhook target and returns its verification challenge. @param accountId - Owning account. @param input - Endpoint URL and subscribed events. @returns Validated subscription including one-time challenge. */
+export async function createWebhook(
+  accountId: string,
+  input: { endpoint: string; events: string[] },
+): Promise<WebhookSubscription> {
+  return webhookSubscriptionSchema.parse(
+    await sessionJsonRequest(`/api/v1/accounts/${accountId}/webhooks`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  );
+}
+
+/** Confirms endpoint ownership with the challenge returned at creation. @param accountId - Owning account. @param webhookId - Subscription identifier. @param challenge - One-time challenge string. @returns Validated active subscription. */
+export async function verifyWebhook(
+  accountId: string,
+  webhookId: string,
+  challenge: string,
+): Promise<WebhookSubscription> {
+  return webhookSubscriptionSchema.parse(
+    await sessionJsonRequest(
+      `/api/v1/accounts/${accountId}/webhooks/${webhookId}/verify`,
+      { method: "POST", body: JSON.stringify({ challenge }) },
+    ),
+  );
+}
+
+/** Deletes one webhook notification target. @param accountId - Owning account. @param webhookId - Subscription identifier. @returns Completion after deletion. */
+export async function deleteWebhook(
+  accountId: string,
+  webhookId: string,
+): Promise<void> {
+  await sessionJsonRequest(
+    `/api/v1/accounts/${accountId}/webhooks/${webhookId}`,
+    { method: "DELETE" },
+  );
 }
 
 export async function fetchAdministrationUsers(): Promise<

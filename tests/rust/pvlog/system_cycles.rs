@@ -292,7 +292,7 @@ async fn yield_cycle_purges_expired_runs_that_no_projection_needs() -> Result<()
 async fn notifications_gather_alerts_from_every_system_and_webhooks_from_management()
 -> Result<(), Box<dyn Error>> {
     let fixture = Fixture::new().await?;
-    let notifications = ManagementNotificationApi::new(fixture.target.clone());
+    let notifications = ManagementNotificationApi::new(fixture.target.clone(), [7; 32]);
     let mut alerts = Vec::new();
     for (index, &system_id) in fixture.systems[..2].iter().enumerate() {
         let created = notifications
@@ -360,6 +360,7 @@ async fn notifications_gather_alerts_from_every_system_and_webhooks_from_managem
         event_types: json!(["alert.triggered"]),
         encryption_key_id: "key-1".to_owned(),
         encrypted_signing_secret: vec![1, 2, 3],
+        verification_digest: None,
         created_at: START,
         updated_at: START,
     };
@@ -462,14 +463,16 @@ fn inverter(system_id: SystemId) -> InverterRecord {
         updated_at: 1,
         firmware_version: None,
         firmware_changed_at: None,
+        trackers: Vec::new(),
         strings: vec![PvStringRecord {
             id: StringId::new(),
             inverter_id,
             name: "South".to_owned(),
-            panel_count: 20,
+            tracker_number: None,
+            panel_count: Some(20),
             panel_manufacturer: None,
             panel_model: None,
-            rated_power_watts: 8_000,
+            rated_power_watts: Some(8_000),
             module_catalog_entry_id: None,
             module_catalog_revision: None,
             value_provenance: EquipmentValueProvenance::Manual,

@@ -10,27 +10,36 @@ import {
   Input,
   Separator,
 } from "@/shared/components";
+import { formatCapacity } from "@/shared/lib/format";
 import { ChevronDownIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
-/** Edits one PV string and computes its live peak capacity. @param props - String identity, draft, removal state and change callbacks. @returns Sectioned string editor card. */
+const optionalNumber = (value: string): number | null =>
+  value.trim() === "" ? null : Number(value);
+
+/** Edits one PV string over an optional tracker with independently optional module data. @param props - String identity, draft, tracker numbers, removal state and change callbacks. @returns Sectioned string editor card. */
 export function StringDraftEditor({
   id,
   value,
+  trackers,
   canRemove,
   onChange,
   onRemove,
 }: {
   id: string;
   value: SystemStringDraft;
+  trackers: number[];
   canRemove: boolean;
   onChange: (value: SystemStringDraft) => void;
   onRemove: () => void;
 }) {
-  const { t } = useTranslation();
+  const { i18n, t } = useTranslation();
   const [advanced, setAdvanced] = useState(false);
-  const kwp = (value.panelCount * value.modulePeakPowerWatts) / 1000;
+  const kwp =
+    value.panelCount !== null && value.modulePeakPowerWatts !== null
+      ? (value.panelCount * value.modulePeakPowerWatts) / 1000
+      : null;
   const patch = (next: Partial<SystemStringDraft>) => {
     onChange({ ...value, ...next });
   };
@@ -45,8 +54,13 @@ export function StringDraftEditor({
           }}
           value={value.name}
         />
-        <span className="font-mono text-sm font-semibold text-brand-foreground">
-          {kwp.toFixed(2)} {t("systemManagement.units.kwp")}
+        <span
+          className="font-mono text-sm font-semibold text-brand-foreground"
+          data-testid="string-capacity"
+        >
+          {kwp === null
+            ? t("systemManagement.wizard.capacityUnknown")
+            : formatCapacity(kwp * 1000, i18n.language)}
         </span>
         <Button
           aria-label={t("systemManagement.actions.deleteString", {
@@ -61,6 +75,43 @@ export function StringDraftEditor({
           <Trash2Icon />
         </Button>
       </header>
+      <FieldGroup className="grid gap-3 sm:grid-cols-2">
+        <Field>
+          <FieldLabel htmlFor={`${id}-tracker`}>
+            {t("systemManagement.wizard.tracker")}
+          </FieldLabel>
+          <select
+            className="h-9 rounded-md border border-input bg-background px-3 text-sm"
+            id={`${id}-tracker`}
+            onChange={(event) => {
+              patch({
+                tracker:
+                  event.target.value === "" ? null : Number(event.target.value),
+              });
+            }}
+            value={value.tracker ?? ""}
+          >
+            <option value="">{t("systemManagement.wizard.noTracker")}</option>
+            {trackers.map((number) => (
+              <option key={number} value={number}>
+                {t("discovery.trackerLabel", { number })}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field>
+          <FieldLabel htmlFor={`${id}-manufacturer`}>
+            {t("systemManagement.wizard.moduleManufacturer")}
+          </FieldLabel>
+          <Input
+            id={`${id}-manufacturer`}
+            onChange={(event) => {
+              patch({ panelManufacturer: event.target.value });
+            }}
+            value={value.panelManufacturer}
+          />
+        </Field>
+      </FieldGroup>
       <ModuleCatalogField
         id={`${id}-module`}
         onSelect={(entry, manual) => {
@@ -97,10 +148,11 @@ export function StringDraftEditor({
             id={`${id}-count`}
             min={1}
             onChange={(event) => {
-              patch({ panelCount: Number(event.target.value) });
+              patch({ panelCount: optionalNumber(event.target.value) });
             }}
+            placeholder={t("systemManagement.wizard.missing")}
             type="number"
-            value={value.panelCount === 0 ? "" : value.panelCount}
+            value={value.panelCount ?? ""}
           />
         </Field>
         <Field>
@@ -111,12 +163,13 @@ export function StringDraftEditor({
             id={`${id}-wp`}
             min={1}
             onChange={(event) => {
-              patch({ modulePeakPowerWatts: Number(event.target.value) });
+              patch({
+                modulePeakPowerWatts: optionalNumber(event.target.value),
+              });
             }}
+            placeholder={t("systemManagement.wizard.missing")}
             type="number"
-            value={
-              value.modulePeakPowerWatts === 0 ? "" : value.modulePeakPowerWatts
-            }
+            value={value.modulePeakPowerWatts ?? ""}
           />
         </Field>
         <Field className="sm:col-span-2">
@@ -127,12 +180,16 @@ export function StringDraftEditor({
             className="h-9 rounded-md border border-input bg-background px-3 text-sm"
             id={`${id}-orientation`}
             onChange={(event) => {
-              patch({ orientationDegrees: Number(event.target.value) });
+              patch({
+                orientationDegrees:
+                  event.target.value === "" ? null : Number(event.target.value),
+              });
             }}
-            value={value.orientationDegrees}
+            value={value.orientationDegrees ?? ""}
           >
+            <option value="">{t("systemManagement.wizard.missing")}</option>
             {ORIENTATIONS.map(([degrees, key]) => (
-              <option key={degrees} value={degrees}>
+              <option key={key} value={degrees}>
                 {t(`systemManagement.orientation.${key}`)}
               </option>
             ))}
@@ -167,10 +224,12 @@ export function StringDraftEditor({
                 max={359}
                 min={0}
                 onChange={(event) => {
-                  patch({ orientationDegrees: Number(event.target.value) });
+                  patch({
+                    orientationDegrees: optionalNumber(event.target.value),
+                  });
                 }}
                 type="number"
-                value={value.orientationDegrees}
+                value={value.orientationDegrees ?? ""}
               />
             </Field>
             <Field>
@@ -182,10 +241,10 @@ export function StringDraftEditor({
                 max={90}
                 min={0}
                 onChange={(event) => {
-                  patch({ tiltDegrees: Number(event.target.value) });
+                  patch({ tiltDegrees: optionalNumber(event.target.value) });
                 }}
                 type="number"
-                value={value.tiltDegrees}
+                value={value.tiltDegrees ?? ""}
               />
             </Field>
             <Field>
@@ -195,11 +254,51 @@ export function StringDraftEditor({
               <Input
                 id={`${id}-temp`}
                 onChange={(event) => {
-                  patch({ temperatureCoefficient: Number(event.target.value) });
+                  patch({
+                    temperatureCoefficient: optionalNumber(event.target.value),
+                  });
                 }}
                 step="0.01"
                 type="number"
-                value={value.temperatureCoefficient}
+                value={value.temperatureCoefficient ?? ""}
+              />
+            </Field>
+          </FieldGroup>
+          <FieldGroup className="grid gap-3 sm:grid-cols-2">
+            <Field>
+              <FieldLabel htmlFor={`${id}-effective-from`}>
+                {t("systemManagement.wizard.effectiveFrom")}
+              </FieldLabel>
+              <Input
+                id={`${id}-effective-from`}
+                onChange={(event) => {
+                  const from = Date.parse(`${event.target.value}T00:00:00Z`);
+                  if (Number.isFinite(from)) patch({ effectiveFrom: from });
+                }}
+                type="date"
+                value={new Date(value.effectiveFrom).toISOString().slice(0, 10)}
+              />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor={`${id}-effective-to`}>
+                {t("systemManagement.wizard.effectiveTo")}
+              </FieldLabel>
+              <Input
+                id={`${id}-effective-to`}
+                onChange={(event) => {
+                  patch({
+                    effectiveTo:
+                      event.target.value === ""
+                        ? null
+                        : Date.parse(`${event.target.value}T00:00:00Z`),
+                  });
+                }}
+                type="date"
+                value={
+                  value.effectiveTo === null
+                    ? ""
+                    : new Date(value.effectiveTo).toISOString().slice(0, 10)
+                }
               />
             </Field>
           </FieldGroup>

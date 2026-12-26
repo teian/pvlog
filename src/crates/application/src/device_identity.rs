@@ -26,6 +26,8 @@ pub struct ReportedDevice {
     pub id: String,
     /// Kind of device, `inverter` when not stated.
     pub kind: Option<String>,
+    /// Manufacturer name, when the source knows it.
+    pub manufacturer: Option<String>,
     /// Device family identifier, such as SMA's `SUSy` ID.
     pub family_id: Option<String>,
     /// Name the operator gave the device in the logger.
@@ -36,6 +38,12 @@ pub struct ReportedDevice {
     pub firmware: Option<String>,
     /// How the logger reaches the device, such as `bluetooth` or `speedwire`.
     pub transport: Option<String>,
+    /// Optional rating metadata reported by the source.
+    pub rated_power_watts: Option<i64>,
+    pub capacity_wh: Option<i64>,
+    pub mppt_count: Option<i64>,
+    /// Meter role, for a device of kind `meter`.
+    pub role: Option<String>,
 }
 
 /// Checks the device identities of one reading.
@@ -56,8 +64,23 @@ pub fn validate_reported_devices(devices: &[ReportedDevice]) -> Result<(), Inval
                 .id
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
+        let kind_valid = device
+            .kind
+            .as_deref()
+            .is_none_or(|kind| matches!(kind, "inverter" | "meter" | "battery" | "sensor"));
+        let role_valid = device
+            .role
+            .as_deref()
+            .is_none_or(|role| matches!(role, "grid" | "consumption" | "production" | "submeter"));
+        let role_matches_kind = device.role.is_none() || device.kind.as_deref() == Some("meter");
+        let rating_valid = device.rated_power_watts.is_none_or(|value| value >= 0)
+            && device.capacity_wh.is_none_or(|value| value >= 0)
+            && device
+                .mppt_count
+                .is_none_or(|value| (0..=255).contains(&value));
         let texts = [
             &device.kind,
+            &device.manufacturer,
             &device.family_id,
             &device.configured_name,
             &device.reported_name,
@@ -71,7 +94,14 @@ pub fn validate_reported_devices(devices: &[ReportedDevice]) -> Result<(), Inval
                 && !text.chars().any(char::is_control)
         });
         let repeated = devices[..index].iter().any(|other| other.id == device.id);
-        if !id_valid || !texts_valid || repeated {
+        if !id_valid
+            || !texts_valid
+            || !kind_valid
+            || !role_valid
+            || !role_matches_kind
+            || !rating_valid
+            || repeated
+        {
             return Err(InvalidReportedDevice);
         }
     }
@@ -87,7 +117,8 @@ pub struct InvalidReportedDevice;
 /// Returns `None` for any other key and for a reading without a value.
 fn device_state_of_charge(key: &str, reading: &ChannelReading) -> Option<DecimalValue> {
     let device = device_channel(key)?;
-    (device.definition.key == "inv.{serial}.battery.soc")
+    (device.definition.key == "inv.{serial}.battery.soc"
+        || device.definition.key == "battery.{serial}.soc")
         .then_some(reading.value)
         .flatten()
 }

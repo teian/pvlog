@@ -16,7 +16,7 @@ export function MobileNavigationHeader({
   const { t } = useTranslation();
 
   return (
-    <header className="flex h-[4.25rem] items-center justify-between border-b border-sidebar-border bg-sidebar px-4 text-sidebar-foreground md:hidden">
+    <header className="flex h-16 items-center justify-between border-b border-sidebar-border bg-sidebar px-4 text-sidebar-foreground md:hidden">
       <AppBrand />
       <Button
         aria-label={t("shell.openNavigation")}

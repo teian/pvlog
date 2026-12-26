@@ -111,11 +111,15 @@ impl PvSystem {
                     "inverter must belong to the containing system",
                 ));
             }
-            if inverter.strings.is_empty() {
+            if inverter.strings.iter().any(|string| {
+                string
+                    .tracker_number
+                    .is_some_and(|number| !(1..=255).contains(&number))
+            }) {
                 return Err(ValidationError::new(
-                    "inverter_without_strings",
-                    "inverters.strings",
-                    "inverter must contain at least one PV string",
+                    "invalid_tracker_number",
+                    "inverters.strings.tracker",
+                    "tracker number must be between 1 and 255",
                 ));
             }
             if inverter
@@ -131,6 +135,74 @@ impl PvSystem {
             }
         }
         Ok(())
+    }
+
+    /// Aggregates the strings of one inverter effective on `date`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for overlapping string versions, contradictory or
+    /// non-positive string capacity, or arithmetic overflow.
+    fn effective_strings(
+        &self,
+        inverter: &Inverter,
+        date: Date,
+        missing_reasons: &mut BTreeSet<ForecastCompletenessReason>,
+    ) -> Result<(i64, i64, Vec<EffectiveStringCapacity>), ValidationError> {
+        let mut seen_strings = BTreeSet::new();
+        let mut inverter_capacity = 0_i64;
+        let mut inverter_ready_capacity = 0_i64;
+        let mut strings = Vec::new();
+        for string in inverter
+            .strings
+            .iter()
+            .filter(|string| string.period.contains(date))
+        {
+            if !seen_strings.insert(string.id) {
+                return Err(ValidationError::new(
+                    "overlapping_string_configuration",
+                    "inverters.strings.period",
+                    "multiple versions of one PV string are effective on the same date",
+                ));
+            }
+            let capacity = string.derived_capacity()?;
+            if let (Some(rated), Some(derived)) = (string.rated_power, capacity)
+                && rated != derived
+            {
+                return Err(ValidationError::new(
+                    "contradictory_string_capacity",
+                    "inverters.strings.rated_power",
+                    "total string peak power must equal module count times module peak power",
+                ));
+            }
+            if let Some(rated) = capacity {
+                let value = rated.value();
+                if value <= 0 {
+                    return Err(ValidationError::new(
+                        "invalid_string_capacity",
+                        "inverters.strings.rated_power",
+                        "effective PV string peak power must be positive",
+                    ));
+                }
+                inverter_capacity = checked_capacity_add(inverter_capacity, value)?;
+            }
+
+            let reasons = self.forecast_incomplete_reasons(string, date);
+            let forecast_ready = reasons.is_empty();
+            if forecast_ready && let Some(rated) = capacity {
+                inverter_ready_capacity =
+                    checked_capacity_add(inverter_ready_capacity, rated.value())?;
+            } else {
+                missing_reasons.extend(reasons.iter().copied());
+            }
+            strings.push(EffectiveStringCapacity {
+                string_id: string.id,
+                total_peak_power: capacity,
+                forecast_ready,
+                incomplete_reasons: reasons,
+            });
+        }
+        Ok((inverter_capacity, inverter_ready_capacity, strings))
     }
 
     /// Selects the equipment configuration effective on `date` and aggregates DC capacity.
@@ -162,47 +234,8 @@ impl PvSystem {
                 ));
             }
 
-            let mut seen_strings = BTreeSet::new();
-            let mut inverter_capacity = 0_i64;
-            let mut inverter_ready_capacity = 0_i64;
-            let mut strings = Vec::new();
-            for string in inverter
-                .strings
-                .iter()
-                .filter(|string| string.period.contains(date))
-            {
-                if !seen_strings.insert(string.id) {
-                    return Err(ValidationError::new(
-                        "overlapping_string_configuration",
-                        "inverters.strings.period",
-                        "multiple versions of one PV string are effective on the same date",
-                    ));
-                }
-                let capacity = string.rated_power.value();
-                if capacity <= 0 {
-                    return Err(ValidationError::new(
-                        "invalid_string_capacity",
-                        "inverters.strings.rated_power",
-                        "effective PV string peak power must be positive",
-                    ));
-                }
-                inverter_capacity = checked_capacity_add(inverter_capacity, capacity)?;
-
-                let reasons = self.forecast_incomplete_reasons(string, date);
-                let forecast_ready = reasons.is_empty();
-                if forecast_ready {
-                    inverter_ready_capacity =
-                        checked_capacity_add(inverter_ready_capacity, capacity)?;
-                } else {
-                    missing_reasons.extend(reasons.iter().copied());
-                }
-                strings.push(EffectiveStringCapacity {
-                    string_id: string.id,
-                    total_peak_power: string.rated_power,
-                    forecast_ready,
-                    incomplete_reasons: reasons,
-                });
-            }
+            let (inverter_capacity, inverter_ready_capacity, strings) =
+                self.effective_strings(inverter, date, &mut missing_reasons)?;
 
             system_capacity = checked_capacity_add(system_capacity, inverter_capacity)?;
             ready_capacity = checked_capacity_add(ready_capacity, inverter_ready_capacity)?;
@@ -274,7 +307,7 @@ impl PvSystem {
         if string.panel_manufacturer.is_none() || string.panel_model.is_none() {
             reasons.insert(ForecastCompletenessReason::MissingModuleIdentity);
         }
-        if string.panel_count == 0 || string.module_peak_power.is_none() {
+        if string.panel_count.is_none_or(|count| count == 0) || string.module_peak_power.is_none() {
             reasons.insert(ForecastCompletenessReason::MissingModuleCapacity);
         }
         if string.module_specification_snapshot.is_none() {
@@ -327,11 +360,14 @@ pub struct PvString {
     pub id: StringId,
     pub inverter_id: InverterId,
     pub name: String,
-    pub panel_count: u32,
+    /// Tracker (MPPT) number the string is connected to; several strings may share one tracker.
+    pub tracker_number: Option<u8>,
+    pub panel_count: Option<u32>,
     pub panel_manufacturer: Option<String>,
     pub panel_model: Option<String>,
     pub module_peak_power: Option<Watts>,
-    pub rated_power: Watts,
+    /// Derived string peak power; absent unless module count and peak power are both known.
+    pub rated_power: Option<Watts>,
     pub module_specification_snapshot: Option<SolarModuleSpecificationSnapshot>,
     pub orientation_degrees: Option<u16>,
     pub tilt_degrees: Option<u8>,
@@ -340,6 +376,42 @@ pub struct PvString {
 }
 
 impl PvString {
+    /// Peak power derived from module count and peak power per module.
+    ///
+    /// Returns `None` while either value is absent; a product that overflows
+    /// the signed 64-bit watt range is an error.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when module count times peak power overflows.
+    pub fn derived_capacity(&self) -> Result<Option<Watts>, ValidationError> {
+        let Some((count, peak)) = self.panel_count.zip(self.module_peak_power) else {
+            return Ok(None);
+        };
+        if count == 0 {
+            return Err(ValidationError::new(
+                "invalid_module_count",
+                "inverters.strings.panel_count",
+                "module count must be positive",
+            ));
+        }
+        if peak.value() <= 0 {
+            return Err(ValidationError::new(
+                "invalid_module_power",
+                "inverters.strings.module_peak_power",
+                "module peak power must be positive",
+            ));
+        }
+        let total = i64::from(count).checked_mul(peak.value()).ok_or_else(|| {
+            ValidationError::new(
+                "capacity_overflow",
+                "inverters.strings.module_peak_power",
+                "derived PV string peak power exceeds the supported range",
+            )
+        })?;
+        Ok(Some(Watts::new(total)))
+    }
+
     /// Captures the configured forecast inputs when explicit effective settings exist.
     #[must_use]
     pub fn forecast_input_snapshot(&self) -> Option<ForecastInputSnapshot> {
@@ -401,10 +473,15 @@ pub struct Equipment {
     pub id: EquipmentId,
     pub system_id: SystemId,
     pub kind: EquipmentKind,
+    pub name: String,
     pub manufacturer: Option<String>,
     pub model: Option<String>,
     pub serial_reference: Option<String>,
     pub rated_power: Option<Watts>,
+    /// Role of a meter in the system's energy flows; absent for other kinds.
+    pub meter_role: Option<MeterRole>,
+    /// Energy capacity of a battery in watt-hours.
+    pub capacity_wh: Option<i64>,
     pub period: EffectivePeriod,
 }
 
@@ -416,6 +493,159 @@ pub enum EquipmentKind {
     Meter,
     Sensor,
     Other,
+}
+
+/// Kind of telemetry device a source reports.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceKind {
+    Inverter,
+    Meter,
+    Battery,
+    Sensor,
+}
+
+impl DeviceKind {
+    /// Stable wire name of the kind.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Inverter => "inverter",
+            Self::Meter => "meter",
+            Self::Battery => "battery",
+            Self::Sensor => "sensor",
+        }
+    }
+
+    /// Reads a kind from its wire name.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "inverter" => Some(Self::Inverter),
+            "meter" => Some(Self::Meter),
+            "battery" => Some(Self::Battery),
+            "sensor" => Some(Self::Sensor),
+            _ => None,
+        }
+    }
+}
+
+/// SunSpec-inspired normalized operating state of a device.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OperatingState {
+    Off,
+    Sleeping,
+    Starting,
+    Running,
+    Limited,
+    Standby,
+    Fault,
+    Test,
+    Unknown,
+}
+
+impl OperatingState {
+    /// Stable wire name of the state.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Sleeping => "sleeping",
+            Self::Starting => "starting",
+            Self::Running => "running",
+            Self::Limited => "limited",
+            Self::Standby => "standby",
+            Self::Fault => "fault",
+            Self::Test => "test",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    /// Reads a state from its wire name.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "off" => Some(Self::Off),
+            "sleeping" => Some(Self::Sleeping),
+            "starting" => Some(Self::Starting),
+            "running" => Some(Self::Running),
+            "limited" => Some(Self::Limited),
+            "standby" => Some(Self::Standby),
+            "fault" => Some(Self::Fault),
+            "test" => Some(Self::Test),
+            "unknown" => Some(Self::Unknown),
+            _ => None,
+        }
+    }
+
+    /// Stable integer code stored on a state channel.
+    #[must_use]
+    pub const fn code(self) -> i64 {
+        match self {
+            Self::Off => 0,
+            Self::Sleeping => 1,
+            Self::Starting => 2,
+            Self::Running => 3,
+            Self::Limited => 4,
+            Self::Standby => 5,
+            Self::Fault => 6,
+            Self::Test => 7,
+            Self::Unknown => 8,
+        }
+    }
+
+    /// Reads the state of a stored state-channel code.
+    #[must_use]
+    pub const fn from_code(code: i64) -> Option<Self> {
+        match code {
+            0 => Some(Self::Off),
+            1 => Some(Self::Sleeping),
+            2 => Some(Self::Starting),
+            3 => Some(Self::Running),
+            4 => Some(Self::Limited),
+            5 => Some(Self::Standby),
+            6 => Some(Self::Fault),
+            7 => Some(Self::Test),
+            8 => Some(Self::Unknown),
+            _ => None,
+        }
+    }
+}
+
+/// Role of a meter in the system's energy flows.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MeterRole {
+    Grid,
+    Consumption,
+    Production,
+    Submeter,
+}
+
+impl MeterRole {
+    /// Stable wire name of the role.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Grid => "grid",
+            Self::Consumption => "consumption",
+            Self::Production => "production",
+            Self::Submeter => "submeter",
+        }
+    }
+
+    /// Reads a role from its wire name.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "grid" => Some(Self::Grid),
+            "consumption" => Some(Self::Consumption),
+            "production" => Some(Self::Production),
+            "submeter" => Some(Self::Submeter),
+            _ => None,
+        }
+    }
 }
 
 /// Effective-dated import or export electricity price.

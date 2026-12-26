@@ -6,6 +6,9 @@ import type { Role } from "@/features/administration/types/administration.types"
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
+/** Prefix of the kind of a role that PVLog defines itself. */
+const BUILT_IN = "built_in:";
+
 /** Assigns a real account or instance role to one user from the table row. @param props - Scope, user and available roles. @returns A compact role selector. */
 export function UserRoleSelect({
   accountId,
@@ -46,8 +49,11 @@ export function UserRoleSelect({
         <option value="">{t("administration.users.selectRole")}</option>
         {roles.map((role) => (
           <option key={role.id} value={role.id}>
-            {role.kind === "built_in:InstanceAdministrator"
-              ? t("administration.users.instanceAdministrator")
+            {role.kind.startsWith(BUILT_IN)
+              ? t(
+                  `administration.users.roles.${role.kind.slice(BUILT_IN.length)}`,
+                  { defaultValue: role.name },
+                )
               : role.name}
           </option>
         ))}

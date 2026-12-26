@@ -1,12 +1,18 @@
-/* eslint-disable max-lines-per-function -- one form owns the equipment draft, its validation message and both entry modes */
+/* eslint-disable max-lines-per-function -- one form owns both inverter and device drafts, validation and both entry modes */
+import { EquipmentDeviceEditor } from "@/features/systemManagement/components/EquipmentDeviceEditor";
 import { EquipmentQuickEntry } from "@/features/systemManagement/components/EquipmentQuickEntry";
 import { InverterDraftEditor } from "@/features/systemManagement/components/InverterDraftEditor";
 import type {
+  ManagedEquipment,
   ManagedInverter,
+  SystemEquipmentDraft,
   SystemInverterDraft,
 } from "@/features/systemManagement/types/systemManagement.types";
 import {
+  emptyEquipment,
   emptyInverter,
+  emptyString,
+  equipmentDeviceDrafts,
   equipmentDrafts,
   equipmentIssue,
 } from "@/features/systemManagement/utils/systemManagementDraft";
@@ -27,25 +33,38 @@ export interface EquipmentSaveState {
   succeeded: boolean;
 }
 
-/** Edits the inverters and strings of a system. @param props - The stored inverters, whether they may only be viewed, the save state and the save callback. @returns Quick entry for a system without equipment, otherwise the detailed editor. */
+/** Edits the inverters, strings, meters and batteries of a system. @param props - The stored equipment, whether it may only be viewed, the save state and the save callback. @returns Quick entry for a system without equipment, otherwise the detailed editor. */
 export function SystemEquipmentForm({
   inverters,
+  detailedEntry = false,
+  equipment,
   readOnly,
   save,
   onSave,
 }: {
   inverters: ManagedInverter[];
+  detailedEntry?: boolean;
+  equipment: ManagedEquipment[];
   readOnly: boolean;
   save: EquipmentSaveState;
-  onSave: (drafts: SystemInverterDraft[]) => void;
+  onSave: (
+    inverters: SystemInverterDraft[],
+    equipment: SystemEquipmentDraft[],
+  ) => void;
 }) {
   const { t } = useTranslation();
   const [drafts, setDrafts] = useState(() => equipmentDrafts(inverters));
-  const [detailed, setDetailed] = useState(inverters.length > 0);
-  const issue = equipmentIssue(drafts);
+  const [devices, setDevices] = useState(() =>
+    equipmentDeviceDrafts(equipment),
+  );
+  const [detailed, setDetailed] = useState(
+    detailedEntry || inverters.length > 0 || equipment.length > 0,
+  );
+  const issue = equipmentIssue(drafts, devices);
   const store = onSave;
+  const hasEquipment = drafts.length > 0 || devices.length > 0;
 
-  if (!detailed && drafts.length === 0)
+  if (!detailed && !hasEquipment)
     return readOnly ? (
       <Alert>
         <AlertTitle>{t("equipment.empty.title")}</AlertTitle>
@@ -60,20 +79,25 @@ export function SystemEquipmentForm({
           }}
           onSubmit={(quick) => {
             const inverter = emptyInverter();
-            store([
-              {
-                ...inverter,
-                name: t("equipment.quick.inverterName"),
-                strings: inverter.strings.map((string) => ({
-                  ...string,
-                  name: t("equipment.quick.stringName"),
-                  panelCount: 1,
-                  modulePeakPowerWatts: quick.capacityWatts,
-                  orientationDegrees: quick.orientationDegrees,
-                  tiltDegrees: quick.tiltDegrees,
-                })),
-              },
-            ]);
+            store(
+              [
+                {
+                  ...inverter,
+                  name: t("equipment.quick.inverterName"),
+                  strings: [
+                    {
+                      ...emptyString(1),
+                      name: t("equipment.quick.stringName"),
+                      panelCount: 1,
+                      modulePeakPowerWatts: quick.capacityWatts,
+                      orientationDegrees: quick.orientationDegrees,
+                      tiltDegrees: quick.tiltDegrees,
+                    },
+                  ],
+                },
+              ],
+              [],
+            );
           }}
           pending={save.pending}
         />
@@ -90,7 +114,7 @@ export function SystemEquipmentForm({
       className="flex flex-col gap-4"
       onSubmit={(event) => {
         event.preventDefault();
-        if (issue === null) store(drafts);
+        if (issue === null) store(drafts, devices);
       }}
     >
       <fieldset className="contents" disabled={readOnly}>
@@ -112,20 +136,53 @@ export function SystemEquipmentForm({
             value={inverter}
           />
         ))}
+        {devices.map((device, index) => (
+          <EquipmentDeviceEditor
+            canRemove
+            index={index}
+            key={device.id ?? `new-device-${String(index)}`}
+            onChange={(next) => {
+              setDevices(
+                devices.map((value, position) =>
+                  position === index ? next : value,
+                ),
+              );
+            }}
+            onRemove={() => {
+              setDevices(devices.filter((_, position) => position !== index));
+            }}
+            value={device}
+          />
+        ))}
       </fieldset>
       {readOnly ? null : (
         <>
-          <Button
-            className="self-start border-dashed"
-            onClick={() => {
-              setDrafts([...drafts, emptyInverter(drafts.length + 1)]);
-            }}
-            type="button"
-            variant="outline"
-          >
-            <PlusIcon data-icon="inline-start" />
-            {t("systemManagement.wizard.addInverter")}
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              className="border-dashed"
+              onClick={() => {
+                setDrafts([...drafts, emptyInverter(drafts.length + 1)]);
+                setDetailed(true);
+              }}
+              type="button"
+              variant="outline"
+            >
+              <PlusIcon data-icon="inline-start" />
+              {t("systemManagement.wizard.addInverter")}
+            </Button>
+            <Button
+              className="border-dashed"
+              onClick={() => {
+                setDevices([...devices, emptyEquipment("meter")]);
+                setDetailed(true);
+              }}
+              type="button"
+              variant="outline"
+            >
+              <PlusIcon data-icon="inline-start" />
+              {t("equipment.devices.add")}
+            </Button>
+          </div>
           {issue ? (
             <p className="text-sm text-destructive" role="alert">
               {t(`equipment.issues.${issue.kind}`, issue)}
@@ -142,7 +199,7 @@ export function SystemEquipmentForm({
             </p>
           ) : null}
           <Button
-            className="self-start"
+            className="self-end"
             disabled={save.pending || issue !== null}
             type="submit"
           >

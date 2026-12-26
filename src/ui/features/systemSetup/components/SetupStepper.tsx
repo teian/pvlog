@@ -3,28 +3,42 @@ import { CheckIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 /** The steps of the guided setup, in order. */
-export const SETUP_STEPS = ["system", "dataSource", "verify"] as const;
+export const SETUP_STEPS = [
+  "system",
+  "equipment",
+  "dataSource",
+  "verify",
+] as const;
 
 export type SetupStep = (typeof SETUP_STEPS)[number];
 
 /** Shows where the user is in the guided setup. @param props - The step currently shown. @returns An ordered list that marks finished, current and upcoming steps. */
-export function SetupStepper({ current }: { current: SetupStep }) {
+export function SetupStepper({
+  current,
+  legacy = false,
+}: {
+  current: SetupStep;
+  legacy?: boolean;
+}) {
   const { t } = useTranslation();
-  const currentIndex = SETUP_STEPS.indexOf(current);
+  const steps: readonly SetupStep[] = legacy
+    ? SETUP_STEPS.filter((step) => step !== "equipment")
+    : SETUP_STEPS.filter((step) => step === "system" || step === "equipment");
+  const currentIndex = steps.indexOf(current);
   return (
     <ol
       aria-label={t("setup.steps.label")}
-      className="flex flex-wrap items-center gap-2 text-sm"
+      className="grid grid-cols-2 gap-2 text-sm"
     >
-      {SETUP_STEPS.map((step, index) => {
+      {steps.map((step, index) => {
         const done = index < currentIndex;
         return (
           <li
             aria-current={index === currentIndex ? "step" : undefined}
             className={cn(
-              "flex items-center gap-2 rounded-full border px-3 py-1.5",
+              "flex items-center gap-2 border-b-2 border-border px-3 py-2",
               index === currentIndex &&
-                "border-primary bg-primary/10 font-semibold text-primary",
+                "border-primary font-semibold text-primary",
               done && "border-success/40",
               index > currentIndex && "text-muted-foreground",
             )}

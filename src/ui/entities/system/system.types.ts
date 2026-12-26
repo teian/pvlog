@@ -35,8 +35,11 @@ export const systemRecordSchema = z.object({
   updatedAt: z.number().int(),
 });
 
+/** Data states of a system, from delivering to never having delivered. */
+export const DATA_STATES = ["current", "stale", "none"] as const;
+
 /** Whether a system has data at all, and whether it is current. */
-export const dataStateSchema = z.enum(["none", "current", "stale"]);
+export const dataStateSchema = z.enum(DATA_STATES);
 
 /** One step of setting a system up, with why it is still open. */
 export const setupItemSchema = z.object({

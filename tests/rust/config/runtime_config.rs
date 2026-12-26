@@ -249,3 +249,31 @@ fn sqlite_page_cache_defaults_to_64_mib_and_is_bounded() {
         assert!(issues.iter().any(|issue| issue.contains("cache_size_mib")));
     }
 }
+
+#[test]
+fn container_override_selects_json_logs_and_explicit_format_wins() {
+    // The process environment has no `PVLOG_CONTAINER` in this test, so
+    // overriding is left to explicit configuration or container markers.
+    let config = config_from_json(json!({
+        "security": {
+            "session_secret": "session-secret-that-is-at-least-32-bytes",
+            "credential_encryption_key": "encryption-key-that-is-at-least-32-bytes"
+        },
+        "logging": { "format": "text" }
+    }));
+    assert_eq!(
+        config.logging.resolved_format(),
+        pvlog::config::LogFormat::Text
+    );
+    let json_config = config_from_json(json!({
+        "security": {
+            "session_secret": "session-secret-that-is-at-least-32-bytes",
+            "credential_encryption_key": "encryption-key-that-is-at-least-32-bytes"
+        },
+        "logging": { "format": "json" }
+    }));
+    assert_eq!(
+        json_config.logging.resolved_format(),
+        pvlog::config::LogFormat::Json
+    );
+}

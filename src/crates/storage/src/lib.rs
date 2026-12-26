@@ -22,6 +22,7 @@ mod compaction;
 mod daily_summary_repository;
 mod data_source_repository;
 mod device_event_repository;
+mod device_schema_repository;
 mod discovery_repository;
 mod external_identity_repository;
 mod history_import_repository;
@@ -37,6 +38,7 @@ mod merged_reader;
 mod migrations;
 mod operational_repository;
 mod overlay_folding;
+mod passkey_repository;
 #[cfg(feature = "postgres")]
 mod postgres_pool;
 #[cfg(feature = "sqlite")]
@@ -62,8 +64,8 @@ pub use account_repository::PostgresAccountConfigurationRepository;
 pub use account_repository::SqliteAccountConfigurationRepository;
 pub use account_repository::{
     AccountAuditRecord, AccountConfigurationRepository, AccountRepositoryError,
-    ChannelDefinitionRecord, EquipmentRecord, InverterRecord, PvStringRecord,
-    SystemConfigurationRecord, TariffRecord,
+    ChannelDefinitionRecord, EquipmentRecord, InverterRecord, InverterTrackerRecord,
+    PvStringRecord, SystemConfigurationRecord, TariffRecord,
 };
 #[cfg(feature = "postgres")]
 pub use administration_repository::PostgresAdministrationRepository;
@@ -105,6 +107,10 @@ pub use device_event_repository::{
     DeviceEventDetails, DeviceEventFilter, DeviceEventRecord, DeviceEventRepository,
 };
 #[cfg(feature = "postgres")]
+pub use device_schema_repository::PostgresDeviceSchemaRepository;
+#[cfg(feature = "sqlite")]
+pub use device_schema_repository::SqliteDeviceSchemaRepository;
+pub use device_schema_repository::{DeviceSchemaRecord, DeviceSchemaRepository};
 pub use discovery_repository::PostgresDiscoveryRepository;
 #[cfg(feature = "sqlite")]
 pub use discovery_repository::SqliteDiscoveryRepository;
@@ -144,10 +150,14 @@ pub use management_repository::{
 pub use merged_reader::{
     MergedReadError, RawObservation, RawObservationOrigin, merge_raw_observations,
 };
+#[cfg(feature = "sqlite")]
+#[doc(hidden)]
+pub use migrations::apply_pre_unify_system_migrations;
 pub use migrations::{
-    DatabaseMigrationStatus, MigrationError, MigrationKind, MigrationPlanItem, MigrationState,
-    apply_migrations, ensure_schema_compatible, migration_plan, migration_status,
-    split_legacy_databases, split_legacy_databases_assuming_free_space,
+    DatabaseMigrationStatus, IncompatibleDatabase, IncompatibleSchemaDetails, MigrationError,
+    MigrationKind, MigrationPlanItem, MigrationState, MigrationStatusEntry, apply_migrations,
+    ensure_schema_compatible, migration_plan, migration_status, split_legacy_databases,
+    split_legacy_databases_assuming_free_space,
 };
 #[cfg(feature = "postgres")]
 pub use operational_repository::PostgresOperationalRepository;
@@ -162,6 +172,10 @@ pub use overlay_folding::{
     OverlayFoldError, OverlayFoldKey, OverlayFoldPhase, OverlayFoldRepository, OverlayFoldService,
     OverlayFoldState,
 };
+#[cfg(feature = "postgres")]
+pub use passkey_repository::PostgresPasskeyRepository;
+#[cfg(feature = "sqlite")]
+pub use passkey_repository::SqlitePasskeyRepository;
 #[cfg(feature = "postgres")]
 pub use postgres_pool::{PostgresConnection, postgres_connection};
 #[cfg(feature = "sqlite")]

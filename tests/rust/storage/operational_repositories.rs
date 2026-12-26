@@ -242,6 +242,7 @@ async fn verify_contract(
         event_types: serde_json::json!(["alert.triggered"]),
         encryption_key_id: "key-1".to_owned(),
         encrypted_signing_secret: vec![1, 2, 3, 4],
+        verification_digest: None,
         created_at: base,
         updated_at: base,
     };

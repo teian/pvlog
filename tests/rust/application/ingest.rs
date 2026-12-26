@@ -364,6 +364,188 @@ fn device_values_are_stored_under_the_keys_of_the_profile() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
+fn generic_device_kinds_are_validated_and_read_back_under_their_namespace() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../fixtures/ingest/generic-device-kinds-v1.request.json"
+    ))
+    .unwrap_or_else(|error| panic!("fixture reads: {error}"));
+    assert_eq!(unknown_ingest_member(&fixture), None);
+    let parsed = request(fixture);
+    assert_eq!(check_ingest_request(&parsed), Ok(()));
+    assert_eq!(validate_ingest_request(&parsed), Vec::new());
+
+    // Meter, battery and sensor values live under their own namespaces and
+    // are never inverter channels; the identity block supplies kind and role
+    // the measurement leaves out.
+    let resolved = |id: &str| {
+        let mut device = parsed.measurements[0]
+            .devices
+            .iter()
+            .find(|device| device.id == id)
+            .unwrap_or_else(|| panic!("{id} reports"))
+            .clone();
+        let identity = parsed
+            .devices
+            .iter()
+            .find(|identity| identity.id == id)
+            .unwrap_or_else(|| panic!("{id} has an identity"));
+        if device.kind.is_none() {
+            device.kind.clone_from(&identity.kind);
+        }
+        if device.role.is_none() {
+            device.role.clone_from(&identity.role);
+        }
+        device_channel_readings(&device)
+    };
+    let readings = resolved("GRID-METER-1");
+    assert!(
+        readings
+            .iter()
+            .any(|(key, _)| key == "meter.GRID-METER-1.role")
+    );
+    assert!(
+        readings
+            .iter()
+            .any(|(key, _)| key == "meter.GRID-METER-1.energy.import")
+    );
+    assert!(
+        readings
+            .iter()
+            .all(|(key, _)| key.starts_with("meter.GRID-METER-1."))
+    );
+    let battery = resolved("BAT-1");
+    assert!(battery.iter().any(|(key, _)| key == "battery.BAT-1.soc"));
+    assert!(battery.iter().any(|(key, _)| key == "battery.BAT-1.state"));
+    let sensor = resolved("SENSOR-1");
+    assert_eq!(
+        sensor
+            .iter()
+            .map(|(key, _)| key.as_str())
+            .collect::<Vec<_>>(),
+        ["sensor.SENSOR-1.status", "sensor.SENSOR-1.state"]
+    );
+
+    // Every generic key belongs to the device key scheme with its own unit.
+    for (key, _) in readings.iter().chain(battery.iter()).chain(sensor.iter()) {
+        let channel = device_channel(key).unwrap_or_else(|| panic!("{key} is a scheme key"));
+        assert_eq!(
+            channel.target.serial(),
+            key.split('.').nth(1).unwrap_or_default()
+        );
+    }
+
+    // Invalid kinds, roles and kind-contradicting values are named, not stored.
+    let cases = [
+        (
+            json!({ "schemaVersion": 1, "devices": [{ "id": "1", "kind": "heatpump" }] }),
+            "devices[0].kind: unknown_kind",
+        ),
+        (
+            json!({ "schemaVersion": 1, "devices": [{ "id": "1", "kind": "meter", "role": "heating" }] }),
+            "devices[0].role: unknown_role",
+        ),
+        (
+            json!({ "schemaVersion": 1, "devices": [{ "id": "1", "kind": "battery", "role": "grid" }] }),
+            "devices[0].role: kind_mismatch",
+        ),
+        (
+            body(
+                &json!({ "measuredAt": 1, "devices": [{ "id": "1", "kind": "inverter",
+                "energyConsumptionWh": 5 }] }),
+            ),
+            "measurements[0].devices[0].energyConsumptionWh: kind_mismatch",
+        ),
+        (
+            body(
+                &json!({ "measuredAt": 1, "devices": [{ "id": "1", "kind": "sensor",
+                "trackers": [{ "number": 1, "powerW": 10 }] }] }),
+            ),
+            "measurements[0].devices[0].trackers: kind_mismatch",
+        ),
+        (
+            body(
+                &json!({ "measuredAt": 1, "devices": [{ "id": "1", "kind": "meter",
+                "role": "grid", "status": { "state": "flying" } }] }),
+            ),
+            "measurements[0].devices[0].status.state: unknown_state",
+        ),
+        (
+            body(
+                &json!({ "measuredAt": 1, "devices": [{ "id": "1", "kind": "battery",
+                "battery": { "sohPermille": 1_001 } }] }),
+            ),
+            "measurements[0].devices[0].battery.sohPermille: out_of_range",
+        ),
+        (
+            body(
+                &json!({ "measuredAt": 1, "devices": [{ "id": "1", "kind": "meter",
+                "acTotal": { "powerFactorBasisPoints": 10_001 } }] }),
+            ),
+            "measurements[0].devices[0].acTotal.powerFactorBasisPoints: out_of_range",
+        ),
+    ];
+    for (body, expected) in cases {
+        assert_eq!(rejections(body), [expected]);
+    }
+}
+
+#[test]
+fn device_totals_follow_meter_roles_and_standalone_batteries() {
+    let parsed = request(body(&json!({
+        "measuredAt": 1,
+        "devices": [
+            { "id": "inv", "kind": "inverter",
+              "ac": [{ "phase": 1, "powerW": 4_000 }],
+              "gridImportPowerW": 50, "gridExportPowerW": 3_000,
+              "battery": { "stateOfChargePermille": 800, "powerW": -200 } },
+            { "id": "grid", "kind": "meter", "role": "grid",
+              "acTotal": { "powerW": 4_100 }, "gridImportPowerW": 1_100,
+              "gridExportPowerW": 0 },
+            { "id": "house", "kind": "meter", "role": "consumption",
+              "acTotal": { "powerW": 420 } },
+            { "id": "bat-1", "kind": "battery",
+              "battery": { "stateOfChargePermille": 760, "powerW": -150 } },
+            { "id": "bat-2", "kind": "battery",
+              "battery": { "stateOfChargePermille": 640, "powerW": -50 } },
+            { "id": "sensor", "kind": "sensor" },
+        ],
+    })));
+    let totals = device_totals(&parsed.measurements[0].devices);
+    // Generation comes from inverters, grid and consumption from meters of
+    // their role; the explicit meter directions are not counted twice.
+    assert_eq!(totals.generation_power_w, Some(4_000));
+    assert_eq!(totals.grid_import_power_w, Some(1_100));
+    assert_eq!(totals.grid_export_power_w, Some(0));
+    assert_eq!(totals.consumption_power_w, Some(420));
+    // Mean of the attached and two standalone batteries: (800+760+640)/3 = 733.3.
+    assert_eq!(totals.battery_state_basis_points, Some(7_333));
+    assert_eq!(totals.battery_power_w, Some(-400));
+
+    // Without a grid meter the inverter's own grid values are the fallback.
+    let fallback = request(body(&json!({
+        "measuredAt": 1,
+        "devices": [
+            { "id": "inv", "kind": "inverter",
+              "gridImportPowerW": 50, "gridExportPowerW": 3_000 },
+        ],
+    })));
+    let totals = device_totals(&fallback.measurements[0].devices);
+    assert_eq!(totals.grid_import_power_w, Some(50));
+    assert_eq!(totals.grid_export_power_w, Some(3_000));
+
+    // A meter with only a signed AC power splits it: positive is import.
+    let signed = request(body(&json!({
+        "measuredAt": 1,
+        "devices": [{ "id": "grid", "kind": "meter", "role": "grid",
+                      "acTotal": { "powerW": -2_500 } }],
+    })));
+    let totals = device_totals(&signed.measurements[0].devices);
+    assert_eq!(totals.grid_import_power_w, None);
+    assert_eq!(totals.grid_export_power_w, Some(2_500));
+}
+
+#[test]
 fn device_totals_leave_missing_what_no_device_reported() {
     let parsed = request(body(&json!({
         "measuredAt": 1,

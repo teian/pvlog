@@ -76,3 +76,54 @@ fn each_invalid_string_input_is_named() -> Result<(), Box<dyn Error>> {
     }
     Ok(())
 }
+
+#[test]
+fn name_only_and_empty_inverters_are_valid_and_trackers_are_sparse() -> Result<(), Box<dyn Error>> {
+    let api = api()?;
+    // A string with a name only and no module data is accepted.
+    let name_only: InverterInput = serde_json::from_str(
+        r#"{"name":"East","effectiveFrom":0,"strings":[{"name":"S1","effectiveFrom":0}]}"#,
+    )?;
+    assert!(api.validate(&name_only).is_ok());
+
+    // An inverter with trackers and no strings is accepted.
+    let trackers_only: InverterInput = serde_json::from_str(
+        r#"{"name":"East","effectiveFrom":0,"trackers":[{"number":1},{"number":5}]}"#,
+    )?;
+    assert!(api.validate(&trackers_only).is_ok());
+    assert!(trackers_only.strings.is_empty());
+
+    // Sparse trackers and two strings on one tracker are accepted, and a
+    // string's tracker is added to the inverter's trackers.
+    let parallel: InverterInput = serde_json::from_str(
+        r#"{"name":"East","effectiveFrom":0,"trackers":[{"number":1},{"number":3}],
+            "strings":[
+              {"name":"East 1","tracker":1,"effectiveFrom":0},
+              {"name":"East 2","tracker":1,"panelCount":8,"modulePeakPowerWatts":420,"effectiveFrom":0}
+            ]}"#,
+    )?;
+    assert!(api.validate(&parallel).is_ok());
+
+    // Tracker 0 and out-of-range trackers are refused.
+    let bad_tracker: InverterInput =
+        serde_json::from_str(r#"{"name":"East","effectiveFrom":0,"trackers":[{"number":0}]}"#)?;
+    assert_eq!(
+        rejected_field(&api.validate(&bad_tracker)),
+        Some("equipment")
+    );
+    let duplicate_tracker: InverterInput = serde_json::from_str(
+        r#"{"name":"East","effectiveFrom":0,"trackers":[{"number":1},{"number":1}]}"#,
+    )?;
+    assert_eq!(
+        rejected_field(&api.validate(&duplicate_tracker)),
+        Some("trackers")
+    );
+    let bad_string_tracker: InverterInput = serde_json::from_str(
+        r#"{"name":"East","effectiveFrom":0,"strings":[{"name":"S1","tracker":0,"effectiveFrom":0}]}"#,
+    )?;
+    assert_eq!(
+        rejected_field(&api.validate(&bad_string_tracker)),
+        Some("equipment")
+    );
+    Ok(())
+}

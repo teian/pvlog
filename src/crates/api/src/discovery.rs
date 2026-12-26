@@ -5,8 +5,6 @@
 //! strings and binds the device's measurement channels; dismissing it keeps it
 //! from being proposed again until the dismissal is reset.
 
-use std::collections::BTreeSet;
-
 use axum::{
     Extension, Json, Router,
     extract::{Path, Query, State},
@@ -33,9 +31,16 @@ const MAXIMUM_NAME_CHARACTERS: usize = 120;
 pub struct DiscoveryProposalResponse {
     pub id: Uuid,
     pub device_serial: String,
+    /// `inverter`, `meter`, `battery` or `sensor`.
+    pub kind: String,
+    pub manufacturer: Option<String>,
     pub reported_name: Option<String>,
     pub model: Option<String>,
     pub firmware: Option<String>,
+    /// Meter role, when the reported identity states one.
+    pub role: Option<String>,
+    /// Battery or device capacity in watt-hours, when reported.
+    pub capacity_wh: Option<i64>,
     /// `open` or `dismissed`.
     pub state: String,
     /// DC inputs that have reported power, by their tracker number.
@@ -50,9 +55,11 @@ pub struct DiscoveryProposalResponse {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AdoptProposalInput {
-    /// Name of the inverter; the reported name or the serial when absent.
+    /// Name the adopted device is given; the reported name or the serial when absent.
     pub name: Option<String>,
-    /// Strings to create. At least one is required.
+    /// Optional strings to create for an inverter. Trackers are created from
+    /// the observed channels regardless.
+    #[serde(default)]
     pub strings: Vec<AdoptedStringInput>,
 }
 
@@ -60,12 +67,13 @@ pub struct AdoptProposalInput {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AdoptedStringInput {
-    /// Tracker whose channels the string receives; a string without one
-    /// receives no channels.
+    /// Tracker the string is connected to; several strings may share one.
     pub tracker: Option<u8>,
     pub name: Option<String>,
-    /// Installed capacity of the string in watts peak.
-    pub capacity_watts: i64,
+    /// Installed capacity of the string in watts peak; optional, so module
+    /// data can be added later.
+    #[serde(default)]
+    pub capacity_watts: Option<i64>,
     pub orientation_degrees: Option<u16>,
     pub tilt_degrees: Option<u8>,
 }
@@ -74,7 +82,12 @@ pub struct AdoptedStringInput {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AdoptedEquipmentResponse {
-    pub inverter_id: Uuid,
+    /// Identifier of the created inverter or equipment record.
+    pub equipment_id: Uuid,
+    /// Kind of the created equipment.
+    pub kind: String,
+    /// Created inverter, when the adopted device is an inverter.
+    pub inverter_id: Option<Uuid>,
     pub strings: Vec<AdoptedStringResponse>,
     /// Measurement channels that were bound to the new equipment.
     pub bound_channels: u64,
@@ -213,9 +226,9 @@ async fn reset(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Rejects an adoption without strings, with a string that has no capacity or
-/// an impossible orientation, with a blank or overlong name, or with two
-/// strings for one tracker.
+/// Rejects an adoption with a blank or overlong name, an impossible
+/// orientation or tilt, a non-positive capacity, or an out-of-range tracker.
+/// Parallel strings on one tracker are allowed.
 fn validate(input: &AdoptProposalInput) -> Result<(), DiscoveryApiError> {
     let name_valid = |name: &Option<String>| {
         name.as_ref().is_none_or(|name| {
@@ -225,12 +238,11 @@ fn validate(input: &AdoptProposalInput) -> Result<(), DiscoveryApiError> {
     if !name_valid(&input.name) {
         return Err(DiscoveryApiError::InvalidInput("name"));
     }
-    if input.strings.is_empty() || input.strings.len() > usize::from(u8::MAX) {
+    if input.strings.len() > usize::from(u8::MAX) {
         return Err(DiscoveryApiError::InvalidInput("strings"));
     }
-    let mut trackers = BTreeSet::new();
     for string in &input.strings {
-        if string.capacity_watts <= 0 {
+        if string.capacity_watts.is_some_and(|value| value <= 0) {
             return Err(DiscoveryApiError::InvalidInput("strings.capacityWatts"));
         }
         if string.orientation_degrees.is_some_and(|value| value > 359) {
@@ -244,10 +256,7 @@ fn validate(input: &AdoptProposalInput) -> Result<(), DiscoveryApiError> {
         if !name_valid(&string.name) {
             return Err(DiscoveryApiError::InvalidInput("strings.name"));
         }
-        if string
-            .tracker
-            .is_some_and(|tracker| tracker == 0 || !trackers.insert(tracker))
-        {
+        if string.tracker.is_some_and(|tracker| tracker == 0) {
             return Err(DiscoveryApiError::InvalidInput("strings.tracker"));
         }
     }

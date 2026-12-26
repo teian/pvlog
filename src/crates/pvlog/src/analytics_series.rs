@@ -209,7 +209,8 @@ impl AccountSeriesRepository {
                  JOIN telemetry_hot h ON h.observation_id=v.observation_id \
                  JOIN channel_definitions c ON c.id=v.channel_id \
                  WHERE h.system_id=? AND h.measured_at>=? AND h.measured_at<? \
-                 AND c.lifecycle='active' AND c.target_kind='string' AND c.unit='W' AND c.aggregation='mean' \
+                 AND c.lifecycle='active' AND c.target_kind IN ('string','tracker') \
+                 AND c.unit='W' AND c.aggregation='mean' \
                  GROUP BY h.measured_at ORDER BY h.measured_at",
                 )
                 .bind(system)
@@ -225,13 +226,17 @@ impl AccountSeriesRepository {
                  JOIN telemetry_hot h ON h.observation_id=v.observation_id \
                  JOIN channel_definitions c ON c.id=v.channel_id \
                  WHERE h.system_id=? AND h.measured_at>=? AND h.measured_at<? \
-                 AND c.lifecycle='active' AND c.target_kind='string' AND c.unit='W' AND c.aggregation='mean' \
-                 AND c.target_id IN (SELECT p.id FROM pv_strings p WHERE p.inverter_id=?) \
+                 AND c.lifecycle='active' AND c.unit='W' AND c.aggregation='mean' \
+                 AND ((c.target_kind='string' \
+                   AND c.target_id IN (SELECT p.id FROM pv_strings p WHERE p.inverter_id=?)) \
+                   OR (c.target_kind='tracker' \
+                   AND c.target_id IN (SELECT t.id FROM inverter_trackers t WHERE t.inverter_id=?))) \
                  GROUP BY h.measured_at ORDER BY h.measured_at",
                 )
                 .bind(system)
                 .bind(self.start_epoch_millis)
                 .bind(self.end_epoch_millis)
+                .bind(inverter.as_bytes().to_vec())
                 .bind(inverter.as_bytes().to_vec())
                 .fetch_all(&mut *connection)
                 .await
@@ -320,7 +325,7 @@ impl AccountSeriesRepository {
                 temperature_milli_celsius: optional(row.try_get("temperature_millidegrees_c")),
                 quality_flags: narrow_flags(row.try_get("quality_flags").ok()),
                 coverage_basis_points: FULL_COVERAGE,
-                provenance: row.try_get("source_identity").ok(),
+                provenance: row.try_get("source_identity").ok().flatten(),
             })
             .collect();
         Ok(match channel_rows {
@@ -378,7 +383,7 @@ impl AccountSeriesRepository {
                 consumption_energy_wh: optional(row.try_get("consumption_energy_wh")),
                 quality_flags: narrow_flags(row.try_get("quality_flags").ok()),
                 coverage_basis_points: FULL_COVERAGE,
-                provenance: row.try_get("source_identity").ok(),
+                provenance: row.try_get("source_identity").ok().flatten(),
                 ..SampleRow::default()
             })
             .collect())
@@ -428,7 +433,7 @@ impl AccountSeriesRepository {
                     bucket_start: quarter.start,
                     bucket_end: quarter.end,
                     generation_energy_wh: Some(quarter.generation_energy_wh),
-                    consumption_energy_wh: Some(quarter.consumption_energy_wh),
+                    consumption_energy_wh: quarter.consumption_energy_wh,
                     grid_import_energy_wh: quarter.grid_import_energy_wh,
                     grid_export_energy_wh: quarter.grid_export_energy_wh,
                     battery_energy_delta_wh: quarter.battery_energy_delta_wh,

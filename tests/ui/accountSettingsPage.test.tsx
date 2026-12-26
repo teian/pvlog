@@ -60,6 +60,25 @@ describe("account settings", () => {
     ).toBeVisible();
   });
 
+  it("switches the language at once and remembers it on this device", async () => {
+    const user = userEvent.setup();
+    renderSettings();
+    const language = await screen.findByLabelText("Language");
+    expect(language).toHaveValue("en");
+
+    await user.selectOptions(language, "Deutsch");
+
+    expect(await screen.findByLabelText("Sprache")).toHaveValue("de");
+    expect(screen.getByText("Persönliche Daten")).toBeVisible();
+    expect(window.localStorage.getItem("pvlog-language")).toBe("de");
+    expect(document.documentElement).toHaveAttribute("lang", "de");
+    // The choice belongs to the device, not to the profile.
+    expect(fetchMock).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ method: "PUT" }),
+    );
+  });
+
   it("blocks mismatched passwords and sends a valid password change", async () => {
     const user = userEvent.setup();
     renderSettings();

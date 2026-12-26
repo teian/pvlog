@@ -1,3 +1,4 @@
+import { SessionRequestError } from "@/shared/api/sessionRequest";
 import {
   useDeleteSystem,
   useSetSystemArchived,
@@ -26,6 +27,7 @@ export function SystemLifecycleActions({ record }: { record: SystemRecord }) {
   const remove = useDeleteSystem(record.id);
   const archived = record.lifecycle === "archived";
   const busy = archive.isPending || remove.isPending;
+  const error = archive.error ?? remove.error;
   return (
     <section
       aria-labelledby="system-lifecycle-title"
@@ -95,7 +97,15 @@ export function SystemLifecycleActions({ record }: { record: SystemRecord }) {
       </div>
       {archive.isError || remove.isError ? (
         <p className="text-sm text-destructive" role="alert">
-          {t("systemSettings.general.errors.unavailable")}
+          {t(
+            error instanceof SessionRequestError && error.status === 401
+              ? "systemSettings.lifecycle.authenticationRequired"
+              : error instanceof SessionRequestError && error.status === 403
+                ? "systemSettings.general.errors.forbidden"
+                : error instanceof SessionRequestError && error.status === 412
+                  ? "systemSettings.general.errors.conflict"
+                  : "systemSettings.general.errors.unavailable",
+          )}
         </p>
       ) : null}
     </section>

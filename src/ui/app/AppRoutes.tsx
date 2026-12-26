@@ -8,6 +8,7 @@ import {
   HomePage,
   LoginPage,
   RecoveryPage,
+  SystemInvertersPage,
   SystemLayoutPage,
 } from "@/pages";
 import { Alert, AlertDescription, AlertTitle } from "@/shared/components";
@@ -46,19 +47,19 @@ const SystemForecastPage = lazy(async () => {
   return { default: page.SystemForecastPage };
 });
 const SeasonalPage = lazy(async () => {
-  const page = await import("@/pages/ReportingPages");
+  const page = await import("@/pages/SeasonalPage");
   return { default: page.SeasonalPage };
 });
 const StatisticsPage = lazy(async () => {
-  const page = await import("@/pages/ReportingPages");
+  const page = await import("@/pages/StatisticsPage");
   return { default: page.StatisticsPage };
 });
 const SystemsPage = lazy(async () => {
-  const page = await import("@/pages/ReportingPages");
+  const page = await import("@/pages/SystemsPage");
   return { default: page.SystemsPage };
 });
 const WeatherPage = lazy(async () => {
-  const page = await import("@/pages/ReportingPages");
+  const page = await import("@/pages/WeatherPage");
   return { default: page.WeatherPage };
 });
 
@@ -91,7 +92,7 @@ export function AppRoutes() {
           <Route element={<ForbiddenPage />} path="/forbidden" />
           <Route element={accountElement} path="/account" />
           <Route
-            element={<Navigate replace to="/account" />}
+            element={<Navigate replace to="/account?tab=api-keys" />}
             path="/account/api-keys"
           />
           <Route
@@ -167,6 +168,7 @@ export function AppRoutes() {
             path="/systems/:systemId"
           >
             <Route element={<SystemChartsPage />} index />
+            <Route element={<SystemInvertersPage />} path="inverters" />
             <Route element={<SystemForecastPage />} path="forecast" />
             <Route element={<DataQualityPage />} path="data-quality" />
             <Route element={<SystemSettingsPage />} path="settings/:section?" />

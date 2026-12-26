@@ -1,10 +1,5 @@
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/shared/components";
+import { StatsGrid, ViewerPanel } from "@/shared/components";
+import { formatNumber, formatPercent } from "@/shared/lib/format";
 import { useTranslation } from "react-i18next";
 import type { Dashboard } from "../api/dashboardApi";
 
@@ -14,58 +9,52 @@ export interface DashboardHealthPanelsProps {
   data: Dashboard;
 }
 
-/** Renders data coverage and ingestion health. @param props - Dashboard projection. @returns Operational health cards. */
+/** Renders data coverage and ingestion health in redesigned panels. @param props - Dashboard projection. @returns Operational health cards. */
 export function DashboardHealthPanels({ data }: DashboardHealthPanelsProps) {
-  const { t } = useTranslation();
+  const { i18n, t } = useTranslation();
   const coverage = data.coverageBasisPoints / 100;
 
   return (
-    <div className="grid gap-4 lg:grid-cols-2">
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-sm font-semibold">
-            {t("dashboard.coverageTitle")}
-          </CardTitle>
-          <CardDescription>
-            {t("dashboard.coverageDescription", { value: coverage.toFixed(1) })}
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
+    <div className="grid gap-3 lg:grid-cols-2">
+      <ViewerPanel
+        description={t("dashboard.coverageDescription", {
+          value: formatPercent(coverage / 100, i18n.language),
+        })}
+        title={t("dashboard.coverageTitle")}
+      >
+        <div
+          aria-label={t("dashboard.coverageLabel")}
+          aria-valuemax={100}
+          aria-valuemin={0}
+          aria-valuenow={coverage}
+          className="h-3 overflow-hidden rounded-full bg-muted"
+          role="progressbar"
+        >
           <div
-            aria-label={t("dashboard.coverageLabel")}
-            aria-valuemax={100}
-            aria-valuemin={0}
-            aria-valuenow={coverage}
-            className="h-3 overflow-hidden rounded-full bg-muted"
-            role="progressbar"
-          >
-            <div
-              className="h-full bg-primary transition-[width]"
-              style={{ width: `${String(coverage)}%` }}
-            />
-          </div>
-        </CardContent>
-      </Card>
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-sm font-semibold">
-            {t("dashboard.ingestionTitle")}
-          </CardTitle>
-          <CardDescription>
-            {t("dashboard.ingestionDescription", {
-              lag: data.ingestion.lagSeconds,
-            })}
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="grid grid-cols-2 gap-4 text-sm">
-          <p className="font-mono tabular-nums">
-            {t("dashboard.accepted", { count: data.ingestion.acceptedToday })}
-          </p>
-          <p className="font-mono tabular-nums">
-            {t("dashboard.rejected", { count: data.ingestion.rejectedToday })}
-          </p>
-        </CardContent>
-      </Card>
+            className="h-full bg-primary transition-[width]"
+            style={{ width: `${String(coverage)}%` }}
+          />
+        </div>
+      </ViewerPanel>
+      <ViewerPanel
+        description={t("dashboard.ingestionDescription", {
+          lag: formatNumber(data.ingestion.lagSeconds, i18n.language),
+        })}
+        title={t("dashboard.ingestionTitle")}
+      >
+        <StatsGrid
+          items={[
+            {
+              label: t("dashboard.acceptedLabel"),
+              value: formatNumber(data.ingestion.acceptedToday, i18n.language),
+            },
+            {
+              label: t("dashboard.rejectedLabel"),
+              value: formatNumber(data.ingestion.rejectedToday, i18n.language),
+            },
+          ]}
+        />
+      </ViewerPanel>
     </div>
   );
 }

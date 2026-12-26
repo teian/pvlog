@@ -3,7 +3,6 @@ import { AuditPanel } from "./AuditPanel";
 import { ConnectorPanel } from "./ConnectorPanel";
 import { EmailNotificationPanel } from "./EmailNotificationPanel";
 import { NotificationChannelsPanel } from "./NotificationChannelsPanel";
-import { OperationsPanel } from "./OperationsPanel";
 import { RetentionBackupPanel } from "./RetentionBackupPanel";
 import { SystemSettingsMovedNotice } from "./SystemSettingsMovedNotice";
 import { UsersRolesPanel } from "./UsersRolesPanel";
@@ -47,11 +46,6 @@ export function AdministrationSectionContent({
       </>
     );
   if (section === "retention-backup")
-    return (
-      <>
-        <RetentionBackupPanel />
-        <OperationsPanel accountId={accountId} />
-      </>
-    );
+    return <RetentionBackupPanel accountId={accountId} />;
   return <AuditPanel accountId={accountId} />;
 }

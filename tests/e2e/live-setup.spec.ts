@@ -5,7 +5,7 @@ import { expect, test, type Page } from "@playwright/test";
 /**
  * Opt-in pass over the guided setup against a fresh backend: the first
  * sign-in, the setup of a system and its data source, the shared ingestion
- * fixture sent through the credential the setup issued, the adoption of the
+ * fixture sent through the credential the setup issued, the assignment of the
  * devices it reports and a dashboard with data. `scripts/e2e/live-setup.mjs`
  * starts a fresh SQLite or PostgreSQL instance with one user and runs it:
  *   bun scripts/e2e/live-setup.mjs sqlite|postgres
@@ -56,7 +56,7 @@ async function signIn(page: Page): Promise<void> {
   await page.goto("/login");
   await page.getByLabel("Email address").fill(email);
   await page.getByLabel("Password", { exact: true }).fill(password);
-  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.getByRole("button", { exact: true, name: "Sign in" }).click();
   await page.waitForURL((url) => !url.pathname.startsWith("/login"), {
     timeout: TIMEOUT_MILLIS,
   });
@@ -94,8 +94,15 @@ test.describe("guided setup against a fresh backend", () => {
         .getByRole("button", { name: "Create system and continue" })
         .click();
       await expect(
-        page.getByRole("group", { name: "Which logger sends the data?" }),
+        page.getByRole("radio", { name: /Detect automatically/ }),
       ).toBeVisible({ timeout: TIMEOUT_MILLIS });
+      await page.getByRole("radio", { name: /Detect automatically/ }).check();
+      await page.getByRole("button", { name: "Open system" }).click();
+      await expect(page).toHaveURL(/\/systems\/[^/]+$/, {
+        timeout: TIMEOUT_MILLIS,
+      });
+      const createdId = new URL(page.url()).pathname.split("/").at(-1);
+      await page.goto(`/setup/${createdId}`);
     });
 
     const { apiKey, systemId } =
@@ -132,30 +139,33 @@ test.describe("guided setup against a fresh backend", () => {
       );
     });
 
-    await test.step("the reported devices are adopted", async () => {
-      // Each proposal is a form named by its inverter; it disappears once
-      // its device is adopted.
-      const proposals = page
-        .locator("form")
-        .filter({ has: page.getByRole("textbox", { name: "Inverter name" }) });
-      await expect(proposals).toHaveCount(2, { timeout: TIMEOUT_MILLIS });
-      for (let remaining = 1; remaining >= 0; remaining -= 1) {
-        const form = proposals.first();
-        for (const capacity of await form.getByLabel("Capacity (kWp)").all()) {
-          await capacity.fill("3");
-        }
-        await form.getByRole("button", { name: "Adopt", exact: true }).click();
-        await expect(proposals).toHaveCount(remaining, {
-          timeout: TIMEOUT_MILLIS,
-        });
-      }
-      const inverters = await api<{ serialReference: string }[]>(
+    await test.step("the reported devices are assigned without a question", async () => {
+      // The logger profile declares the standard channels, so both inverters
+      // are created with their channels; nothing is left to be adopted.
+      const serials = async () => {
+        const inverters = await api<{ serialReference: string }[]>(
+          page,
+          `/api/v1/systems/${systemId}/inverters`,
+        );
+        return inverters.map((inverter) => inverter.serialReference).sort();
+      };
+      await expect
+        .poll(serials, { timeout: TIMEOUT_MILLIS })
+        .toEqual(["2000123456", "3000654321"]);
+      await expect(
+        page.getByRole("textbox", { name: "Inverter name" }),
+      ).toHaveCount(0);
+      const channels = await api<{ channelKey: string; targetKind: string }[]>(
         page,
-        `/api/v1/systems/${systemId}/inverters`,
+        `/api/v1/systems/${systemId}/channels`,
       );
+      const powers = channels.filter((channel) =>
+        /^inv\.\d+\.(ac|mppt\.\d+)\.power$/u.test(channel.channelKey),
+      );
+      expect(powers.length).toBeGreaterThan(0);
       expect(
-        inverters.map((inverter) => inverter.serialReference).sort(),
-      ).toEqual(["2000123456", "3000654321"]);
+        powers.filter((channel) => channel.targetKind === "unassigned"),
+      ).toEqual([]);
     });
 
     await test.step("the dashboard shows the data", async () => {
@@ -163,7 +173,12 @@ test.describe("guided setup against a fresh backend", () => {
       await expect(
         page.getByRole("navigation", { name: "Primary navigation" }),
       ).toBeVisible({ timeout: TIMEOUT_MILLIS });
-      await expect(page.getByText("No data yet")).toHaveCount(0);
+      await expect(
+        page.getByRole("cell", { name: "Receiving data" }),
+      ).toBeVisible({ timeout: TIMEOUT_MILLIS });
+      await expect(
+        page.getByRole("heading", { name: "No data yet" }),
+      ).toHaveCount(0);
       const dashboard = await api<{
         dataState: string;
         generationWatts: number;

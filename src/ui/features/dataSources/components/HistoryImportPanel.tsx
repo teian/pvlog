@@ -11,6 +11,7 @@ import {
 } from "@/features/dataSources/components/HistoryImportFileForm";
 import { HistoryImportHistory } from "@/features/dataSources/components/HistoryImportHistory";
 import { HistoryImportReportView } from "@/features/dataSources/components/HistoryImportReportView";
+import { useSystemTimezone } from "@/features/reporting";
 import { SessionRequestError } from "@/shared/api/sessionRequest";
 import {
   Button,
@@ -46,6 +47,7 @@ export function HistoryImportPanel({
 }) {
   const { t } = useTranslation();
   const imports = useHistoryImports(systemId, dataSource.id);
+  const timezone = useSystemTimezone(systemId);
   const upload = useUploadHistoryImport(systemId, dataSource.id);
   const commit = useCommitHistoryImport(systemId, dataSource.id);
   const current = commit.data ?? upload.data;
@@ -119,7 +121,7 @@ export function HistoryImportPanel({
             ) : null}
           </section>
         ) : null}
-        <HistoryImportHistory imports={earlier} />
+        <HistoryImportHistory imports={earlier} timezone={timezone} />
       </CardContent>
     </Card>
   );

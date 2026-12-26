@@ -18,7 +18,7 @@ import {
 import { useId, useState, type SyntheticEvent } from "react";
 import { useTranslation } from "react-i18next";
 
-/** Asks for what adopting a device needs: a name for the inverter, and a name and capacity for each string. @param props - The proposal, whether a request runs, and the adopt and dismiss callbacks. @returns A form with one row per DC input that has delivered power. */
+/** Asks for what adopting a device needs: a name, and for an inverter optional strings. @param props - The proposal, whether a request runs, and the adopt and dismiss callbacks. @returns A form with one row per DC input that has delivered power for inverters. */
 export function DiscoveryAdoptionForm({
   proposal,
   busy,
@@ -32,15 +32,19 @@ export function DiscoveryAdoptionForm({
 }) {
   const { t } = useTranslation();
   const nameId = useId();
-  const [name, setName] = useState(
+  const defaultName =
     proposal.reportedName ??
-      t("discovery.inverterTitle", { serial: proposal.deviceSerial }),
-  );
+    t("discovery.deviceTitle", {
+      kind: t(`equipment.kinds.${proposal.kind}`),
+      serial: proposal.deviceSerial,
+    });
+  const [name, setName] = useState(defaultName);
   const [strings, setStrings] = useState<StringDraft[]>(() =>
     initialStrings(proposal, t),
   );
   const [attempted, setAttempted] = useState(false);
-  const adoption = toAdoption(name, strings);
+  const adoption = toAdoption(proposal, name, strings);
+  const isInverter = proposal.kind === "inverter";
   function submit(event: SyntheticEvent<HTMLFormElement>) {
     event.preventDefault();
     setAttempted(true);
@@ -49,7 +53,9 @@ export function DiscoveryAdoptionForm({
   return (
     <form className="flex flex-col gap-4" onSubmit={submit}>
       <Field className="max-w-sm">
-        <FieldLabel htmlFor={nameId}>{t("discovery.inverterName")}</FieldLabel>
+        <FieldLabel htmlFor={nameId}>
+          {t(`discovery.deviceName.${proposal.kind}`)}
+        </FieldLabel>
         <Input
           id={nameId}
           onChange={(event) => {
@@ -58,30 +64,32 @@ export function DiscoveryAdoptionForm({
           value={name}
         />
       </Field>
-      <fieldset className="flex flex-col gap-3">
-        <legend className="text-sm font-medium">
-          {t("discovery.stringsLegend")}
-        </legend>
-        <p className="text-sm text-muted-foreground">
-          {proposal.trackers.length > 0
-            ? t("discovery.stringsHint")
-            : t("discovery.noTrackers")}
-        </p>
-        {strings.map((string, index) => (
-          <DiscoveryStringFields
-            key={string.tracker ?? "single"}
-            onChange={(patch) => {
-              setStrings((current) =>
-                current.map((entry, position) =>
-                  position === index ? { ...entry, ...patch } : entry,
-                ),
-              );
-            }}
-            showInvalid={attempted}
-            string={string}
-          />
-        ))}
-      </fieldset>
+      {isInverter ? (
+        <fieldset className="flex flex-col gap-3">
+          <legend className="text-sm font-medium">
+            {t("discovery.stringsLegend")}
+          </legend>
+          <p className="text-sm text-muted-foreground">
+            {proposal.trackers.length > 0
+              ? t("discovery.stringsHint")
+              : t("discovery.noTrackers")}
+          </p>
+          {strings.map((string, index) => (
+            <DiscoveryStringFields
+              key={string.tracker ?? "single"}
+              onChange={(patch) => {
+                setStrings((current) =>
+                  current.map((entry, position) =>
+                    position === index ? { ...entry, ...patch } : entry,
+                  ),
+                );
+              }}
+              showInvalid={attempted}
+              string={string}
+            />
+          ))}
+        </fieldset>
+      ) : null}
       {attempted && !adoption ? (
         <FieldDescription className="text-destructive" role="alert">
           {t("discovery.invalid")}

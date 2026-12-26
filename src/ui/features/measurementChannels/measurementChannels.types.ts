@@ -7,6 +7,10 @@ export const channelTargetKindSchema = z.enum([
   "unassigned",
   "plant",
   "inverter",
+  "tracker",
+  "meter",
+  "battery",
+  "sensor",
   "string",
 ]);
 
@@ -31,6 +35,7 @@ export const measurementChannelSchema = z.object({
   aggregation: channelAggregationSchema,
   targetKind: channelTargetKindSchema,
   targetId: id.nullable().default(null),
+  sourceProfile: z.string().nullable().default(null),
   discoveredAtEpochMillis: z.number().int().nullable().default(null),
   lastValueAtEpochMillis: z.number().int().nullable().default(null),
   lastValue: z.number().nullable().default(null),
@@ -40,17 +45,34 @@ export const measurementChannelSchema = z.object({
 export const bindableInverterSchema = z.object({
   id,
   name: z.string(),
+  trackers: z
+    .array(z.object({ id, number: z.number().int().min(1).max(255) }))
+    .default([]),
   strings: z.array(z.object({ id, name: z.string() })),
+});
+
+/** Meter, battery or sensor that a channel can be bound to. */
+export const bindableDeviceSchema = z.object({
+  id,
+  kind: z.enum(["meter", "battery", "sensor"]),
+  name: z.string(),
+});
+
+export const bindableEquipmentSchema = z.object({
+  inverters: z.array(bindableInverterSchema),
+  devices: z.array(bindableDeviceSchema),
 });
 
 export type ChannelTargetKind = z.infer<typeof channelTargetKindSchema>;
 export type MeasurementChannel = z.infer<typeof measurementChannelSchema>;
 export type BindableInverter = z.infer<typeof bindableInverterSchema>;
+export type BindableDevice = z.infer<typeof bindableDeviceSchema>;
+export type BindableEquipment = z.infer<typeof bindableEquipmentSchema>;
 
 /**
  * Binding to store for a channel.
  *
- * @property targetId - Inverter or string identifier; null for the system or no binding.
+ * @property targetId - Equipment or string identifier; null for the system or no binding.
  */
 export interface ChannelBinding {
   targetKind: ChannelTargetKind;

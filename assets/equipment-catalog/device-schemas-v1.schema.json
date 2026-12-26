@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pvlog.local/schemas/device-schemas-v1.schema.json",
+  "title": "PVLog bundled device schemas v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "revision", "schemas"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "revision": { "type": "string", "minLength": 1 },
+    "schemas": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/schema" }
+    }
+  },
+  "$defs": {
+    "attributes": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ratedPowerWatts": { "type": "integer", "minimum": 1 },
+        "phaseCount": { "type": "integer", "minimum": 1, "maximum": 3 },
+        "mpptCount": { "type": "integer", "minimum": 1, "maximum": 255 },
+        "capacityWh": { "type": "integer", "minimum": 1 },
+        "nominalVoltageMillivolts": { "type": "integer", "minimum": 1 },
+        "efficiencyBasisPoints": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "meterRole": {
+          "enum": ["grid", "consumption", "production", "submeter"]
+        }
+      }
+    },
+    "statusLabel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "label"],
+      "properties": {
+        "code": { "type": "integer" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "state": {
+          "enum": [
+            "off",
+            "sleeping",
+            "starting",
+            "running",
+            "limited",
+            "standby",
+            "fault",
+            "test",
+            "unknown"
+          ]
+        }
+      }
+    },
+    "mapping": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sourceKey",
+        "targetKey",
+        "dataType",
+        "unit",
+        "scale",
+        "aggregation",
+        "targetKind"
+      ],
+      "properties": {
+        "sourceKey": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "targetKey": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "dataType": { "enum": ["integer", "decimal", "boolean", "counter"] },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "scale": { "type": "integer", "minimum": 0, "maximum": 9 },
+        "aggregation": {
+          "enum": ["mean", "sum", "min", "max", "last", "counter_delta"]
+        },
+        "targetKind": {
+          "enum": ["inverter", "tracker", "meter", "battery", "sensor"]
+        },
+        "statusLabels": {
+          "type": "array",
+          "maxItems": 256,
+          "items": { "$ref": "#/$defs/statusLabel" }
+        }
+      }
+    },
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "manufacturer",
+        "model",
+        "revision",
+        "attributes",
+        "mappings"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "maxLength": 80
+        },
+        "kind": {
+          "enum": ["inverter", "meter", "battery", "sensor", "solar_module"]
+        },
+        "manufacturer": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "model": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "modelAliases": {
+          "type": "array",
+          "maxItems": 16,
+          "items": { "type": "string", "minLength": 1, "maxLength": 120 }
+        },
+        "revision": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "catalogEntryId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "attributes": { "$ref": "#/$defs/attributes" },
+        "mappings": {
+          "type": "array",
+          "maxItems": 256,
+          "items": { "$ref": "#/$defs/mapping" }
+        }
+      }
+    }
+  }
+}

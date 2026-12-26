@@ -3,11 +3,12 @@
 use async_trait::async_trait;
 use pvlog_api::{
     DataState, MonthlyProductionResponse, ReportingApiError, ReportingApiUseCases,
-    SeasonProductionResponse, SeasonalResponse, StatisticsResponse, SystemOverviewResponse,
-    WeatherForecastPointResponse, WeatherForecastResponse, YearlyProductionResponse,
+    SeasonProductionResponse, SeasonalMonthResponse, SeasonalResponse, StatisticsResponse,
+    SystemOverviewResponse, WeatherForecastPointResponse, WeatherForecastResponse,
+    YearlyProductionResponse,
 };
 
-use crate::daily_summaries::{ALL_DATES, daily_repositories, daily_values};
+use crate::daily_summaries::{REPORTED_DATES, daily_repositories, daily_values};
 use pvlog_domain::{AccountId, SystemId};
 use pvlog_storage::{DatabaseTarget, SqliteSystemPoolRouter};
 use sqlx::Row;
@@ -45,10 +46,15 @@ impl ReportingApiUseCases for StorageReportingApi {
                         .map_err(|_| ReportingApiError::Unavailable)?;
                     let row = sqlx::query(
                         "SELECT s.name,s.timezone,s.lifecycle,s.description,s.commissioning_date,s.visibility,\
+                         s.location_label,s.country_code,\
+                         (SELECT COUNT(*) FROM inverter_trackers t JOIN inverters ti ON ti.id=t.inverter_id \
+                          WHERE ti.system_id=s.id) AS tracker_count,\
+                         (SELECT json_group_array(name) FROM (SELECT name FROM data_sources d \
+                          WHERE d.system_id=s.id AND d.deleted_at IS NULL ORDER BY name)) AS data_source_names,\
                          s.status_interval_seconds,\
                          COUNT(DISTINCT i.id) AS inverter_count,\
                          COUNT(DISTINCT p.id) AS string_count,\
-                         COALESCE(SUM(p.rated_power_watts),MAX(s.declared_capacity_watts)) AS capacity_watts,\
+                         COALESCE(NULLIF(SUM(p.rated_power_watts),0),MAX(s.declared_capacity_watts)) AS capacity_watts,\
                          (SELECT coverage_basis_points FROM system_lifetime_summaries l \
                           WHERE l.system_id=s.id) AS availability,\
                          (SELECT MAX(measured_at) FROM telemetry_hot h WHERE h.system_id=s.id) AS last_seen \
@@ -74,16 +80,22 @@ impl ReportingApiUseCases for StorageReportingApi {
                     let row = sqlx::query(
                         "SELECT s.name,s.timezone,s.lifecycle,s.description,s.commissioning_date::TEXT AS commissioning_date,\
                          s.visibility,s.status_interval_seconds::BIGINT AS status_interval_seconds,\
+                         s.location_label,s.country_code,\
+                         (SELECT COUNT(*)::BIGINT FROM account_data.inverter_trackers t \
+                          JOIN account_data.inverters ti ON ti.account_id=t.account_id AND ti.id=t.inverter_id \
+                          WHERE ti.account_id=s.account_id AND ti.system_id=s.id) AS tracker_count,\
+                         (SELECT json_agg(d.name ORDER BY d.name)::TEXT FROM account_data.data_sources d \
+                          WHERE d.account_id=s.account_id AND d.system_id=s.id AND d.deleted_at IS NULL) AS data_source_names,\
                          COUNT(DISTINCT i.id)::BIGINT AS inverter_count,\
                          COUNT(DISTINCT p.id)::BIGINT AS string_count,\
-                         COALESCE(SUM(p.rated_power_watts),MAX(s.declared_capacity_watts))::BIGINT AS capacity_watts,\
+                         COALESCE(NULLIF(SUM(p.rated_power_watts),0),MAX(s.declared_capacity_watts))::BIGINT AS capacity_watts,\
                          (SELECT coverage_basis_points::BIGINT FROM telemetry.lifetime_summaries l \
                           WHERE l.account_id=s.account_id AND l.system_id=s.id) AS availability,\
                          (SELECT MAX(measured_at) FROM telemetry.hot_observations h \
                           WHERE h.account_id=s.account_id AND h.system_id=s.id) AS last_seen \
                          FROM account_data.systems s LEFT JOIN account_data.inverters i ON i.account_id=s.account_id AND i.system_id=s.id \
                          LEFT JOIN account_data.pv_strings p ON p.account_id=i.account_id AND p.inverter_id=i.id \
-                         WHERE s.account_id=$1 AND s.id=$2 GROUP BY s.id,s.name,s.timezone,s.lifecycle,s.status_interval_seconds",
+                         WHERE s.account_id=$1 AND s.id=$2 GROUP BY s.account_id,s.id",
                     ).bind(account_id.as_uuid()).bind(system_id.as_uuid()).fetch_optional(&mut *connection).await.map_err(|_| ReportingApiError::Unavailable)?;
                     connection
                         .close()
@@ -130,7 +142,7 @@ impl ReportingApiUseCases for StorageReportingApi {
                         lifetime.as_ref().map(LifetimeValues::from_row),
                         rows.iter().map(MonthlyValues::from_row).collect(),
                     );
-                    self.include_supplied_days(account_id, system_id, &mut response)
+                    self.include_daily_values(account_id, system_id, &mut response)
                         .await?;
                     Ok(response)
                 }
@@ -159,7 +171,7 @@ impl ReportingApiUseCases for StorageReportingApi {
                         lifetime.as_ref().map(LifetimeValues::from_row),
                         rows.iter().map(MonthlyValues::from_row).collect(),
                     );
-                    self.include_supplied_days(account_id, system_id, &mut response)
+                    self.include_daily_values(account_id, system_id, &mut response)
                         .await?;
                     Ok(response)
                 }
@@ -183,7 +195,7 @@ impl ReportingApiUseCases for StorageReportingApi {
         let repositories = daily_repositories(&self.target, account_id, system_id)
             .await
             .map_err(|_| ReportingApiError::Unavailable)?;
-        let (from, to) = ALL_DATES;
+        let (from, to) = REPORTED_DATES;
         let days = daily_values(repositories.summaries.as_ref(), system_id, from, to)
             .await
             .map_err(|_| ReportingApiError::Unavailable)?
@@ -275,7 +287,8 @@ impl ReportingApiUseCases for StorageReportingApi {
 #[cfg(feature = "sqlite")]
 fn sqlite_overview(system_id: SystemId, row: &sqlx::sqlite::SqliteRow) -> SystemOverviewResponse {
     let last_seen: Option<i64> = row.try_get("last_seen").ok().flatten();
-    let status_interval_seconds = status_interval(row.try_get("status_interval_seconds").ok());
+    let status_interval_seconds =
+        status_interval(row.try_get("status_interval_seconds").ok().flatten());
     SystemOverviewResponse {
         id: system_id,
         name: row.get("name"),
@@ -283,7 +296,7 @@ fn sqlite_overview(system_id: SystemId, row: &sqlx::sqlite::SqliteRow) -> System
         lifecycle: row.get("lifecycle"),
         inverter_count: u64::try_from(row.get::<i64, _>("inverter_count")).unwrap_or_default(),
         string_count: u64::try_from(row.get::<i64, _>("string_count")).unwrap_or_default(),
-        capacity_watts: row.try_get("capacity_watts").ok(),
+        capacity_watts: row.try_get("capacity_watts").ok().flatten(),
         description: row.try_get("description").unwrap_or_default(),
         commissioning_date: row.try_get("commissioning_date").ok().flatten(),
         availability_basis_points: overview_availability(
@@ -293,6 +306,10 @@ fn sqlite_overview(system_id: SystemId, row: &sqlx::sqlite::SqliteRow) -> System
         status_interval_seconds,
         data_state: DataState::at(last_seen, status_interval_seconds, now_millis()),
         visibility: row.try_get("visibility").unwrap_or_default(),
+        location_label: row.try_get("location_label").ok().flatten(),
+        country_code: row.try_get("country_code").ok().flatten(),
+        tracker_count: u64::try_from(row.get::<i64, _>("tracker_count")).unwrap_or_default(),
+        data_source_names: name_list(row.try_get("data_source_names").ok().flatten()),
     }
 }
 
@@ -300,7 +317,8 @@ fn sqlite_overview(system_id: SystemId, row: &sqlx::sqlite::SqliteRow) -> System
 #[cfg(feature = "postgres")]
 fn postgres_overview(system_id: SystemId, row: &sqlx::postgres::PgRow) -> SystemOverviewResponse {
     let last_seen: Option<i64> = row.try_get("last_seen").ok().flatten();
-    let status_interval_seconds = status_interval(row.try_get("status_interval_seconds").ok());
+    let status_interval_seconds =
+        status_interval(row.try_get("status_interval_seconds").ok().flatten());
     SystemOverviewResponse {
         id: system_id,
         name: row.get("name"),
@@ -308,7 +326,7 @@ fn postgres_overview(system_id: SystemId, row: &sqlx::postgres::PgRow) -> System
         lifecycle: row.get("lifecycle"),
         inverter_count: u64::try_from(row.get::<i64, _>("inverter_count")).unwrap_or_default(),
         string_count: u64::try_from(row.get::<i64, _>("string_count")).unwrap_or_default(),
-        capacity_watts: row.try_get("capacity_watts").ok(),
+        capacity_watts: row.try_get("capacity_watts").ok().flatten(),
         description: row.try_get("description").unwrap_or_default(),
         commissioning_date: row.try_get("commissioning_date").ok().flatten(),
         availability_basis_points: overview_availability(
@@ -318,10 +336,20 @@ fn postgres_overview(system_id: SystemId, row: &sqlx::postgres::PgRow) -> System
         status_interval_seconds,
         data_state: DataState::at(last_seen, status_interval_seconds, now_millis()),
         visibility: row.try_get("visibility").unwrap_or_default(),
+        location_label: row.try_get("location_label").ok().flatten(),
+        country_code: row.try_get("country_code").ok().flatten(),
+        tracker_count: u64::try_from(row.get::<i64, _>("tracker_count")).unwrap_or_default(),
+        data_source_names: name_list(row.try_get("data_source_names").ok().flatten()),
     }
 }
 
-/// Narrows stored availability to basis points, dropping out-of-range values.
+/// Reads the JSON list of names an overview query aggregates; no rows are no names.
+fn name_list(names: Option<String>) -> Vec<String> {
+    names
+        .and_then(|names| serde_json::from_str(&names).ok())
+        .unwrap_or_default()
+}
+
 /// Narrows a stored status interval, falling back to the default when it is unreadable.
 fn status_interval(stored: Option<i64>) -> u32 {
     stored
@@ -379,11 +407,11 @@ impl LifetimeValues {
         for<'r> i64: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
     {
         Self {
-            generation_energy_wh: row.try_get("generation_energy_wh").ok(),
-            consumption_energy_wh: row.try_get("consumption_energy_wh").ok(),
-            peak_generation_power_watts: row.try_get("peak_generation_power_watts").ok(),
-            first_observation_at: row.try_get("first_observation_at").ok(),
-            last_observation_at: row.try_get("last_observation_at").ok(),
+            generation_energy_wh: optional(row, "generation_energy_wh"),
+            consumption_energy_wh: optional(row, "consumption_energy_wh"),
+            peak_generation_power_watts: optional(row, "peak_generation_power_watts"),
+            first_observation_at: optional(row, "first_observation_at"),
+            last_observation_at: optional(row, "last_observation_at"),
             coverage_basis_points: basis_points(row, "coverage_basis_points"),
         }
     }
@@ -404,20 +432,22 @@ impl MonthlyValues {
     {
         Self {
             bucket_start: row.get("bucket_start"),
-            generation_energy_wh: row.try_get("generation_energy_sum_wh").ok(),
-            consumption_energy_wh: row.try_get("consumption_energy_sum_wh").ok(),
+            generation_energy_wh: optional(row, "generation_energy_sum_wh"),
+            consumption_energy_wh: optional(row, "consumption_energy_sum_wh"),
             coverage_basis_points: basis_points(row, "coverage_basis_points"),
         }
     }
 }
 
 impl StorageReportingApi {
-    /// Brings days whose value is a supplied summary into the statistics.
+    /// Brings what is known per day into the statistics.
     ///
-    /// The month rollups and the lifetime summary only know interval readings.
-    /// For each day that reports the source's summary instead, the difference
-    /// to what was computed is added to its month and to the lifetime totals.
-    async fn include_supplied_days(
+    /// Each month learns on how many days it was measured and its highest
+    /// power. The month rollups and the lifetime summary only know interval
+    /// readings: for each day that reports the source's summary instead, the
+    /// difference to what was computed is added to its month and to the
+    /// lifetime totals. Months before the first reported date are left out.
+    async fn include_daily_values(
         &self,
         account_id: AccountId,
         system_id: SystemId,
@@ -427,7 +457,7 @@ impl StorageReportingApi {
         let repositories = daily_repositories(&self.target, account_id, system_id)
             .await
             .map_err(unavailable)?;
-        let (from, to) = ALL_DATES;
+        let (from, to) = REPORTED_DATES;
         let days = daily_values(repositories.summaries.as_ref(), system_id, from, to)
             .await
             .map_err(unavailable)?;
@@ -440,10 +470,22 @@ impl StorageReportingApi {
         else {
             return Ok(());
         };
-        for day in days.iter().filter(|day| day.basis.is_supplied()) {
+        if let Some(earliest) = local_month_start(zone, from) {
+            response
+                .monthly
+                .retain(|month| month.bucket_start_epoch_millis >= earliest);
+        }
+        let mut measured = days.iter().filter(|day| day.is_measured());
+        response.first_measured_date = measured.next().map(|day| day.date.clone());
+        response.last_measured_date = measured
+            .next_back()
+            .map(|day| day.date.clone())
+            .or_else(|| response.first_measured_date.clone());
+        for day in &days {
             let Some(month_start) = local_month_start(zone, &day.date) else {
                 continue;
             };
+            let supplied = day.basis.is_supplied();
             let computed = day.computed.as_ref();
             let generation = day.energy.generation_energy_wh.map(|value| {
                 value
@@ -462,6 +504,8 @@ impl StorageReportingApi {
                 .binary_search_by_key(&month_start, |month| month.bucket_start_epoch_millis)
             {
                 Ok(index) => index,
+                // A computed day belongs to a month the rollup has yet to build.
+                Err(_) if !supplied => continue,
                 Err(index) => {
                     response.monthly.insert(
                         index,
@@ -471,12 +515,21 @@ impl StorageReportingApi {
                             consumption_energy_wh: None,
                             coverage_basis_points: 0,
                             supplied_days: 0,
+                            measured_days: 0,
+                            peak_generation_power_watts: None,
                         },
                     );
                     index
                 }
             };
             let month = &mut response.monthly[index];
+            month.measured_days += u32::from(day.is_measured());
+            month.peak_generation_power_watts = month
+                .peak_generation_power_watts
+                .max(day.peak_power_watts());
+            if !supplied {
+                continue;
+            }
             month.supplied_days += 1;
             add_delta(&mut month.generation_energy_wh, generation);
             add_delta(&mut month.consumption_energy_wh, consumption);
@@ -529,6 +582,8 @@ fn yearly(
             generation_energy_wh: None,
             consumption_energy_wh: None,
             supplied_days: 0,
+            measured_days: 0,
+            peak_generation_power_watts: None,
         });
         add_delta(&mut entry.generation_energy_wh, month.generation_energy_wh);
         add_delta(
@@ -536,6 +591,10 @@ fn yearly(
             month.consumption_energy_wh,
         );
         entry.supplied_days += month.supplied_days;
+        entry.measured_days += month.measured_days;
+        entry.peak_generation_power_watts = entry
+            .peak_generation_power_watts
+            .max(month.peak_generation_power_watts);
     }
     years.into_values().collect()
 }
@@ -570,6 +629,8 @@ fn statistics_response(
         first_observation_at_epoch_millis,
         last_observation_at_epoch_millis,
         coverage_basis_points,
+        first_measured_date: None,
+        last_measured_date: None,
         monthly: rows
             .into_iter()
             .map(|row| MonthlyProductionResponse {
@@ -578,13 +639,16 @@ fn statistics_response(
                 consumption_energy_wh: row.consumption_energy_wh,
                 coverage_basis_points: row.coverage_basis_points,
                 supplied_days: 0,
+                measured_days: 0,
+                peak_generation_power_watts: None,
             })
             .collect(),
         yearly: Vec::new(),
     }
 }
 
-/// Groups daily generation by meteorological season; days without a value are not counted.
+/// Groups daily generation by meteorological season and by calendar month; days
+/// without a value are not counted.
 #[must_use]
 pub fn seasonal_response(system_id: SystemId, days: &[(String, Option<i64>)]) -> SeasonalResponse {
     let mut totals = [
@@ -593,14 +657,18 @@ pub fn seasonal_response(system_id: SystemId, days: &[(String, Option<i64>)]) ->
         ("summer", 0, 0),
         ("autumn", 0, 0),
     ];
+    let mut months = std::collections::BTreeMap::<(i32, u8), (i64, u32)>::new();
+    let mut measured_dates: Option<(&str, &str)> = None;
     for (date, energy) in days {
         let Some(energy) = energy else {
             continue;
         };
-        let month = date
-            .get(5..7)
-            .and_then(|value| value.parse::<u8>().ok())
-            .unwrap_or_default();
+        let (Some(year), Some(month)) = (
+            date.get(..4).and_then(|value| value.parse::<i32>().ok()),
+            date.get(5..7).and_then(|value| value.parse::<u8>().ok()),
+        ) else {
+            continue;
+        };
         let index = match month {
             12 | 1 | 2 => 0,
             3..=5 => 1,
@@ -610,6 +678,12 @@ pub fn seasonal_response(system_id: SystemId, days: &[(String, Option<i64>)]) ->
         };
         totals[index].1 += energy;
         totals[index].2 += 1;
+        let entry = months.entry((year, month)).or_default();
+        entry.0 += energy;
+        entry.1 += 1;
+        measured_dates = Some(measured_dates.map_or((date, date), |(first, last)| {
+            (first.min(date.as_str()), last.max(date.as_str()))
+        }));
     }
     SeasonalResponse {
         system_id,
@@ -625,6 +699,19 @@ pub fn seasonal_response(system_id: SystemId, days: &[(String, Option<i64>)]) ->
                     } else {
                         generation_energy_wh / i64::try_from(measured_days).unwrap_or(1)
                     },
+                },
+            )
+            .collect(),
+        first_measured_date: measured_dates.map(|(first, _)| first.to_owned()),
+        last_measured_date: measured_dates.map(|(_, last)| last.to_owned()),
+        months: months
+            .into_iter()
+            .map(
+                |((year, month), (generation_energy_wh, measured_days))| SeasonalMonthResponse {
+                    year,
+                    month,
+                    generation_energy_wh,
+                    measured_days,
                 },
             )
             .collect(),
@@ -659,11 +746,11 @@ impl WeatherValues {
         Self {
             interval_start: row.get("interval_start"),
             interval_end: row.get("interval_end"),
-            irradiance: row.try_get("irradiance").ok(),
-            ambient_temperature: row.try_get("ambient_temperature_millicelsius").ok(),
-            wind_speed: row.try_get("wind_speed_millimetres_per_second").ok(),
+            irradiance: optional(row, "irradiance"),
+            ambient_temperature: optional(row, "ambient_temperature_millicelsius"),
+            wind_speed: optional(row, "wind_speed_millimetres_per_second"),
             cloud_cover: optional_basis_points(row, "cloud_cover_basis_points"),
-            predicted_energy: row.try_get("predicted_energy_wh").ok(),
+            predicted_energy: optional(row, "predicted_energy_wh"),
         }
     }
 }
@@ -681,9 +768,19 @@ where
     for<'c> &'c str: sqlx::ColumnIndex<R>,
     for<'r> i64: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
 {
-    row.try_get::<i64, _>(column)
-        .ok()
-        .and_then(|value| u16::try_from(value).ok())
+    optional(row, column).and_then(|value| u16::try_from(value).ok())
+}
+
+/// Reads a number that may be missing.
+///
+/// The column has to be decoded as an option: `SQLite` turns a missing value
+/// decoded as a plain `i64` into zero instead of an error.
+fn optional<R: Row>(row: &R, column: &str) -> Option<i64>
+where
+    for<'c> &'c str: sqlx::ColumnIndex<R>,
+    for<'r> i64: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+{
+    row.try_get::<Option<i64>, _>(column).ok().flatten()
 }
 
 fn weather_response(

@@ -8,10 +8,15 @@ import i18n from "@/shared/lib/i18n";
 const accountId = "018f2ab5-8a75-7cc4-9a9b-b0f10c37d5c1";
 let fetchMock: ReturnType<typeof vi.fn>;
 let sessionAccountId: string | null;
+let sessionPermissions: string[];
+/** Status the settings and lists answer with instead of their content. */
+let refusal: number | null;
 
 describe("administration page", () => {
   beforeEach(async () => {
     sessionAccountId = accountId;
+    sessionPermissions = ["instance_manage", "integration_manage"];
+    refusal = null;
     await i18n.changeLanguage("en");
     window.history.replaceState({}, "", "/administration");
     window.sessionStorage.setItem("pvlog.csrf-token", "csrf-token");
@@ -26,9 +31,10 @@ describe("administration page", () => {
           },
           accountId: sessionAccountId,
           systemIds: [],
-          permissions: ["instance_manage"],
+          permissions: sessionPermissions,
           connectors: [],
         });
+      if (refusal !== null) return new Response(null, { status: refusal });
       if (path === "/api/v1/users/me/identities")
         return json([
           {
@@ -111,7 +117,10 @@ describe("administration page", () => {
         return json({
           readingRetentionDays: 365,
           automaticBackupsEnabled: true,
-          backupSchedule: "0 2 * * *",
+          backupFrequency: "daily",
+          backupTime: "02:00",
+          backupWeekday: 1,
+          backupDayOfMonth: 1,
           lastBackupAtEpochMillis: null,
           lastBackupBytes: null,
           updatedAtEpochMillis: null,
@@ -170,6 +179,16 @@ describe("administration page", () => {
             name: "Operators",
             kind: "custom",
             permissions: ["systems:write"],
+            parentRoleIds: [],
+            version: 1,
+            createdAt: 1_720_000_000_000,
+            updatedAt: 1_720_000_000_000,
+          },
+          {
+            id: "018f2ab5-8a75-7cc4-9a9b-b0f10c37d5d3",
+            name: "auditor",
+            kind: "built_in:Auditor",
+            permissions: ["audit_read"],
             parentRoleIds: [],
             version: 1,
             createdAt: 1_720_000_000_000,
@@ -250,14 +269,116 @@ describe("administration page", () => {
         "018f2ab5-8a75-7cc4-9a9b-b0f10c37d5c5",
       );
     });
+    // Built-in roles have names in the language of the interface.
+    expect(screen.getAllByRole("option", { name: "Auditor" })).not.toHaveLength(
+      0,
+    );
     expect(screen.queryByText("Company SSO")).not.toBeInTheDocument();
-    expect(screen.queryByText("role.create")).not.toBeInTheDocument();
+    expect(screen.queryByText("Create role")).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("link", { name: "Data Sources" }));
     expect(await screen.findByText("Company SSO")).toBeVisible();
 
     await user.click(screen.getByRole("link", { name: "System Logs" }));
-    expect(await screen.findByText("role.create")).toBeVisible();
+    expect(await screen.findByText("Create role")).toBeVisible();
+    expect(screen.queryByText("role.create")).not.toBeInTheDocument();
+    expect(screen.getByText("1 event")).toBeVisible();
+  });
+
+  it.each([
+    ["users", ["Users"], "Invite User"],
+    [
+      "data-sources",
+      ["Site Weather Feed", "Authentication connectors"],
+      "Save settings",
+    ],
+    ["alert-rules", ["Alert Rules & Thresholds"], "Create alert rule"],
+    [
+      "notifications",
+      ["Email — SMTP settings", "Notification targets"],
+      "Add webhook",
+    ],
+    ["retention-backup", ["Data Retention & Backup"], "Run Backup Now"],
+    ["system-logs", ["System / Audit Logs"], "All"],
+  ])(
+    "states in every panel of %s that the role does not allow it",
+    async (section, panels, action) => {
+      refusal = 403;
+      window.history.replaceState({}, "", `/administration?section=${section}`);
+      render(<App runtimeConfig={runtimeConfig} />);
+
+      await waitFor(() => {
+        expect(
+          screen.getAllByText(
+            "Your current role does not permit viewing this section.",
+          ),
+        ).toHaveLength(panels.length);
+      });
+      for (const name of panels)
+        expect(screen.getAllByRole("heading", { name })).not.toHaveLength(0);
+      expect(
+        screen.queryByRole("button", { name: action }),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it("does not blame the role for an outage", async () => {
+    refusal = 503;
+    render(<App runtimeConfig={runtimeConfig} />);
+
+    expect(
+      await screen.findByText(
+        "The details could not be loaded. Try again later.",
+      ),
+    ).toBeVisible();
+    expect(screen.queryByText(/role does not permit/u)).not.toBeInTheDocument();
+  });
+
+  it("explains account sections to a session without an account", async () => {
+    sessionAccountId = null;
+    window.history.replaceState({}, "", "/administration?section=alert-rules");
+    render(<App runtimeConfig={runtimeConfig} />);
+
+    expect(
+      await screen.findByText(
+        "These details belong to an account. No account is active in your session.",
+      ),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Create alert rule" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("names the rule count and offers no change without permission", async () => {
+    sessionPermissions = ["instance_read"];
+    window.history.replaceState({}, "", "/administration?section=alert-rules");
+    render(<App runtimeConfig={runtimeConfig} />);
+
+    expect(await screen.findByText("0 of 1 active")).toBeVisible();
+    expect(screen.getByRole("switch", { name: "Low yield" })).toBeDisabled();
+    expect(
+      screen.queryByRole("button", { name: "Create alert rule" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /delete low yield/iu }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows the operational state once", async () => {
+    window.history.replaceState(
+      {},
+      "",
+      "/administration?section=retention-backup",
+    );
+    render(<App runtimeConfig={runtimeConfig} />);
+
+    expect(
+      await screen.findByRole("button", { name: "Run Backup Now" }),
+    ).toBeVisible();
+    expect(screen.getAllByRole("heading", { name: "Operations" })).toHaveLength(
+      1,
+    );
+    expect(screen.getAllByText("Daily at 02:00")).not.toHaveLength(0);
   });
 
   it("shows the seeded instance administrator without requiring an account", async () => {

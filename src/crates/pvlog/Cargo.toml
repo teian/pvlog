@@ -140,3 +140,11 @@ workspace = true
 [[test]]
 name = "history-imports"
 path = "../../../tests/rust/pvlog/history_imports.rs"
+
+[[test]]
+name = "device-schemas"
+path = "../../../tests/rust/pvlog/device_schemas.rs"
+
+[[test]]
+name = "migration-details"
+path = "../../../tests/rust/pvlog/migration_details.rs"

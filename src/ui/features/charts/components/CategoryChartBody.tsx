@@ -17,6 +17,7 @@ import {
   AlertTitle,
   Skeleton,
 } from "@/shared/components";
+import { formatChange, formatNumber, formatPercent } from "@/shared/lib/format";
 import { useTranslation } from "react-i18next";
 
 /** Category chart body properties. */
@@ -25,6 +26,10 @@ export interface CategoryChartBodyProps {
   /** Whether the primary query failed. */ isError: boolean;
   /** Points already converted to display units, paired with their timestamp. */
   data: { timestamp: number; value: number }[];
+  /** Aligned points from the comparison period. */ previous?: {
+    timestamp: number;
+    value: number;
+  }[];
   /** Raw points, used for coverage and the accessible table. */
   points: SeriesPoint[];
   /** Canonical unit of the primary series, once loaded. */ unit:
@@ -53,6 +58,7 @@ export function CategoryChartBody({
   isError,
   data,
   points,
+  previous = [],
   unit,
   gaps,
   actualResolution,
@@ -81,7 +87,6 @@ export function CategoryChartBody({
     );
 
   const unitSymbol = seriesUnitSymbol(unit);
-  const numberOptions = { maximumFractionDigits: 1 };
   return (
     <div className="flex flex-col gap-3">
       {view === "table" ? (
@@ -96,6 +101,9 @@ export function CategoryChartBody({
       ) : (
         <SeriesLineChart
           actualResolution={actualResolution}
+          bars={unit === "watt_hours"}
+          previous={previous}
+          previousLabel={t("charts.compareToggle")}
           color={color}
           data={data}
           gaps={gaps}
@@ -110,19 +118,18 @@ export function CategoryChartBody({
         <p className="text-xs text-muted-foreground">
           {t("charts.resolutionSummary", {
             resolution: t(`charts.actualResolution.${actualResolution}`),
-            coverage:
-              Math.round(
-                (points.reduce((sum, p) => sum + p.coverageBasisPoints, 0) /
-                  points.length /
-                  100) *
-                  10,
-              ) / 10,
+            coverage: formatPercent(
+              points.reduce((sum, p) => sum + p.coverageBasisPoints, 0) /
+                points.length /
+                10_000,
+              locale,
+            ),
           })}{" "}
           {t("charts.summary", {
             count: summary.count,
-            minimum: summary.minimum.toLocaleString(locale, numberOptions),
-            maximum: summary.maximum.toLocaleString(locale, numberOptions),
-            average: summary.average.toLocaleString(locale, numberOptions),
+            minimum: formatNumber(summary.minimum, locale),
+            maximum: formatNumber(summary.maximum, locale),
+            average: formatNumber(summary.average, locale),
             unit: unitSymbol,
           })}
         </p>
@@ -133,19 +140,13 @@ export function CategoryChartBody({
       previousSummary.average !== 0 ? (
         <p className="text-xs text-muted-foreground">
           {t("charts.comparisonSummary", {
-            average: previousSummary.average.toLocaleString(
-              locale,
-              numberOptions,
-            ),
+            average: formatNumber(previousSummary.average, locale),
             unit: unitSymbol,
-            delta: (
-              ((summary.average - previousSummary.average) /
-                Math.abs(previousSummary.average)) *
-              100
-            ).toLocaleString(locale, {
-              ...numberOptions,
-              signDisplay: "always",
-            }),
+            delta: formatChange(
+              (summary.average - previousSummary.average) /
+                Math.abs(previousSummary.average),
+              locale,
+            ),
           })}
         </p>
       ) : null}

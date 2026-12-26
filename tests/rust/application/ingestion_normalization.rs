@@ -70,3 +70,15 @@ fn a_counter_step_is_an_increase_a_reset_or_unknown() {
     assert_eq!(counter_step(Some(500), 740), CounterStep::Increase(240));
     assert_eq!(counter_step(Some(500), 499), CounterStep::Reset);
 }
+
+#[test]
+fn a_generation_counter_of_zero_was_not_read() {
+    use pvlog_application::{SystemCounters, read_generation_counter};
+    assert_eq!(read_generation_counter(Some(0)), None);
+    assert_eq!(read_generation_counter(Some(7)), Some(7));
+    assert_eq!(read_generation_counter(None), None);
+    let mut counters = SystemCounters::default();
+    counters.insert_generation("roof".to_owned(), 0);
+    counters.insert_generation("garage".to_owned(), 2_000);
+    assert_eq!(counters.generation.keys().collect::<Vec<_>>(), ["garage"]);
+}

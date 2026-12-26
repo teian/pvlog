@@ -1,7 +1,9 @@
 import {
+  bindableEquipmentSchema,
   bindableInverterSchema,
+  bindableDeviceSchema,
   measurementChannelSchema,
-  type BindableInverter,
+  type BindableEquipment,
   type ChannelBinding,
   type MeasurementChannel,
 } from "@/features/measurementChannels/measurementChannels.types";
@@ -19,13 +21,18 @@ export async function fetchChannels(
     .parse(await sessionJsonRequest(collection(systemId)));
 }
 
-/** Lists the inverters and strings a channel can be bound to. @param systemId - System whose equipment to list. @returns Inverters with their strings. */
+/** Lists the inverters, trackers, strings, meters, batteries and sensors a channel can be bound to. @param systemId - System whose equipment to list. @returns Equipment grouped by inverters and device kinds. */
 export async function fetchBindableEquipment(
   systemId: string,
-): Promise<BindableInverter[]> {
-  return z
-    .array(bindableInverterSchema)
-    .parse(await sessionJsonRequest(`/api/v1/systems/${systemId}/inverters`));
+): Promise<BindableEquipment> {
+  const [inverters, devices] = await Promise.all([
+    sessionJsonRequest(`/api/v1/systems/${systemId}/inverters`),
+    sessionJsonRequest(`/api/v1/systems/${systemId}/equipment`),
+  ]);
+  return bindableEquipmentSchema.parse({
+    inverters: z.array(bindableInverterSchema).parse(inverters),
+    devices: z.array(bindableDeviceSchema).parse(devices),
+  });
 }
 
 /** Stores the binding and name of a channel. @param systemId - Owning system. @param channelKey - Key of the channel as the source sends it. @param binding - Binding to store. @returns The updated channel. */

@@ -535,6 +535,44 @@ async fn system_values_alone_are_stored(fixture: Fixture) -> Result<(), Box<dyn 
     Ok(())
 }
 
+/// Loggers state a lifetime counter of zero while an inverter does not answer.
+async fn a_counter_that_was_not_read_is_no_reset(fixture: Fixture) -> Result<(), Box<dyn Error>> {
+    let both = |step: i64, roof: i64, garage: i64| {
+        measurement(
+            step,
+            &[inverter(ROOF, 1_000, roof), inverter(GARAGE, 500, garage)],
+        )
+    };
+    fixture
+        .send(request(json!({ "measurements": [
+            both(0, 10_000, 2_000),
+            both(1, 0, 0),
+            both(2, 10_080, 2_040),
+            both(3, 0, 2_050),
+            both(4, 10_200, 2_060),
+            both(5, 10_210, 2_070),
+        ] })))
+        .await?;
+    let unread = fixture.reading(1).await?;
+    assert_eq!(unread.generation_power_watts, Some(1_500));
+    assert_eq!(unread.measurements.generation_lifetime_wh, None);
+    assert_eq!(unread.generation_energy_wh, None);
+    assert!(!flagged(&unread, QualityFlags::COUNTER_RESET));
+    // The energy of both intervals, not the whole counter.
+    assert_eq!(
+        fixture.reading(2).await?.generation_energy_wh,
+        Some(80 + 40)
+    );
+    // An inverter whose counter was not read is a silent one.
+    assert_eq!(fixture.reading(3).await?.generation_energy_wh, None);
+    assert_eq!(fixture.reading(4).await?.generation_energy_wh, None);
+    assert_eq!(
+        fixture.reading(5).await?.generation_energy_wh,
+        Some(10 + 10)
+    );
+    Ok(())
+}
+
 #[allow(clippy::too_many_lines)]
 async fn system_values_are_derived_from_devices(fixture: Fixture) -> Result<(), Box<dyn Error>> {
     let both = |step: i64, roof: i64, garage: i64| {
@@ -1318,6 +1356,228 @@ async fn history_arrives_after_live_readings(fixture: Fixture) -> Result<(), Box
     Ok(())
 }
 
+/// A request carrying all four generic device kinds: an inverter with sparse
+/// trackers, a grid and a consumption meter, two standalone batteries and a
+/// sensor. Both repositories test against this one file.
+const GENERIC_FIXTURE: &str =
+    include_str!("../../fixtures/ingest/generic-device-kinds-v1.request.json");
+
+#[allow(clippy::too_many_lines)]
+async fn the_generic_device_kinds_fixture_reads_back(
+    fixture: Fixture,
+) -> Result<(), Box<dyn Error>> {
+    let body: Value = serde_json::from_str(GENERIC_FIXTURE)?;
+    let request: IngestRequest = serde_json::from_value(body.clone())?;
+    let response = fixture.send(body.clone()).await?;
+    assert_eq!(response.measurements.rejected, Vec::new());
+    assert_eq!(
+        counts(&response),
+        [(2, 0), (3, 0), (3, 0), (2, 0)],
+        "every item of the generic fixture is accepted"
+    );
+
+    // Every value the fixture carries reads back unchanged under the key its
+    // device kind gives it.
+    let channels = pvlog::channels::channel_repository(
+        &fixture.target,
+        fixture.management.as_ref(),
+        fixture.system_id,
+    )
+    .await
+    .ok_or("channel storage is unavailable")?;
+    let registered = channels.channels(fixture.system_id).await?;
+    let stored_at = |at: i64| {
+        let (channels, registered) = (&channels, &registered);
+        async move {
+            let mut stored = std::collections::BTreeMap::new();
+            for channel in registered {
+                if let Some(value) = channels
+                    .channel_values(channel.id, at, at + 1)
+                    .await?
+                    .first()
+                {
+                    stored.insert(channel.channel_key.clone(), value.value);
+                }
+            }
+            Ok::<_, Box<dyn Error>>(stored)
+        }
+    };
+    let mut values = 0;
+    for measurement in &request.measurements {
+        let mut expected = std::collections::BTreeMap::new();
+        for device in &measurement.devices {
+            // The identity block fills in the kind and role the measurement
+            // leaves out, as ingestion resolves them before storing.
+            let mut resolved = device.clone();
+            if let Some(identity) = request
+                .devices
+                .iter()
+                .find(|identity| identity.id == device.id)
+            {
+                if resolved.kind.is_none() {
+                    resolved.kind.clone_from(&identity.kind);
+                }
+                if resolved.role.is_none() {
+                    resolved.role.clone_from(&identity.role);
+                }
+            }
+            for (key, reading) in pvlog_application::device_channel_readings(&resolved) {
+                let channel = registered
+                    .iter()
+                    .find(|channel| channel.channel_key == key)
+                    .ok_or_else(|| format!("{key} is not registered"))?;
+                let scale = u8::try_from(channel.scale)?;
+                let value = reading
+                    .value
+                    .and_then(|value| value.at_scale(scale))
+                    .ok_or_else(|| format!("{key} does not fit its channel"))?;
+                expected.insert(key, value);
+            }
+        }
+        values += expected.len();
+        assert_eq!(
+            stored_at(measurement.measured_at * 1_000).await?,
+            expected,
+            "generic measurement at {}",
+            measurement.measured_at
+        );
+    }
+    assert!(
+        values > 50,
+        "the generic fixture exercises {values} device values"
+    );
+
+    // Sparse trackers keep their numbering and extended values; meter,
+    // battery and sensor keys are typed and present.
+    let unit = |key: &str| {
+        registered
+            .iter()
+            .find(|channel| channel.channel_key == key)
+            .map(|channel| channel.unit.as_str())
+    };
+    assert_eq!(unit("inv.FRONIUS-SN-1.mppt.1.energy.lifetime"), Some("Wh"));
+    assert_eq!(unit("inv.FRONIUS-SN-1.mppt.1.temperature"), Some("m°C"));
+    assert_eq!(unit("inv.FRONIUS-SN-1.mppt.1.state"), Some("state"));
+    assert_eq!(unit("inv.FRONIUS-SN-1.mppt.5.voltage"), Some("mV"));
+    assert_eq!(
+        unit("inv.FRONIUS-SN-1.mppt.2.power"),
+        None,
+        "trackers keep their gap"
+    );
+    assert_eq!(unit("meter.GRID-METER-1.role"), Some("role"));
+    assert_eq!(unit("meter.GRID-METER-1.ac.power"), Some("W"));
+    assert_eq!(
+        unit("meter.CONSUMPTION-METER-1.energy.consumption"),
+        Some("Wh")
+    );
+    assert_eq!(unit("battery.BAT-1.soc"), Some("‰"));
+    assert_eq!(unit("battery.BAT-1.cycle_count"), Some("cycles"));
+    assert_eq!(unit("sensor.SENSOR-1.status"), Some("code"));
+    assert_eq!(unit("sensor.SENSOR-1.state"), Some("state"));
+    assert_eq!(unit("inv.FRONIUS-SN-1.x.dc.isolation"), Some("MΩ"));
+
+    // Device kinds are stored with their identity and never create inverter
+    // equipment for meters, batteries or sensors.
+    let discovery = pvlog::discovery::discovery_repository(
+        &fixture.target,
+        fixture.management.as_ref(),
+        fixture.system_id,
+    )
+    .await
+    .ok_or("discovery storage is unavailable")?;
+    let reported = discovery.reported_devices(fixture.system_id).await?;
+    let kind = |serial: &str| {
+        reported
+            .iter()
+            .find(|device| device.identity.device_serial == serial)
+            .map(|device| device.identity.kind.clone())
+    };
+    assert_eq!(kind("FRONIUS-SN-1"), Some(Some("inverter".to_owned())));
+    assert_eq!(kind("GRID-METER-1"), Some(Some("meter".to_owned())));
+    assert_eq!(kind("BAT-1"), Some(Some("battery".to_owned())));
+    assert_eq!(kind("SENSOR-1"), Some(Some("sensor".to_owned())));
+    let metering = reported
+        .iter()
+        .find(|device| device.identity.device_serial == "GRID-METER-1")
+        .ok_or("grid meter identity stored")?;
+    assert_eq!(metering.identity.role.as_deref(), Some("grid"));
+    let battery = reported
+        .iter()
+        .find(|device| device.identity.device_serial == "BAT-1")
+        .ok_or("battery identity stored")?;
+    assert_eq!(battery.identity.capacity_wh, Some(10_240));
+
+    // System values derived from kinds: generation from the inverter, grid
+    // from the grid meter, consumption from the consumption meter, battery
+    // state as the mean across the attached and standalone batteries.
+    let first = fixture.reading(0).await?;
+    assert_eq!(first.generation_power_watts, Some(8_000 + 7_900 + 8_100));
+    assert_eq!(first.measurements.grid_import_power_watts, Some(2_100));
+    assert_eq!(first.measurements.grid_export_power_watts, Some(0));
+    // (815 attached + 815 + 755 standalone) / 3 = 795 per mille = 7 950 bp.
+    assert_eq!(first.measurements.battery_state_basis_points, Some(7_950));
+    assert_eq!(
+        first.measurements.battery_power_watts,
+        Some(-220 - 220 - 100)
+    );
+    let second = fixture.reading(1).await?;
+    assert_eq!(second.generation_power_watts, Some(8_100 + 8_000 + 8_200));
+    assert_eq!(second.consumption_power_watts, Some(432));
+    // Interval generation and grid/consumption energy derive from counters.
+    assert_eq!(second.generation_energy_wh, Some(200));
+    assert_eq!(second.measurements.grid_import_energy_wh, Some(36));
+    assert_eq!(second.measurements.grid_export_energy_wh, Some(12));
+    assert_eq!(second.consumption_energy_wh, Some(6));
+
+    // Events, daily summaries and energy samples of non-inverter devices.
+    let samples = fixture
+        .stored
+        .energy_samples(
+            fixture.system_id,
+            EnergySampleFilter {
+                device_key: None,
+                from: None,
+                to: None,
+                limit: 100,
+            },
+        )
+        .await?;
+    assert_eq!(samples.len(), request.energy_samples.len());
+    assert_eq!(fixture.readings(-2, 3).await?.len(), 3);
+
+    // Daily summaries of an inverter, a meter and a sensor are stored as sent.
+    let days = StorageDailySummaryApi::new(fixture.target.clone(), clock())
+        .list(
+            fixture.account_id,
+            fixture.system_id,
+            "2027-01-14".to_owned(),
+            "2027-01-15".to_owned(),
+        )
+        .await
+        .map_err(|error| format!("{error:?}"))?;
+    assert_eq!(days.len(), 2);
+    assert_eq!(days[0].supplied_devices.len(), 2);
+    assert_eq!(days[1].supplied_devices.len(), 1);
+
+    // Events of an inverter and a battery are stored as sent.
+    let events =
+        StorageDeviceEventApi::new(fixture.target.clone(), fixture.management.clone(), clock())
+            .list(fixture.system_id, DeviceEventQuery::default())
+            .await
+            .map_err(|error| format!("{error:?}"))?;
+    assert_eq!(events.len(), request.events.len());
+    for sent in &request.events {
+        let stored = events
+            .iter()
+            .find(|event| event.device_id == sent.device_id && event.event_id == sent.event_id)
+            .ok_or("the generic event is listed")?;
+        assert_eq!(stored.occurred_at_epoch_millis, sent.occurred_at * 1_000);
+        assert_eq!(stored.code, sent.code);
+        assert_eq!(stored.message, sent.message);
+    }
+    Ok(())
+}
+
 macro_rules! on_both_databases {
     ($($scenario:ident => $sqlite:ident, $postgres:ident;)*) => {$(
         #[tokio::test]
@@ -1342,6 +1602,9 @@ on_both_databases! {
     system_values_alone_are_stored =>
         sqlite_stores_measurements_of_the_system_alone,
         postgres_stores_measurements_of_the_system_alone_when_configured;
+    a_counter_that_was_not_read_is_no_reset =>
+        sqlite_ignores_a_counter_that_was_not_read,
+        postgres_ignores_a_counter_that_was_not_read_when_configured;
     system_values_are_derived_from_devices =>
         sqlite_derives_system_values_from_devices,
         postgres_derives_system_values_from_devices_when_configured;
@@ -1357,6 +1620,9 @@ on_both_databases! {
     the_contract_fixture_reads_back =>
         sqlite_reads_back_every_value_of_the_contract_fixture,
         postgres_reads_back_every_value_of_the_contract_fixture_when_configured;
+    the_generic_device_kinds_fixture_reads_back =>
+        sqlite_reads_back_every_value_of_the_generic_device_kinds_fixture,
+        postgres_reads_back_every_value_of_the_generic_device_kinds_fixture_when_configured;
     history_arrives_in_bulk =>
         sqlite_accepts_years_old_history_in_bulk,
         postgres_accepts_years_old_history_in_bulk_when_configured;

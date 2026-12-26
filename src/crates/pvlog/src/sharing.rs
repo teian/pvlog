@@ -287,7 +287,7 @@ impl StorageSharingApi {
             name: row.get("name"),
             location: public_location(
                 &row.get::<String, _>("location_precision"),
-                row.try_get("description").ok(),
+                row.try_get("description").ok().flatten(),
                 row.try_get("country_code").ok().flatten(),
             ),
             commissioning_date: row.try_get("commissioning_date").ok().flatten(),

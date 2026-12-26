@@ -34,6 +34,29 @@ static SQLITE_MANAGEMENT_MIGRATOR: Migrator = sqlx::migrate!("./migrations/sqlit
 #[cfg(feature = "sqlite")]
 pub(crate) static SQLITE_SYSTEM_MIGRATOR: Migrator = sqlx::migrate!("./migrations/sqlite-system");
 
+/// The system schema as of release 0.1.0, before `0031_unify_device_measurements`:
+/// every migration up to version 30. Used by migration tests to prepare an
+/// old-schema system database and verify that the additive migration keeps
+/// existing tracker-bound strings and channel bindings readable.
+#[cfg(feature = "sqlite")]
+#[doc(hidden)]
+static SQLITE_SYSTEM_MIGRATOR_BEFORE_UNIFY: std::sync::LazyLock<Migrator> =
+    std::sync::LazyLock::new(|| Migrator {
+        migrations: std::borrow::Cow::Owned(
+            SQLITE_SYSTEM_MIGRATOR
+                .migrations
+                .iter()
+                .filter(|migration| migration.version <= 30)
+                .cloned()
+                .collect(),
+        ),
+        ignore_missing: SQLITE_SYSTEM_MIGRATOR.ignore_missing,
+        locking: SQLITE_SYSTEM_MIGRATOR.locking,
+        no_tx: SQLITE_SYSTEM_MIGRATOR.no_tx,
+        table_name: SQLITE_SYSTEM_MIGRATOR.table_name.clone(),
+        create_schemas: SQLITE_SYSTEM_MIGRATOR.create_schemas.clone(),
+    });
+
 /// Schema family targeted by a migration catalog.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -45,6 +68,18 @@ pub enum MigrationKind {
     /// Isolated `SQLite` data database of one system, or a legacy account
     /// database that holds several systems until it is split.
     SqliteSystem,
+}
+
+impl std::fmt::Display for MigrationState {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Applied => "applied",
+            Self::Pending => "pending",
+            Self::ChecksumMismatch => "checksum mismatch",
+            Self::Unknown => "unknown",
+            Self::Dirty => "dirty",
+        })
+    }
 }
 
 /// State of one migration relative to a database.
@@ -157,6 +192,21 @@ pub async fn migration_plan(
     Ok(plan)
 }
 
+/// Applies the system schema as of release 0.1.0, before the unify-device
+/// migration version 31. Used by migration tests to prepare an old-schema
+/// system database.
+///
+/// # Errors
+///
+/// Returns a migration error when applying the old migrations fails.
+#[cfg(feature = "sqlite")]
+#[doc(hidden)]
+pub async fn apply_pre_unify_system_migrations(
+    connection: &mut SqliteConnection,
+) -> Result<(), sqlx::migrate::MigrateError> {
+    SQLITE_SYSTEM_MIGRATOR_BEFORE_UNIFY.run(connection).await
+}
+
 /// Applies all pending migrations under engine-appropriate migration locks.
 ///
 /// `PostgreSQL` uses the advisory lock built into `SQLx`'s `PostgreSQL` migrator. `SQLite` uses a
@@ -239,26 +289,138 @@ pub async fn split_legacy_databases_assuming_free_space(
 /// or unknown to the running release.
 pub async fn ensure_schema_compatible(target: &DatabaseTarget) -> Result<(), MigrationError> {
     let statuses = migration_status(target).await?;
-    let mut incompatible = statuses
+    let databases = statuses
         .iter()
         .filter(|status| !status.compatible)
-        .map(|status| status.database.clone())
+        .map(IncompatibleDatabase::from)
         .collect::<Vec<_>>();
     // Data still in a legacy account database would be invisible to a
     // server that routes by system.
     #[cfg(feature = "sqlite")]
-    if let DatabaseTarget::Sqlite {
-        management_path, ..
-    } = target
-        && crate::legacy_split::legacy_accounts_pending(management_path).await?
-    {
-        incompatible.push("legacy account databases awaiting their split".to_owned());
-    }
-    if incompatible.is_empty() {
+    let legacy_split_pending = match target {
+        DatabaseTarget::Sqlite {
+            management_path, ..
+        } => crate::legacy_split::legacy_accounts_pending(management_path).await?,
+        DatabaseTarget::Postgres { .. } => false,
+    };
+    #[cfg(not(feature = "sqlite"))]
+    let legacy_split_pending = false;
+    if databases.is_empty() && !legacy_split_pending {
         Ok(())
     } else {
-        Err(MigrationError::IncompatibleSchema(incompatible.join(", ")))
+        Err(MigrationError::IncompatibleSchema {
+            details: IncompatibleSchemaDetails {
+                databases,
+                legacy_split_pending,
+            },
+        })
     }
+}
+
+/// One database with migrations that keep it from starting this release.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IncompatibleDatabase {
+    /// Safe operator-facing database label.
+    pub database: String,
+    /// Migrations that are not applied with the expected checksum.
+    pub migrations: Vec<MigrationStatusEntry>,
+}
+
+impl From<&DatabaseMigrationStatus> for IncompatibleDatabase {
+    fn from(status: &DatabaseMigrationStatus) -> Self {
+        Self {
+            database: status.database.clone(),
+            migrations: status
+                .migrations
+                .iter()
+                .filter(|migration| migration.state != MigrationState::Applied)
+                .cloned()
+                .collect(),
+        }
+    }
+}
+
+/// Why a database topology is incompatible with this release and what to run to fix it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IncompatibleSchemaDetails {
+    /// Databases that do not match this release.
+    pub databases: Vec<IncompatibleDatabase>,
+    /// Legacy account databases are still waiting to be split per system.
+    pub legacy_split_pending: bool,
+}
+
+impl IncompatibleSchemaDetails {
+    /// What the operator should run to make the databases compatible.
+    ///
+    /// Pending migrations are applied by `pvlog migrate apply`. A changed,
+    /// dirty or unknown migration cannot be applied by this release, so it
+    /// points at the restore path instead of recommending a command that
+    /// would refuse the database.
+    #[must_use]
+    pub fn advice(&self) -> String {
+        let needs_apply = self.legacy_split_pending
+            || self
+                .databases
+                .iter()
+                .flat_map(|database| database.migrations.iter())
+                .any(|migration| migration.state == MigrationState::Pending);
+        let needs_restore = self.databases.iter().any(|database| {
+            database
+                .migrations
+                .iter()
+                .any(|migration| migration.state != MigrationState::Pending)
+        });
+        let mut advice = String::new();
+        if needs_apply {
+            advice.push_str(
+                "Run `pvlog migrate apply` to apply the pending migrations, then start the server again.",
+            );
+        }
+        if needs_restore {
+            if !advice.is_empty() {
+                advice.push('\n');
+            }
+            advice.push_str(
+                "Changed, dirty or unknown migrations cannot be applied by this release: restore the database from the backup taken before the upgrade, or start the release that wrote it.",
+            );
+        }
+        if advice.is_empty() {
+            advice.push_str(
+                "Run `pvlog migrate status` and `pvlog migrate apply`, then start the server again.",
+            );
+        }
+        advice
+    }
+}
+
+impl std::fmt::Display for IncompatibleSchemaDetails {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&describe_incompatible_schema(self))
+    }
+}
+
+fn describe_incompatible_schema(details: &IncompatibleSchemaDetails) -> String {
+    let mut message = String::from("database schema is incompatible with this release:");
+    let mut lines = Vec::new();
+    for database in &details.databases {
+        for migration in &database.migrations {
+            lines.push(format!(
+                "  {}: {:04} {} ({})",
+                database.database, migration.version, migration.description, migration.state
+            ));
+        }
+    }
+    if details.legacy_split_pending {
+        lines.push(
+            "  legacy account databases are still awaiting their split per system".to_owned(),
+        );
+    }
+    for line in lines {
+        let _ = write!(message, "\n{line}");
+    }
+    let _ = write!(message, "\n{}", details.advice());
+    message
 }
 
 #[cfg(feature = "sqlite")]
@@ -692,10 +854,11 @@ pub enum MigrationError {
     #[error("one or more SQLite system migrations failed: {0}")]
     SystemFailures(String),
     /// Startup found pending, dirty, modified, or unknown migrations.
-    #[error(
-        "database schema is incompatible with this release: {0}; run `pvlog migrate status` and `pvlog migrate apply`"
-    )]
-    IncompatibleSchema(String),
+    #[error("{}", describe_incompatible_schema(details))]
+    IncompatibleSchema {
+        /// Every incompatible database with the migrations that stop it.
+        details: IncompatibleSchemaDetails,
+    },
     /// The selected adapter is not compiled into this binary.
     #[error("the {0} database adapter is not enabled in this build")]
     AdapterDisabled(&'static str),

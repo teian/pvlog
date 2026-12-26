@@ -5,12 +5,14 @@ import {
   ChartTooltip,
   ChartTooltipContent,
 } from "@/shared/components";
+import { formatNumber, formatQuantity } from "@/shared/lib/format";
 import { type ReactNode, useId } from "react";
 import {
+  Bar,
+  ComposedChart,
   Brush,
   CartesianGrid,
   Line,
-  LineChart,
   ReferenceArea,
   XAxis,
   YAxis,
@@ -25,6 +27,9 @@ export interface SeriesLineChartPoint {
 /** Series line chart properties. */
 export interface SeriesLineChartProps {
   /** Points to plot, ordered by timestamp. */ data: SeriesLineChartPoint[];
+  /** Prior-period points aligned with the current range. */ previous?: SeriesLineChartPoint[];
+  /** Draw interval energy as bars. */ bars?: boolean;
+  /** Label of comparison series. */ previousLabel?: string;
   /** Missing/suspect/incomplete-coverage intervals shaded on the chart. */
   gaps: SeriesGap[];
   /** Localized series label used in the legend/tooltip. */ seriesLabel: string;
@@ -40,6 +45,9 @@ export interface SeriesLineChartProps {
 /** Renders a resolution-aware, zoomable time-series line chart with a localized, timezone-aware axis, tooltip, and shaded gap intervals. @param props - Chart data, gaps, labels, and formatting context. @returns The line chart. */
 export function SeriesLineChart({
   data,
+  previous = [],
+  previousLabel,
+  bars = false,
   gaps,
   seriesLabel,
   unitSymbol,
@@ -52,12 +60,26 @@ export function SeriesLineChart({
   const hatchId = useId();
   const formatTick = (value: number) =>
     formatTimestamp(value, actualResolution, timezone, locale);
+  const formatValue = (value: number, digits: number) =>
+    unitSymbol
+      ? formatQuantity(value, unitSymbol, locale, digits)
+      : formatNumber(value, locale, digits);
+  const previousByTime = new Map(
+    previous.map((point) => [point.timestamp, point.value]),
+  );
+  const chartData = data.map((point) => ({
+    ...point,
+    previous: previousByTime.get(point.timestamp) ?? null,
+  }));
   return (
     <ChartContainer
       className="aspect-auto h-64 w-full"
-      config={{ value: { label: seriesLabel, color } }}
+      config={{
+        value: { label: seriesLabel, color },
+        previous: { label: previousLabel, color: "var(--muted-foreground)" },
+      }}
     >
-      <LineChart accessibilityLayer data={data}>
+      <ComposedChart accessibilityLayer data={chartData}>
         <defs>
           <pattern
             height="8"
@@ -90,25 +112,41 @@ export function SeriesLineChart({
         ))}
         <XAxis dataKey="timestamp" tickFormatter={formatTick} />
         <YAxis
-          tickFormatter={(value: number) =>
-            unitSymbol ? `${String(value)} ${unitSymbol}` : String(value)
-          }
+          tickFormatter={(value: number) => formatValue(value, 1)}
           width={64}
         />
         <ChartTooltip
           content={
             <ChartTooltipContent
               labelFormatter={(label: ReactNode) => formatTick(Number(label))}
+              valueFormatter={(value) => formatValue(Number(value), 2)}
             />
           }
         />
-        <Line
-          dataKey="value"
-          dot={false}
-          isAnimationActive={!reducedMotion}
-          stroke="var(--color-value)"
-          type="monotone"
-        />
+        {bars ? (
+          <Bar
+            dataKey="value"
+            fill="var(--color-value)"
+            isAnimationActive={!reducedMotion}
+          />
+        ) : (
+          <Line
+            dataKey="value"
+            dot={false}
+            isAnimationActive={!reducedMotion}
+            stroke="var(--color-value)"
+            type="monotone"
+          />
+        )}
+        {previous.length ? (
+          <Line
+            dataKey="previous"
+            dot={false}
+            isAnimationActive={!reducedMotion}
+            stroke="var(--color-previous)"
+            strokeDasharray="4 4"
+          />
+        ) : null}
         {data.length > 1 ? (
           <Brush
             dataKey="timestamp"
@@ -118,7 +156,7 @@ export function SeriesLineChart({
             travellerWidth={10}
           />
         ) : null}
-      </LineChart>
+      </ComposedChart>
     </ChartContainer>
   );
 }

@@ -49,6 +49,7 @@ pub struct ComputedDailySummaryRecord {
     pub generation_energy_wh: Option<i64>,
     pub consumption_energy_wh: Option<i64>,
     pub export_energy_wh: Option<i64>,
+    pub peak_generation_power_watts: Option<i64>,
     pub coverage_basis_points: i64,
 }
 
@@ -205,7 +206,8 @@ impl DailySummaryRepository for SqliteDailySummaryRepository {
         let mut connection = self.account.acquire().await?;
         let rows = sqlx::query(
             "SELECT local_date,generation_energy_wh,consumption_energy_wh,\
-             grid_export_energy_wh,coverage_basis_points FROM system_daily_summaries d \
+             grid_export_energy_wh,peak_generation_power_watts,coverage_basis_points \
+             FROM system_daily_summaries d \
              WHERE system_id=? AND local_date>=? AND local_date<=? AND generation=(\
              SELECT MAX(latest.generation) FROM system_daily_summaries latest \
              WHERE latest.system_id=d.system_id AND latest.local_date=d.local_date) \
@@ -223,6 +225,7 @@ impl DailySummaryRepository for SqliteDailySummaryRepository {
                 generation_energy_wh: row.get("generation_energy_wh"),
                 consumption_energy_wh: row.get("consumption_energy_wh"),
                 export_energy_wh: row.get("grid_export_energy_wh"),
+                peak_generation_power_watts: row.get("peak_generation_power_watts"),
                 coverage_basis_points: row.get("coverage_basis_points"),
             })
             .collect())
@@ -369,7 +372,8 @@ impl DailySummaryRepository for PostgresDailySummaryRepository {
         let mut connection = crate::postgres_connection(&self.url).await?;
         let rows = sqlx::query(
             "SELECT local_date::TEXT AS local_date,generation_energy_wh,consumption_energy_wh,\
-             grid_export_energy_wh,coverage_basis_points::BIGINT AS coverage_basis_points \
+             grid_export_energy_wh,peak_generation_power_watts,\
+             coverage_basis_points::BIGINT AS coverage_basis_points \
              FROM telemetry.daily_summaries d WHERE account_id=$1 AND system_id=$2 \
              AND local_date>=$3::date AND local_date<=$4::date AND generation=(\
              SELECT MAX(latest.generation) FROM telemetry.daily_summaries latest \
@@ -390,6 +394,7 @@ impl DailySummaryRepository for PostgresDailySummaryRepository {
                 generation_energy_wh: row.get("generation_energy_wh"),
                 consumption_energy_wh: row.get("consumption_energy_wh"),
                 export_energy_wh: row.get("grid_export_energy_wh"),
+                peak_generation_power_watts: row.get("peak_generation_power_watts"),
                 coverage_basis_points: row.get("coverage_basis_points"),
             })
             .collect())

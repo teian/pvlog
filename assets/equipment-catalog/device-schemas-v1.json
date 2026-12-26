@@ -1,0 +1,3688 @@
+{
+  "schemaVersion": 1,
+  "revision": "pvlog-2026.12.20.1",
+  "schemas": [
+    {
+      "id": "byd-battery-box-premium-hvl-10-2",
+      "kind": "battery",
+      "manufacturer": "BYD",
+      "model": "Battery-Box Premium HVL 10.2",
+      "revision": "pvlog-2026.12.20.1",
+      "description": "System schema for the BYD Battery-Box Premium HVL 10.2 battery.",
+      "attributes": {
+        "capacityWh": 10240
+      },
+      "mappings": [
+        {
+          "sourceKey": "battery.{serial}.soc",
+          "targetKey": "battery.{serial}.soc",
+          "displayName": "State of charge",
+          "dataType": "integer",
+          "unit": "‰",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.soh",
+          "targetKey": "battery.{serial}.soh",
+          "displayName": "State of health",
+          "dataType": "integer",
+          "unit": "‰",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.voltage",
+          "targetKey": "battery.{serial}.voltage",
+          "displayName": "Voltage",
+          "dataType": "integer",
+          "unit": "mV",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.current",
+          "targetKey": "battery.{serial}.current",
+          "displayName": "Current",
+          "dataType": "integer",
+          "unit": "mA",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.power",
+          "targetKey": "battery.{serial}.power",
+          "displayName": "Power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.temperature",
+          "targetKey": "battery.{serial}.temperature",
+          "displayName": "Temperature",
+          "dataType": "integer",
+          "unit": "m°C",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.capacity",
+          "targetKey": "battery.{serial}.capacity",
+          "displayName": "Capacity",
+          "dataType": "integer",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.cycle_count",
+          "targetKey": "battery.{serial}.cycle_count",
+          "displayName": "Cycle count",
+          "dataType": "integer",
+          "unit": "cycles",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.energy.charge",
+          "targetKey": "battery.{serial}.energy.charge",
+          "displayName": "Charge energy",
+          "dataType": "counter",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "counter_delta",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.energy.charge_today",
+          "targetKey": "battery.{serial}.energy.charge_today",
+          "displayName": "Charge energy today",
+          "dataType": "integer",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.energy.discharge",
+          "targetKey": "battery.{serial}.energy.discharge",
+          "displayName": "Discharge energy",
+          "dataType": "counter",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "counter_delta",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.energy.discharge_today",
+          "targetKey": "battery.{serial}.energy.discharge_today",
+          "displayName": "Discharge energy today",
+          "dataType": "integer",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.state",
+          "targetKey": "battery.{serial}.state",
+          "displayName": "Operating state",
+          "dataType": "integer",
+          "unit": "state",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.status",
+          "targetKey": "battery.{serial}.status",
+          "displayName": "Device status",
+          "dataType": "integer",
+          "unit": "code",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "battery"
+        }
+      ],
+      "modelAliases": ["HVL 10.2"]
+    },
+    {
+      "id": "fronius-smart-meter-63a-3",
+      "kind": "meter",
+      "manufacturer": "Fronius",
+      "model": "Smart Meter 63A-3",
+      "revision": "pvlog-2026.12.20.1",
+      "description": "System schema for the Fronius Smart Meter 63A-3 meter.",
+      "attributes": {
+        "phaseCount": 3,
+        "meterRole": "grid"
+      },
+      "mappings": [
+        {
+          "sourceKey": "meter.{serial}.role",
+          "targetKey": "meter.{serial}.role",
+          "displayName": "Meter role",
+          "dataType": "integer",
+          "unit": "role",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "meter"
+        },
+        {
+          "sourceKey": "meter.{serial}.ac.power",
+          "targetKey": "meter.{serial}.ac.power",
+          "displayName": "AC power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "meter"
+        },
+        {
+          "sourceKey": "meter.{serial}.ac.apparent",
+          "targetKey": "meter.{serial}.ac.apparent",
+          "displayName": "AC apparent power",
+          "dataType": "integer",
+          "unit": "VA",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "meter"
+        },
+        {
+          "sourceKey": "meter.{serial}.ac.reactive",
+          "targetKey": "meter.{serial}.ac.reactive",
+          "displayName": "AC reactive power",
+          "dataType": "integer",
+          "unit": "var",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "meter"
+        },
+        {
+          "sourceKey": "meter.{serial}.ac.frequency",
+          "targetKey": "meter.{serial}.ac.frequency",
+          "displayName": "AC frequency",
+          "dataType": "integer",
+          "unit": "mHz",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "meter"
+        },
+        {
+          "sourceKey": "meter.{serial}.ac.power_factor",
+          "targetKey": "meter.{serial}.ac.power_factor",
+          "displayName": "AC power factor",
+          "dataType": "integer",
+          "unit": "ratio",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "meter"
+        },
+        {
+          "sourceKey": "meter.{serial}.energy.import",
+          "targetKey": "meter.{serial}.energy.import",
+          "displayName": "Imported energy",
+          "dataType": "counter",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "counter_delta",
+          "targetKind": "meter"
+        },
+        {
+          "sourceKey": "meter.{serial}.energy.import_today",
+          "targetKey": "meter.{serial}.energy.import_today",
+          "displayName": "Imported energy today",
+          "dataType": "integer",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "meter"
+        },
+        {
+          "sourceKey": "meter.{serial}.energy.export",
+          "targetKey": "meter.{serial}.energy.export",
+          "displayName": "Exported energy",
+          "dataType": "counter",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "counter_delta",
+          "targetKind": "meter"
+        },
+        {
+          "sourceKey": "meter.{serial}.energy.export_today",
+          "targetKey": "meter.{serial}.energy.export_today",
+          "displayName": "Exported energy today",
+          "dataType": "integer",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "meter"
+        },
+        {
+          "sourceKey": "meter.{serial}.energy.consumption",
+          "targetKey": "meter.{serial}.energy.consumption",
+          "displayName": "Consumed energy",
+          "dataType": "counter",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "counter_delta",
+          "targetKind": "meter"
+        },
+        {
+          "sourceKey": "meter.{serial}.energy.consumption_today",
+          "targetKey": "meter.{serial}.energy.consumption_today",
+          "displayName": "Consumed energy today",
+          "dataType": "integer",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "meter"
+        },
+        {
+          "sourceKey": "meter.{serial}.energy.production",
+          "targetKey": "meter.{serial}.energy.production",
+          "displayName": "Produced energy",
+          "dataType": "counter",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "counter_delta",
+          "targetKind": "meter"
+        },
+        {
+          "sourceKey": "meter.{serial}.energy.production_today",
+          "targetKey": "meter.{serial}.energy.production_today",
+          "displayName": "Produced energy today",
+          "dataType": "integer",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "meter"
+        },
+        {
+          "sourceKey": "meter.{serial}.state",
+          "targetKey": "meter.{serial}.state",
+          "displayName": "Operating state",
+          "dataType": "integer",
+          "unit": "state",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "meter"
+        },
+        {
+          "sourceKey": "meter.{serial}.ac.l{phase}.power",
+          "targetKey": "meter.{serial}.ac.l{phase}.power",
+          "displayName": "AC phase {phase} power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "meter"
+        },
+        {
+          "sourceKey": "meter.{serial}.ac.l{phase}.current",
+          "targetKey": "meter.{serial}.ac.l{phase}.current",
+          "displayName": "AC phase {phase} current",
+          "dataType": "integer",
+          "unit": "mA",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "meter"
+        },
+        {
+          "sourceKey": "meter.{serial}.ac.l{phase}.voltage",
+          "targetKey": "meter.{serial}.ac.l{phase}.voltage",
+          "displayName": "AC phase {phase} voltage",
+          "dataType": "integer",
+          "unit": "mV",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "meter"
+        },
+        {
+          "sourceKey": "meter.{serial}.status",
+          "targetKey": "meter.{serial}.status",
+          "displayName": "Device status",
+          "dataType": "integer",
+          "unit": "code",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "meter",
+          "statusLabels": [
+            {
+              "code": 7,
+              "label": "Running",
+              "state": "running"
+            },
+            {
+              "code": 8,
+              "label": "Standby",
+              "state": "standby"
+            },
+            {
+              "code": 10,
+              "label": "Error",
+              "state": "fault"
+            }
+          ]
+        }
+      ],
+      "modelAliases": ["Smart Meter 63A"]
+    },
+    {
+      "id": "fronius-symo-gen24-10-0",
+      "kind": "inverter",
+      "manufacturer": "Fronius",
+      "model": "Symo GEN24 10.0",
+      "revision": "pvlog-2026.12.20.1",
+      "description": "System schema for the Fronius Symo GEN24 10.0.",
+      "catalogEntryId": "fronius-symo-gen24-10-0",
+      "attributes": {
+        "ratedPowerWatts": 10000,
+        "phaseCount": 3,
+        "mpptCount": 2
+      },
+      "mappings": [
+        {
+          "sourceKey": "inv.{serial}.ac.power",
+          "targetKey": "inv.{serial}.ac.power",
+          "displayName": "AC power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.ac.l{phase}.power",
+          "targetKey": "inv.{serial}.ac.l{phase}.power",
+          "displayName": "AC phase {phase} power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.ac.l{phase}.current",
+          "targetKey": "inv.{serial}.ac.l{phase}.current",
+          "displayName": "AC phase {phase} current",
+          "dataType": "integer",
+          "unit": "mA",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.ac.l{phase}.voltage",
+          "targetKey": "inv.{serial}.ac.l{phase}.voltage",
+          "displayName": "AC phase {phase} voltage",
+          "dataType": "integer",
+          "unit": "mV",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.ac.frequency",
+          "targetKey": "inv.{serial}.ac.frequency",
+          "displayName": "AC frequency",
+          "dataType": "integer",
+          "unit": "mHz",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.grid.frequency",
+          "targetKey": "inv.{serial}.grid.frequency",
+          "displayName": "Grid frequency",
+          "dataType": "integer",
+          "unit": "mHz",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.grid.import_power",
+          "targetKey": "inv.{serial}.grid.import_power",
+          "displayName": "Grid import power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.grid.export_power",
+          "targetKey": "inv.{serial}.grid.export_power",
+          "displayName": "Grid export power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.grid_relay",
+          "targetKey": "inv.{serial}.grid_relay",
+          "displayName": "Grid relay state",
+          "dataType": "integer",
+          "unit": "code",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.energy.today",
+          "targetKey": "inv.{serial}.energy.today",
+          "displayName": "Energy today",
+          "dataType": "integer",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.energy.lifetime",
+          "targetKey": "inv.{serial}.energy.lifetime",
+          "displayName": "Lifetime energy",
+          "dataType": "counter",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "counter_delta",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.operating_time",
+          "targetKey": "inv.{serial}.operating_time",
+          "displayName": "Operating time",
+          "dataType": "integer",
+          "unit": "s",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.feed_in_time",
+          "targetKey": "inv.{serial}.feed_in_time",
+          "displayName": "Feed-in time",
+          "dataType": "integer",
+          "unit": "s",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.signal",
+          "targetKey": "inv.{serial}.signal",
+          "displayName": "Signal strength",
+          "dataType": "integer",
+          "unit": "‰",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.status",
+          "targetKey": "inv.{serial}.status",
+          "displayName": "Device status",
+          "dataType": "integer",
+          "unit": "code",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter",
+          "statusLabels": [
+            {
+              "code": 7,
+              "label": "Running",
+              "state": "running"
+            },
+            {
+              "code": 8,
+              "label": "Standby",
+              "state": "standby"
+            },
+            {
+              "code": 10,
+              "label": "Error",
+              "state": "fault"
+            }
+          ]
+        },
+        {
+          "sourceKey": "inv.{serial}.state",
+          "targetKey": "inv.{serial}.state",
+          "displayName": "Operating state",
+          "dataType": "integer",
+          "unit": "state",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.temperature",
+          "targetKey": "inv.{serial}.temperature",
+          "displayName": "Device temperature",
+          "dataType": "integer",
+          "unit": "m°C",
+          "scale": 0,
+          "aggregation": "max",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.power",
+          "targetKey": "inv.{serial}.mppt.{tracker}.power",
+          "displayName": "MPPT {tracker} power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.current",
+          "targetKey": "inv.{serial}.mppt.{tracker}.current",
+          "displayName": "MPPT {tracker} current",
+          "dataType": "integer",
+          "unit": "mA",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.voltage",
+          "targetKey": "inv.{serial}.mppt.{tracker}.voltage",
+          "displayName": "MPPT {tracker} voltage",
+          "dataType": "integer",
+          "unit": "mV",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.energy.lifetime",
+          "targetKey": "inv.{serial}.mppt.{tracker}.energy.lifetime",
+          "displayName": "MPPT {tracker} lifetime energy",
+          "dataType": "counter",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "counter_delta",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.temperature",
+          "targetKey": "inv.{serial}.mppt.{tracker}.temperature",
+          "displayName": "MPPT {tracker} temperature",
+          "dataType": "integer",
+          "unit": "m°C",
+          "scale": 0,
+          "aggregation": "max",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.state",
+          "targetKey": "inv.{serial}.mppt.{tracker}.state",
+          "displayName": "MPPT {tracker} state",
+          "dataType": "integer",
+          "unit": "state",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "tracker"
+        }
+      ]
+    },
+    {
+      "id": "goodwe-gw10k-et",
+      "kind": "inverter",
+      "manufacturer": "GoodWe",
+      "model": "GW10K-ET",
+      "revision": "pvlog-2026.12.20.1",
+      "description": "System schema for the GoodWe GW10K-ET.",
+      "catalogEntryId": "goodwe-gw10k-et",
+      "attributes": {
+        "ratedPowerWatts": 10000,
+        "phaseCount": 3,
+        "mpptCount": 2
+      },
+      "mappings": [
+        {
+          "sourceKey": "inv.{serial}.ac.power",
+          "targetKey": "inv.{serial}.ac.power",
+          "displayName": "AC power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.ac.l{phase}.power",
+          "targetKey": "inv.{serial}.ac.l{phase}.power",
+          "displayName": "AC phase {phase} power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.ac.l{phase}.current",
+          "targetKey": "inv.{serial}.ac.l{phase}.current",
+          "displayName": "AC phase {phase} current",
+          "dataType": "integer",
+          "unit": "mA",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.ac.l{phase}.voltage",
+          "targetKey": "inv.{serial}.ac.l{phase}.voltage",
+          "displayName": "AC phase {phase} voltage",
+          "dataType": "integer",
+          "unit": "mV",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.ac.frequency",
+          "targetKey": "inv.{serial}.ac.frequency",
+          "displayName": "AC frequency",
+          "dataType": "integer",
+          "unit": "mHz",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.grid.frequency",
+          "targetKey": "inv.{serial}.grid.frequency",
+          "displayName": "Grid frequency",
+          "dataType": "integer",
+          "unit": "mHz",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.grid.import_power",
+          "targetKey": "inv.{serial}.grid.import_power",
+          "displayName": "Grid import power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.grid.export_power",
+          "targetKey": "inv.{serial}.grid.export_power",
+          "displayName": "Grid export power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.grid_relay",
+          "targetKey": "inv.{serial}.grid_relay",
+          "displayName": "Grid relay state",
+          "dataType": "integer",
+          "unit": "code",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.energy.today",
+          "targetKey": "inv.{serial}.energy.today",
+          "displayName": "Energy today",
+          "dataType": "integer",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.energy.lifetime",
+          "targetKey": "inv.{serial}.energy.lifetime",
+          "displayName": "Lifetime energy",
+          "dataType": "counter",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "counter_delta",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.operating_time",
+          "targetKey": "inv.{serial}.operating_time",
+          "displayName": "Operating time",
+          "dataType": "integer",
+          "unit": "s",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.feed_in_time",
+          "targetKey": "inv.{serial}.feed_in_time",
+          "displayName": "Feed-in time",
+          "dataType": "integer",
+          "unit": "s",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.signal",
+          "targetKey": "inv.{serial}.signal",
+          "displayName": "Signal strength",
+          "dataType": "integer",
+          "unit": "‰",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.status",
+          "targetKey": "inv.{serial}.status",
+          "displayName": "Device status",
+          "dataType": "integer",
+          "unit": "code",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.state",
+          "targetKey": "inv.{serial}.state",
+          "displayName": "Operating state",
+          "dataType": "integer",
+          "unit": "state",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.temperature",
+          "targetKey": "inv.{serial}.temperature",
+          "displayName": "Device temperature",
+          "dataType": "integer",
+          "unit": "m°C",
+          "scale": 0,
+          "aggregation": "max",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.power",
+          "targetKey": "inv.{serial}.mppt.{tracker}.power",
+          "displayName": "MPPT {tracker} power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.current",
+          "targetKey": "inv.{serial}.mppt.{tracker}.current",
+          "displayName": "MPPT {tracker} current",
+          "dataType": "integer",
+          "unit": "mA",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.voltage",
+          "targetKey": "inv.{serial}.mppt.{tracker}.voltage",
+          "displayName": "MPPT {tracker} voltage",
+          "dataType": "integer",
+          "unit": "mV",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.energy.lifetime",
+          "targetKey": "inv.{serial}.mppt.{tracker}.energy.lifetime",
+          "displayName": "MPPT {tracker} lifetime energy",
+          "dataType": "counter",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "counter_delta",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.temperature",
+          "targetKey": "inv.{serial}.mppt.{tracker}.temperature",
+          "displayName": "MPPT {tracker} temperature",
+          "dataType": "integer",
+          "unit": "m°C",
+          "scale": 0,
+          "aggregation": "max",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.state",
+          "targetKey": "inv.{serial}.mppt.{tracker}.state",
+          "displayName": "MPPT {tracker} state",
+          "dataType": "integer",
+          "unit": "state",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.battery.soc",
+          "targetKey": "inv.{serial}.battery.soc",
+          "displayName": "Battery state of charge",
+          "dataType": "integer",
+          "unit": "‰",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.battery.soh",
+          "targetKey": "inv.{serial}.battery.soh",
+          "displayName": "Battery state of health",
+          "dataType": "integer",
+          "unit": "‰",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.battery.voltage",
+          "targetKey": "inv.{serial}.battery.voltage",
+          "displayName": "Battery voltage",
+          "dataType": "integer",
+          "unit": "mV",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.battery.current",
+          "targetKey": "inv.{serial}.battery.current",
+          "displayName": "Battery current",
+          "dataType": "integer",
+          "unit": "mA",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.battery.power",
+          "targetKey": "inv.{serial}.battery.power",
+          "displayName": "Battery power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.battery.temperature",
+          "targetKey": "inv.{serial}.battery.temperature",
+          "displayName": "Battery temperature",
+          "dataType": "integer",
+          "unit": "m°C",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.battery.capacity",
+          "targetKey": "inv.{serial}.battery.capacity",
+          "displayName": "Battery capacity",
+          "dataType": "integer",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.battery.cycle_count",
+          "targetKey": "inv.{serial}.battery.cycle_count",
+          "displayName": "Battery cycle count",
+          "dataType": "integer",
+          "unit": "cycles",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.battery.charge_energy",
+          "targetKey": "inv.{serial}.battery.charge_energy",
+          "displayName": "Battery charge energy",
+          "dataType": "counter",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "counter_delta",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.battery.charge_energy_today",
+          "targetKey": "inv.{serial}.battery.charge_energy_today",
+          "displayName": "Battery charge energy today",
+          "dataType": "integer",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.battery.discharge_energy",
+          "targetKey": "inv.{serial}.battery.discharge_energy",
+          "displayName": "Battery discharge energy",
+          "dataType": "counter",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "counter_delta",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.battery.discharge_energy_today",
+          "targetKey": "inv.{serial}.battery.discharge_energy_today",
+          "displayName": "Battery discharge energy today",
+          "dataType": "integer",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        }
+      ]
+    },
+    {
+      "id": "huawei-sun2000-10ktl-m1",
+      "kind": "inverter",
+      "manufacturer": "Huawei",
+      "model": "SUN2000-10KTL-M1",
+      "revision": "pvlog-2026.12.20.1",
+      "description": "System schema for the Huawei SUN2000-10KTL-M1.",
+      "catalogEntryId": "huawei-sun2000-10ktl-m1",
+      "attributes": {
+        "ratedPowerWatts": 10000,
+        "phaseCount": 3,
+        "mpptCount": 2
+      },
+      "mappings": [
+        {
+          "sourceKey": "inv.{serial}.ac.power",
+          "targetKey": "inv.{serial}.ac.power",
+          "displayName": "AC power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.ac.l{phase}.power",
+          "targetKey": "inv.{serial}.ac.l{phase}.power",
+          "displayName": "AC phase {phase} power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.ac.l{phase}.current",
+          "targetKey": "inv.{serial}.ac.l{phase}.current",
+          "displayName": "AC phase {phase} current",
+          "dataType": "integer",
+          "unit": "mA",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.ac.l{phase}.voltage",
+          "targetKey": "inv.{serial}.ac.l{phase}.voltage",
+          "displayName": "AC phase {phase} voltage",
+          "dataType": "integer",
+          "unit": "mV",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.ac.frequency",
+          "targetKey": "inv.{serial}.ac.frequency",
+          "displayName": "AC frequency",
+          "dataType": "integer",
+          "unit": "mHz",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.grid.frequency",
+          "targetKey": "inv.{serial}.grid.frequency",
+          "displayName": "Grid frequency",
+          "dataType": "integer",
+          "unit": "mHz",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.grid.import_power",
+          "targetKey": "inv.{serial}.grid.import_power",
+          "displayName": "Grid import power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.grid.export_power",
+          "targetKey": "inv.{serial}.grid.export_power",
+          "displayName": "Grid export power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.grid_relay",
+          "targetKey": "inv.{serial}.grid_relay",
+          "displayName": "Grid relay state",
+          "dataType": "integer",
+          "unit": "code",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.energy.today",
+          "targetKey": "inv.{serial}.energy.today",
+          "displayName": "Energy today",
+          "dataType": "integer",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.energy.lifetime",
+          "targetKey": "inv.{serial}.energy.lifetime",
+          "displayName": "Lifetime energy",
+          "dataType": "counter",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "counter_delta",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.operating_time",
+          "targetKey": "inv.{serial}.operating_time",
+          "displayName": "Operating time",
+          "dataType": "integer",
+          "unit": "s",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.feed_in_time",
+          "targetKey": "inv.{serial}.feed_in_time",
+          "displayName": "Feed-in time",
+          "dataType": "integer",
+          "unit": "s",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.signal",
+          "targetKey": "inv.{serial}.signal",
+          "displayName": "Signal strength",
+          "dataType": "integer",
+          "unit": "‰",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.status",
+          "targetKey": "inv.{serial}.status",
+          "displayName": "Device status",
+          "dataType": "integer",
+          "unit": "code",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.state",
+          "targetKey": "inv.{serial}.state",
+          "displayName": "Operating state",
+          "dataType": "integer",
+          "unit": "state",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.temperature",
+          "targetKey": "inv.{serial}.temperature",
+          "displayName": "Device temperature",
+          "dataType": "integer",
+          "unit": "m°C",
+          "scale": 0,
+          "aggregation": "max",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.power",
+          "targetKey": "inv.{serial}.mppt.{tracker}.power",
+          "displayName": "MPPT {tracker} power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.current",
+          "targetKey": "inv.{serial}.mppt.{tracker}.current",
+          "displayName": "MPPT {tracker} current",
+          "dataType": "integer",
+          "unit": "mA",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.voltage",
+          "targetKey": "inv.{serial}.mppt.{tracker}.voltage",
+          "displayName": "MPPT {tracker} voltage",
+          "dataType": "integer",
+          "unit": "mV",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.energy.lifetime",
+          "targetKey": "inv.{serial}.mppt.{tracker}.energy.lifetime",
+          "displayName": "MPPT {tracker} lifetime energy",
+          "dataType": "counter",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "counter_delta",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.temperature",
+          "targetKey": "inv.{serial}.mppt.{tracker}.temperature",
+          "displayName": "MPPT {tracker} temperature",
+          "dataType": "integer",
+          "unit": "m°C",
+          "scale": 0,
+          "aggregation": "max",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.state",
+          "targetKey": "inv.{serial}.mppt.{tracker}.state",
+          "displayName": "MPPT {tracker} state",
+          "dataType": "integer",
+          "unit": "state",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.battery.soc",
+          "targetKey": "inv.{serial}.battery.soc",
+          "displayName": "Battery state of charge",
+          "dataType": "integer",
+          "unit": "‰",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.battery.soh",
+          "targetKey": "inv.{serial}.battery.soh",
+          "displayName": "Battery state of health",
+          "dataType": "integer",
+          "unit": "‰",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.battery.voltage",
+          "targetKey": "inv.{serial}.battery.voltage",
+          "displayName": "Battery voltage",
+          "dataType": "integer",
+          "unit": "mV",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.battery.current",
+          "targetKey": "inv.{serial}.battery.current",
+          "displayName": "Battery current",
+          "dataType": "integer",
+          "unit": "mA",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.battery.power",
+          "targetKey": "inv.{serial}.battery.power",
+          "displayName": "Battery power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.battery.temperature",
+          "targetKey": "inv.{serial}.battery.temperature",
+          "displayName": "Battery temperature",
+          "dataType": "integer",
+          "unit": "m°C",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.battery.capacity",
+          "targetKey": "inv.{serial}.battery.capacity",
+          "displayName": "Battery capacity",
+          "dataType": "integer",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.battery.cycle_count",
+          "targetKey": "inv.{serial}.battery.cycle_count",
+          "displayName": "Battery cycle count",
+          "dataType": "integer",
+          "unit": "cycles",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.battery.charge_energy",
+          "targetKey": "inv.{serial}.battery.charge_energy",
+          "displayName": "Battery charge energy",
+          "dataType": "counter",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "counter_delta",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.battery.charge_energy_today",
+          "targetKey": "inv.{serial}.battery.charge_energy_today",
+          "displayName": "Battery charge energy today",
+          "dataType": "integer",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.battery.discharge_energy",
+          "targetKey": "inv.{serial}.battery.discharge_energy",
+          "displayName": "Battery discharge energy",
+          "dataType": "counter",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "counter_delta",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.battery.discharge_energy_today",
+          "targetKey": "inv.{serial}.battery.discharge_energy_today",
+          "displayName": "Battery discharge energy today",
+          "dataType": "integer",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        }
+      ]
+    },
+    {
+      "id": "ja-solar-jam54d40-450-lb",
+      "kind": "solar_module",
+      "manufacturer": "JA Solar",
+      "model": "JAM54D40-450/LB",
+      "revision": "pvlog-2026.12.20.1",
+      "description": "System schema for the JA Solar JAM54D40-450/LB solar module.",
+      "catalogEntryId": "ja-solar-jam54d40-450-lb",
+      "attributes": {
+        "ratedPowerWatts": 450,
+        "efficiencyBasisPoints": 2250
+      },
+      "mappings": [],
+      "modelAliases": ["JAM54D40 450/LB"]
+    },
+    {
+      "id": "lg-resu10h",
+      "kind": "battery",
+      "manufacturer": "LG Energy Solution",
+      "model": "RESU10H",
+      "revision": "pvlog-2026.12.20.1",
+      "description": "System schema for the LG Energy Solution RESU10H battery.",
+      "attributes": {
+        "capacityWh": 9800
+      },
+      "mappings": [
+        {
+          "sourceKey": "battery.{serial}.soc",
+          "targetKey": "battery.{serial}.soc",
+          "displayName": "State of charge",
+          "dataType": "integer",
+          "unit": "‰",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.soh",
+          "targetKey": "battery.{serial}.soh",
+          "displayName": "State of health",
+          "dataType": "integer",
+          "unit": "‰",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.voltage",
+          "targetKey": "battery.{serial}.voltage",
+          "displayName": "Voltage",
+          "dataType": "integer",
+          "unit": "mV",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.current",
+          "targetKey": "battery.{serial}.current",
+          "displayName": "Current",
+          "dataType": "integer",
+          "unit": "mA",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.power",
+          "targetKey": "battery.{serial}.power",
+          "displayName": "Power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.temperature",
+          "targetKey": "battery.{serial}.temperature",
+          "displayName": "Temperature",
+          "dataType": "integer",
+          "unit": "m°C",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.capacity",
+          "targetKey": "battery.{serial}.capacity",
+          "displayName": "Capacity",
+          "dataType": "integer",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.cycle_count",
+          "targetKey": "battery.{serial}.cycle_count",
+          "displayName": "Cycle count",
+          "dataType": "integer",
+          "unit": "cycles",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.energy.charge",
+          "targetKey": "battery.{serial}.energy.charge",
+          "displayName": "Charge energy",
+          "dataType": "counter",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "counter_delta",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.energy.charge_today",
+          "targetKey": "battery.{serial}.energy.charge_today",
+          "displayName": "Charge energy today",
+          "dataType": "integer",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.energy.discharge",
+          "targetKey": "battery.{serial}.energy.discharge",
+          "displayName": "Discharge energy",
+          "dataType": "counter",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "counter_delta",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.energy.discharge_today",
+          "targetKey": "battery.{serial}.energy.discharge_today",
+          "displayName": "Discharge energy today",
+          "dataType": "integer",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.state",
+          "targetKey": "battery.{serial}.state",
+          "displayName": "Operating state",
+          "dataType": "integer",
+          "unit": "state",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.status",
+          "targetKey": "battery.{serial}.status",
+          "displayName": "Device status",
+          "dataType": "integer",
+          "unit": "code",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "battery"
+        }
+      ],
+      "modelAliases": ["RESU 10H"]
+    },
+    {
+      "id": "pylontech-us5000",
+      "kind": "battery",
+      "manufacturer": "Pylontech",
+      "model": "US5000",
+      "revision": "pvlog-2026.12.20.1",
+      "description": "System schema for the Pylontech US5000 battery.",
+      "attributes": {
+        "capacityWh": 4800
+      },
+      "mappings": [
+        {
+          "sourceKey": "battery.{serial}.soc",
+          "targetKey": "battery.{serial}.soc",
+          "displayName": "State of charge",
+          "dataType": "integer",
+          "unit": "‰",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.soh",
+          "targetKey": "battery.{serial}.soh",
+          "displayName": "State of health",
+          "dataType": "integer",
+          "unit": "‰",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.voltage",
+          "targetKey": "battery.{serial}.voltage",
+          "displayName": "Voltage",
+          "dataType": "integer",
+          "unit": "mV",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.current",
+          "targetKey": "battery.{serial}.current",
+          "displayName": "Current",
+          "dataType": "integer",
+          "unit": "mA",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.power",
+          "targetKey": "battery.{serial}.power",
+          "displayName": "Power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.temperature",
+          "targetKey": "battery.{serial}.temperature",
+          "displayName": "Temperature",
+          "dataType": "integer",
+          "unit": "m°C",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.capacity",
+          "targetKey": "battery.{serial}.capacity",
+          "displayName": "Capacity",
+          "dataType": "integer",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.cycle_count",
+          "targetKey": "battery.{serial}.cycle_count",
+          "displayName": "Cycle count",
+          "dataType": "integer",
+          "unit": "cycles",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.energy.charge",
+          "targetKey": "battery.{serial}.energy.charge",
+          "displayName": "Charge energy",
+          "dataType": "counter",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "counter_delta",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.energy.charge_today",
+          "targetKey": "battery.{serial}.energy.charge_today",
+          "displayName": "Charge energy today",
+          "dataType": "integer",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.energy.discharge",
+          "targetKey": "battery.{serial}.energy.discharge",
+          "displayName": "Discharge energy",
+          "dataType": "counter",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "counter_delta",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.energy.discharge_today",
+          "targetKey": "battery.{serial}.energy.discharge_today",
+          "displayName": "Discharge energy today",
+          "dataType": "integer",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.state",
+          "targetKey": "battery.{serial}.state",
+          "displayName": "Operating state",
+          "dataType": "integer",
+          "unit": "state",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "battery"
+        },
+        {
+          "sourceKey": "battery.{serial}.status",
+          "targetKey": "battery.{serial}.status",
+          "displayName": "Device status",
+          "dataType": "integer",
+          "unit": "code",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "battery"
+        }
+      ]
+    },
+    {
+      "id": "rec-group-rec385aa",
+      "kind": "solar_module",
+      "manufacturer": "REC Group",
+      "model": "REC385AA",
+      "revision": "pvlog-2026.12.20.1",
+      "description": "System schema for the REC Group REC385AA solar module.",
+      "catalogEntryId": "opvmd-00b2b0eb0cf1ac58",
+      "attributes": {
+        "ratedPowerWatts": 385,
+        "efficiencyBasisPoints": 2278
+      },
+      "mappings": [],
+      "modelAliases": ["REC 385AA"]
+    },
+    {
+      "id": "sma-energy-meter-2-0",
+      "kind": "meter",
+      "manufacturer": "SMA",
+      "model": "Energy Meter 2.0",
+      "revision": "pvlog-2026.12.20.1",
+      "description": "System schema for the SMA Energy Meter 2.0 meter.",
+      "attributes": {
+        "phaseCount": 3,
+        "meterRole": "grid"
+      },
+      "mappings": [
+        {
+          "sourceKey": "meter.{serial}.role",
+          "targetKey": "meter.{serial}.role",
+          "displayName": "Meter role",
+          "dataType": "integer",
+          "unit": "role",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "meter"
+        },
+        {
+          "sourceKey": "meter.{serial}.ac.power",
+          "targetKey": "meter.{serial}.ac.power",
+          "displayName": "AC power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "meter"
+        },
+        {
+          "sourceKey": "meter.{serial}.ac.apparent",
+          "targetKey": "meter.{serial}.ac.apparent",
+          "displayName": "AC apparent power",
+          "dataType": "integer",
+          "unit": "VA",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "meter"
+        },
+        {
+          "sourceKey": "meter.{serial}.ac.reactive",
+          "targetKey": "meter.{serial}.ac.reactive",
+          "displayName": "AC reactive power",
+          "dataType": "integer",
+          "unit": "var",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "meter"
+        },
+        {
+          "sourceKey": "meter.{serial}.ac.frequency",
+          "targetKey": "meter.{serial}.ac.frequency",
+          "displayName": "AC frequency",
+          "dataType": "integer",
+          "unit": "mHz",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "meter"
+        },
+        {
+          "sourceKey": "meter.{serial}.ac.power_factor",
+          "targetKey": "meter.{serial}.ac.power_factor",
+          "displayName": "AC power factor",
+          "dataType": "integer",
+          "unit": "ratio",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "meter"
+        },
+        {
+          "sourceKey": "meter.{serial}.energy.import",
+          "targetKey": "meter.{serial}.energy.import",
+          "displayName": "Imported energy",
+          "dataType": "counter",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "counter_delta",
+          "targetKind": "meter"
+        },
+        {
+          "sourceKey": "meter.{serial}.energy.import_today",
+          "targetKey": "meter.{serial}.energy.import_today",
+          "displayName": "Imported energy today",
+          "dataType": "integer",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "meter"
+        },
+        {
+          "sourceKey": "meter.{serial}.energy.export",
+          "targetKey": "meter.{serial}.energy.export",
+          "displayName": "Exported energy",
+          "dataType": "counter",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "counter_delta",
+          "targetKind": "meter"
+        },
+        {
+          "sourceKey": "meter.{serial}.energy.export_today",
+          "targetKey": "meter.{serial}.energy.export_today",
+          "displayName": "Exported energy today",
+          "dataType": "integer",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "meter"
+        },
+        {
+          "sourceKey": "meter.{serial}.energy.consumption",
+          "targetKey": "meter.{serial}.energy.consumption",
+          "displayName": "Consumed energy",
+          "dataType": "counter",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "counter_delta",
+          "targetKind": "meter"
+        },
+        {
+          "sourceKey": "meter.{serial}.energy.consumption_today",
+          "targetKey": "meter.{serial}.energy.consumption_today",
+          "displayName": "Consumed energy today",
+          "dataType": "integer",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "meter"
+        },
+        {
+          "sourceKey": "meter.{serial}.energy.production",
+          "targetKey": "meter.{serial}.energy.production",
+          "displayName": "Produced energy",
+          "dataType": "counter",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "counter_delta",
+          "targetKind": "meter"
+        },
+        {
+          "sourceKey": "meter.{serial}.energy.production_today",
+          "targetKey": "meter.{serial}.energy.production_today",
+          "displayName": "Produced energy today",
+          "dataType": "integer",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "meter"
+        },
+        {
+          "sourceKey": "meter.{serial}.state",
+          "targetKey": "meter.{serial}.state",
+          "displayName": "Operating state",
+          "dataType": "integer",
+          "unit": "state",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "meter"
+        },
+        {
+          "sourceKey": "meter.{serial}.ac.l{phase}.power",
+          "targetKey": "meter.{serial}.ac.l{phase}.power",
+          "displayName": "AC phase {phase} power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "meter"
+        },
+        {
+          "sourceKey": "meter.{serial}.ac.l{phase}.current",
+          "targetKey": "meter.{serial}.ac.l{phase}.current",
+          "displayName": "AC phase {phase} current",
+          "dataType": "integer",
+          "unit": "mA",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "meter"
+        },
+        {
+          "sourceKey": "meter.{serial}.ac.l{phase}.voltage",
+          "targetKey": "meter.{serial}.ac.l{phase}.voltage",
+          "displayName": "AC phase {phase} voltage",
+          "dataType": "integer",
+          "unit": "mV",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "meter"
+        },
+        {
+          "sourceKey": "meter.{serial}.status",
+          "targetKey": "meter.{serial}.status",
+          "displayName": "Device status",
+          "dataType": "integer",
+          "unit": "code",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "meter",
+          "statusLabels": [
+            {
+              "code": 303,
+              "label": "Off",
+              "state": "off"
+            },
+            {
+              "code": 307,
+              "label": "Ok",
+              "state": "running"
+            },
+            {
+              "code": 455,
+              "label": "Warning",
+              "state": "limited"
+            },
+            {
+              "code": 35,
+              "label": "Fault",
+              "state": "fault"
+            },
+            {
+              "code": 16777213,
+              "label": "Information not available",
+              "state": "unknown"
+            }
+          ]
+        }
+      ],
+      "modelAliases": ["Energy Meter 2"]
+    },
+    {
+      "id": "sma-sunny-boy-1200",
+      "kind": "inverter",
+      "manufacturer": "SMA",
+      "model": "Sunny Boy 1200 (SB 1200)",
+      "revision": "pvlog-2026.12.20.1",
+      "description": "System schema for the SMA Sunny Boy 1200 (SB 1200).",
+      "catalogEntryId": "sma-sunny-boy-1200",
+      "attributes": {
+        "ratedPowerWatts": 1200,
+        "phaseCount": 1,
+        "mpptCount": 1
+      },
+      "mappings": [
+        {
+          "sourceKey": "inv.{serial}.ac.power",
+          "targetKey": "inv.{serial}.ac.power",
+          "displayName": "AC power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.ac.l{phase}.power",
+          "targetKey": "inv.{serial}.ac.l{phase}.power",
+          "displayName": "AC phase {phase} power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.ac.l{phase}.current",
+          "targetKey": "inv.{serial}.ac.l{phase}.current",
+          "displayName": "AC phase {phase} current",
+          "dataType": "integer",
+          "unit": "mA",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.ac.l{phase}.voltage",
+          "targetKey": "inv.{serial}.ac.l{phase}.voltage",
+          "displayName": "AC phase {phase} voltage",
+          "dataType": "integer",
+          "unit": "mV",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.ac.frequency",
+          "targetKey": "inv.{serial}.ac.frequency",
+          "displayName": "AC frequency",
+          "dataType": "integer",
+          "unit": "mHz",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.grid.frequency",
+          "targetKey": "inv.{serial}.grid.frequency",
+          "displayName": "Grid frequency",
+          "dataType": "integer",
+          "unit": "mHz",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.grid.import_power",
+          "targetKey": "inv.{serial}.grid.import_power",
+          "displayName": "Grid import power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.grid.export_power",
+          "targetKey": "inv.{serial}.grid.export_power",
+          "displayName": "Grid export power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.grid_relay",
+          "targetKey": "inv.{serial}.grid_relay",
+          "displayName": "Grid relay state",
+          "dataType": "integer",
+          "unit": "code",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter",
+          "statusLabels": [
+            {
+              "code": 51,
+              "label": "Closed"
+            },
+            {
+              "code": 311,
+              "label": "Open"
+            },
+            {
+              "code": 16777213,
+              "label": "Information not available"
+            }
+          ]
+        },
+        {
+          "sourceKey": "inv.{serial}.energy.today",
+          "targetKey": "inv.{serial}.energy.today",
+          "displayName": "Energy today",
+          "dataType": "integer",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.energy.lifetime",
+          "targetKey": "inv.{serial}.energy.lifetime",
+          "displayName": "Lifetime energy",
+          "dataType": "counter",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "counter_delta",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.operating_time",
+          "targetKey": "inv.{serial}.operating_time",
+          "displayName": "Operating time",
+          "dataType": "integer",
+          "unit": "s",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.feed_in_time",
+          "targetKey": "inv.{serial}.feed_in_time",
+          "displayName": "Feed-in time",
+          "dataType": "integer",
+          "unit": "s",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.signal",
+          "targetKey": "inv.{serial}.signal",
+          "displayName": "Signal strength",
+          "dataType": "integer",
+          "unit": "‰",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.status",
+          "targetKey": "inv.{serial}.status",
+          "displayName": "Device status",
+          "dataType": "integer",
+          "unit": "code",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter",
+          "statusLabels": [
+            {
+              "code": 303,
+              "label": "Off",
+              "state": "off"
+            },
+            {
+              "code": 307,
+              "label": "Ok",
+              "state": "running"
+            },
+            {
+              "code": 455,
+              "label": "Warning",
+              "state": "limited"
+            },
+            {
+              "code": 35,
+              "label": "Fault",
+              "state": "fault"
+            },
+            {
+              "code": 16777213,
+              "label": "Information not available",
+              "state": "unknown"
+            }
+          ]
+        },
+        {
+          "sourceKey": "inv.{serial}.state",
+          "targetKey": "inv.{serial}.state",
+          "displayName": "Operating state",
+          "dataType": "integer",
+          "unit": "state",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.temperature",
+          "targetKey": "inv.{serial}.temperature",
+          "displayName": "Device temperature",
+          "dataType": "integer",
+          "unit": "m°C",
+          "scale": 0,
+          "aggregation": "max",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.power",
+          "targetKey": "inv.{serial}.mppt.{tracker}.power",
+          "displayName": "MPPT {tracker} power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.current",
+          "targetKey": "inv.{serial}.mppt.{tracker}.current",
+          "displayName": "MPPT {tracker} current",
+          "dataType": "integer",
+          "unit": "mA",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.voltage",
+          "targetKey": "inv.{serial}.mppt.{tracker}.voltage",
+          "displayName": "MPPT {tracker} voltage",
+          "dataType": "integer",
+          "unit": "mV",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.energy.lifetime",
+          "targetKey": "inv.{serial}.mppt.{tracker}.energy.lifetime",
+          "displayName": "MPPT {tracker} lifetime energy",
+          "dataType": "counter",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "counter_delta",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.temperature",
+          "targetKey": "inv.{serial}.mppt.{tracker}.temperature",
+          "displayName": "MPPT {tracker} temperature",
+          "dataType": "integer",
+          "unit": "m°C",
+          "scale": 0,
+          "aggregation": "max",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.state",
+          "targetKey": "inv.{serial}.mppt.{tracker}.state",
+          "displayName": "MPPT {tracker} state",
+          "dataType": "integer",
+          "unit": "state",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "tracker"
+        }
+      ],
+      "modelAliases": ["SB 1200"]
+    },
+    {
+      "id": "sma-sunny-boy-1700",
+      "kind": "inverter",
+      "manufacturer": "SMA",
+      "model": "Sunny Boy 1700 (SB 1700)",
+      "revision": "pvlog-2026.12.20.1",
+      "description": "System schema for the SMA Sunny Boy 1700 (SB 1700).",
+      "catalogEntryId": "sma-sunny-boy-1700",
+      "attributes": {
+        "ratedPowerWatts": 1550,
+        "phaseCount": 1,
+        "mpptCount": 1
+      },
+      "mappings": [
+        {
+          "sourceKey": "inv.{serial}.ac.power",
+          "targetKey": "inv.{serial}.ac.power",
+          "displayName": "AC power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.ac.l{phase}.power",
+          "targetKey": "inv.{serial}.ac.l{phase}.power",
+          "displayName": "AC phase {phase} power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.ac.l{phase}.current",
+          "targetKey": "inv.{serial}.ac.l{phase}.current",
+          "displayName": "AC phase {phase} current",
+          "dataType": "integer",
+          "unit": "mA",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.ac.l{phase}.voltage",
+          "targetKey": "inv.{serial}.ac.l{phase}.voltage",
+          "displayName": "AC phase {phase} voltage",
+          "dataType": "integer",
+          "unit": "mV",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.ac.frequency",
+          "targetKey": "inv.{serial}.ac.frequency",
+          "displayName": "AC frequency",
+          "dataType": "integer",
+          "unit": "mHz",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.grid.frequency",
+          "targetKey": "inv.{serial}.grid.frequency",
+          "displayName": "Grid frequency",
+          "dataType": "integer",
+          "unit": "mHz",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.grid.import_power",
+          "targetKey": "inv.{serial}.grid.import_power",
+          "displayName": "Grid import power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.grid.export_power",
+          "targetKey": "inv.{serial}.grid.export_power",
+          "displayName": "Grid export power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.grid_relay",
+          "targetKey": "inv.{serial}.grid_relay",
+          "displayName": "Grid relay state",
+          "dataType": "integer",
+          "unit": "code",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter",
+          "statusLabels": [
+            {
+              "code": 51,
+              "label": "Closed"
+            },
+            {
+              "code": 311,
+              "label": "Open"
+            },
+            {
+              "code": 16777213,
+              "label": "Information not available"
+            }
+          ]
+        },
+        {
+          "sourceKey": "inv.{serial}.energy.today",
+          "targetKey": "inv.{serial}.energy.today",
+          "displayName": "Energy today",
+          "dataType": "integer",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.energy.lifetime",
+          "targetKey": "inv.{serial}.energy.lifetime",
+          "displayName": "Lifetime energy",
+          "dataType": "counter",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "counter_delta",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.operating_time",
+          "targetKey": "inv.{serial}.operating_time",
+          "displayName": "Operating time",
+          "dataType": "integer",
+          "unit": "s",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.feed_in_time",
+          "targetKey": "inv.{serial}.feed_in_time",
+          "displayName": "Feed-in time",
+          "dataType": "integer",
+          "unit": "s",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.signal",
+          "targetKey": "inv.{serial}.signal",
+          "displayName": "Signal strength",
+          "dataType": "integer",
+          "unit": "‰",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.status",
+          "targetKey": "inv.{serial}.status",
+          "displayName": "Device status",
+          "dataType": "integer",
+          "unit": "code",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter",
+          "statusLabels": [
+            {
+              "code": 303,
+              "label": "Off",
+              "state": "off"
+            },
+            {
+              "code": 307,
+              "label": "Ok",
+              "state": "running"
+            },
+            {
+              "code": 455,
+              "label": "Warning",
+              "state": "limited"
+            },
+            {
+              "code": 35,
+              "label": "Fault",
+              "state": "fault"
+            },
+            {
+              "code": 16777213,
+              "label": "Information not available",
+              "state": "unknown"
+            }
+          ]
+        },
+        {
+          "sourceKey": "inv.{serial}.state",
+          "targetKey": "inv.{serial}.state",
+          "displayName": "Operating state",
+          "dataType": "integer",
+          "unit": "state",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.temperature",
+          "targetKey": "inv.{serial}.temperature",
+          "displayName": "Device temperature",
+          "dataType": "integer",
+          "unit": "m°C",
+          "scale": 0,
+          "aggregation": "max",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.power",
+          "targetKey": "inv.{serial}.mppt.{tracker}.power",
+          "displayName": "MPPT {tracker} power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.current",
+          "targetKey": "inv.{serial}.mppt.{tracker}.current",
+          "displayName": "MPPT {tracker} current",
+          "dataType": "integer",
+          "unit": "mA",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.voltage",
+          "targetKey": "inv.{serial}.mppt.{tracker}.voltage",
+          "displayName": "MPPT {tracker} voltage",
+          "dataType": "integer",
+          "unit": "mV",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.energy.lifetime",
+          "targetKey": "inv.{serial}.mppt.{tracker}.energy.lifetime",
+          "displayName": "MPPT {tracker} lifetime energy",
+          "dataType": "counter",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "counter_delta",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.temperature",
+          "targetKey": "inv.{serial}.mppt.{tracker}.temperature",
+          "displayName": "MPPT {tracker} temperature",
+          "dataType": "integer",
+          "unit": "m°C",
+          "scale": 0,
+          "aggregation": "max",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.state",
+          "targetKey": "inv.{serial}.mppt.{tracker}.state",
+          "displayName": "MPPT {tracker} state",
+          "dataType": "integer",
+          "unit": "state",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "tracker"
+        }
+      ],
+      "modelAliases": ["SB 1700"]
+    },
+    {
+      "id": "sma-sunny-boy-2500",
+      "kind": "inverter",
+      "manufacturer": "SMA",
+      "model": "Sunny Boy 2500 (SB 2500)",
+      "revision": "pvlog-2026.12.20.1",
+      "description": "System schema for the SMA Sunny Boy 2500 (SB 2500).",
+      "catalogEntryId": "sma-sunny-boy-2500",
+      "attributes": {
+        "ratedPowerWatts": 2300,
+        "phaseCount": 1,
+        "mpptCount": 1
+      },
+      "mappings": [
+        {
+          "sourceKey": "inv.{serial}.ac.power",
+          "targetKey": "inv.{serial}.ac.power",
+          "displayName": "AC power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.ac.l{phase}.power",
+          "targetKey": "inv.{serial}.ac.l{phase}.power",
+          "displayName": "AC phase {phase} power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.ac.l{phase}.current",
+          "targetKey": "inv.{serial}.ac.l{phase}.current",
+          "displayName": "AC phase {phase} current",
+          "dataType": "integer",
+          "unit": "mA",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.ac.l{phase}.voltage",
+          "targetKey": "inv.{serial}.ac.l{phase}.voltage",
+          "displayName": "AC phase {phase} voltage",
+          "dataType": "integer",
+          "unit": "mV",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.ac.frequency",
+          "targetKey": "inv.{serial}.ac.frequency",
+          "displayName": "AC frequency",
+          "dataType": "integer",
+          "unit": "mHz",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.grid.frequency",
+          "targetKey": "inv.{serial}.grid.frequency",
+          "displayName": "Grid frequency",
+          "dataType": "integer",
+          "unit": "mHz",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.grid.import_power",
+          "targetKey": "inv.{serial}.grid.import_power",
+          "displayName": "Grid import power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.grid.export_power",
+          "targetKey": "inv.{serial}.grid.export_power",
+          "displayName": "Grid export power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.grid_relay",
+          "targetKey": "inv.{serial}.grid_relay",
+          "displayName": "Grid relay state",
+          "dataType": "integer",
+          "unit": "code",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter",
+          "statusLabels": [
+            {
+              "code": 51,
+              "label": "Closed"
+            },
+            {
+              "code": 311,
+              "label": "Open"
+            },
+            {
+              "code": 16777213,
+              "label": "Information not available"
+            }
+          ]
+        },
+        {
+          "sourceKey": "inv.{serial}.energy.today",
+          "targetKey": "inv.{serial}.energy.today",
+          "displayName": "Energy today",
+          "dataType": "integer",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.energy.lifetime",
+          "targetKey": "inv.{serial}.energy.lifetime",
+          "displayName": "Lifetime energy",
+          "dataType": "counter",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "counter_delta",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.operating_time",
+          "targetKey": "inv.{serial}.operating_time",
+          "displayName": "Operating time",
+          "dataType": "integer",
+          "unit": "s",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.feed_in_time",
+          "targetKey": "inv.{serial}.feed_in_time",
+          "displayName": "Feed-in time",
+          "dataType": "integer",
+          "unit": "s",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.signal",
+          "targetKey": "inv.{serial}.signal",
+          "displayName": "Signal strength",
+          "dataType": "integer",
+          "unit": "‰",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.status",
+          "targetKey": "inv.{serial}.status",
+          "displayName": "Device status",
+          "dataType": "integer",
+          "unit": "code",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter",
+          "statusLabels": [
+            {
+              "code": 303,
+              "label": "Off",
+              "state": "off"
+            },
+            {
+              "code": 307,
+              "label": "Ok",
+              "state": "running"
+            },
+            {
+              "code": 455,
+              "label": "Warning",
+              "state": "limited"
+            },
+            {
+              "code": 35,
+              "label": "Fault",
+              "state": "fault"
+            },
+            {
+              "code": 16777213,
+              "label": "Information not available",
+              "state": "unknown"
+            }
+          ]
+        },
+        {
+          "sourceKey": "inv.{serial}.state",
+          "targetKey": "inv.{serial}.state",
+          "displayName": "Operating state",
+          "dataType": "integer",
+          "unit": "state",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.temperature",
+          "targetKey": "inv.{serial}.temperature",
+          "displayName": "Device temperature",
+          "dataType": "integer",
+          "unit": "m°C",
+          "scale": 0,
+          "aggregation": "max",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.power",
+          "targetKey": "inv.{serial}.mppt.{tracker}.power",
+          "displayName": "MPPT {tracker} power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.current",
+          "targetKey": "inv.{serial}.mppt.{tracker}.current",
+          "displayName": "MPPT {tracker} current",
+          "dataType": "integer",
+          "unit": "mA",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.voltage",
+          "targetKey": "inv.{serial}.mppt.{tracker}.voltage",
+          "displayName": "MPPT {tracker} voltage",
+          "dataType": "integer",
+          "unit": "mV",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.energy.lifetime",
+          "targetKey": "inv.{serial}.mppt.{tracker}.energy.lifetime",
+          "displayName": "MPPT {tracker} lifetime energy",
+          "dataType": "counter",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "counter_delta",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.temperature",
+          "targetKey": "inv.{serial}.mppt.{tracker}.temperature",
+          "displayName": "MPPT {tracker} temperature",
+          "dataType": "integer",
+          "unit": "m°C",
+          "scale": 0,
+          "aggregation": "max",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.state",
+          "targetKey": "inv.{serial}.mppt.{tracker}.state",
+          "displayName": "MPPT {tracker} state",
+          "dataType": "integer",
+          "unit": "state",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "tracker"
+        }
+      ],
+      "modelAliases": ["SB 2500"]
+    },
+    {
+      "id": "sma-sunny-boy-3000",
+      "kind": "inverter",
+      "manufacturer": "SMA",
+      "model": "Sunny Boy 3000 (SB 3000)",
+      "revision": "pvlog-2026.12.20.1",
+      "description": "System schema for the SMA Sunny Boy 3000 (SB 3000).",
+      "catalogEntryId": "sma-sunny-boy-3000",
+      "attributes": {
+        "ratedPowerWatts": 2750,
+        "phaseCount": 1,
+        "mpptCount": 1
+      },
+      "mappings": [
+        {
+          "sourceKey": "inv.{serial}.ac.power",
+          "targetKey": "inv.{serial}.ac.power",
+          "displayName": "AC power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.ac.l{phase}.power",
+          "targetKey": "inv.{serial}.ac.l{phase}.power",
+          "displayName": "AC phase {phase} power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.ac.l{phase}.current",
+          "targetKey": "inv.{serial}.ac.l{phase}.current",
+          "displayName": "AC phase {phase} current",
+          "dataType": "integer",
+          "unit": "mA",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.ac.l{phase}.voltage",
+          "targetKey": "inv.{serial}.ac.l{phase}.voltage",
+          "displayName": "AC phase {phase} voltage",
+          "dataType": "integer",
+          "unit": "mV",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.ac.frequency",
+          "targetKey": "inv.{serial}.ac.frequency",
+          "displayName": "AC frequency",
+          "dataType": "integer",
+          "unit": "mHz",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.grid.frequency",
+          "targetKey": "inv.{serial}.grid.frequency",
+          "displayName": "Grid frequency",
+          "dataType": "integer",
+          "unit": "mHz",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.grid.import_power",
+          "targetKey": "inv.{serial}.grid.import_power",
+          "displayName": "Grid import power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.grid.export_power",
+          "targetKey": "inv.{serial}.grid.export_power",
+          "displayName": "Grid export power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.grid_relay",
+          "targetKey": "inv.{serial}.grid_relay",
+          "displayName": "Grid relay state",
+          "dataType": "integer",
+          "unit": "code",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter",
+          "statusLabels": [
+            {
+              "code": 51,
+              "label": "Closed"
+            },
+            {
+              "code": 311,
+              "label": "Open"
+            },
+            {
+              "code": 16777213,
+              "label": "Information not available"
+            }
+          ]
+        },
+        {
+          "sourceKey": "inv.{serial}.energy.today",
+          "targetKey": "inv.{serial}.energy.today",
+          "displayName": "Energy today",
+          "dataType": "integer",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.energy.lifetime",
+          "targetKey": "inv.{serial}.energy.lifetime",
+          "displayName": "Lifetime energy",
+          "dataType": "counter",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "counter_delta",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.operating_time",
+          "targetKey": "inv.{serial}.operating_time",
+          "displayName": "Operating time",
+          "dataType": "integer",
+          "unit": "s",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.feed_in_time",
+          "targetKey": "inv.{serial}.feed_in_time",
+          "displayName": "Feed-in time",
+          "dataType": "integer",
+          "unit": "s",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.signal",
+          "targetKey": "inv.{serial}.signal",
+          "displayName": "Signal strength",
+          "dataType": "integer",
+          "unit": "‰",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.status",
+          "targetKey": "inv.{serial}.status",
+          "displayName": "Device status",
+          "dataType": "integer",
+          "unit": "code",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter",
+          "statusLabels": [
+            {
+              "code": 303,
+              "label": "Off",
+              "state": "off"
+            },
+            {
+              "code": 307,
+              "label": "Ok",
+              "state": "running"
+            },
+            {
+              "code": 455,
+              "label": "Warning",
+              "state": "limited"
+            },
+            {
+              "code": 35,
+              "label": "Fault",
+              "state": "fault"
+            },
+            {
+              "code": 16777213,
+              "label": "Information not available",
+              "state": "unknown"
+            }
+          ]
+        },
+        {
+          "sourceKey": "inv.{serial}.state",
+          "targetKey": "inv.{serial}.state",
+          "displayName": "Operating state",
+          "dataType": "integer",
+          "unit": "state",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.temperature",
+          "targetKey": "inv.{serial}.temperature",
+          "displayName": "Device temperature",
+          "dataType": "integer",
+          "unit": "m°C",
+          "scale": 0,
+          "aggregation": "max",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.power",
+          "targetKey": "inv.{serial}.mppt.{tracker}.power",
+          "displayName": "MPPT {tracker} power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.current",
+          "targetKey": "inv.{serial}.mppt.{tracker}.current",
+          "displayName": "MPPT {tracker} current",
+          "dataType": "integer",
+          "unit": "mA",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.voltage",
+          "targetKey": "inv.{serial}.mppt.{tracker}.voltage",
+          "displayName": "MPPT {tracker} voltage",
+          "dataType": "integer",
+          "unit": "mV",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.energy.lifetime",
+          "targetKey": "inv.{serial}.mppt.{tracker}.energy.lifetime",
+          "displayName": "MPPT {tracker} lifetime energy",
+          "dataType": "counter",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "counter_delta",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.temperature",
+          "targetKey": "inv.{serial}.mppt.{tracker}.temperature",
+          "displayName": "MPPT {tracker} temperature",
+          "dataType": "integer",
+          "unit": "m°C",
+          "scale": 0,
+          "aggregation": "max",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.state",
+          "targetKey": "inv.{serial}.mppt.{tracker}.state",
+          "displayName": "MPPT {tracker} state",
+          "dataType": "integer",
+          "unit": "state",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "tracker"
+        }
+      ],
+      "modelAliases": ["SB 3000"]
+    },
+    {
+      "id": "sma-sunny-boy-5000tl-20",
+      "kind": "inverter",
+      "manufacturer": "SMA",
+      "model": "Sunny Boy 5000TL (SB 5000TL-20)",
+      "revision": "pvlog-2026.12.20.1",
+      "description": "System schema for the SMA Sunny Boy 5000TL (SB 5000TL-20).",
+      "catalogEntryId": "sma-sunny-boy-5000tl-20",
+      "attributes": {
+        "ratedPowerWatts": 4600,
+        "phaseCount": 1,
+        "mpptCount": 2
+      },
+      "mappings": [
+        {
+          "sourceKey": "inv.{serial}.ac.power",
+          "targetKey": "inv.{serial}.ac.power",
+          "displayName": "AC power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.ac.l{phase}.power",
+          "targetKey": "inv.{serial}.ac.l{phase}.power",
+          "displayName": "AC phase {phase} power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.ac.l{phase}.current",
+          "targetKey": "inv.{serial}.ac.l{phase}.current",
+          "displayName": "AC phase {phase} current",
+          "dataType": "integer",
+          "unit": "mA",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.ac.l{phase}.voltage",
+          "targetKey": "inv.{serial}.ac.l{phase}.voltage",
+          "displayName": "AC phase {phase} voltage",
+          "dataType": "integer",
+          "unit": "mV",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.ac.frequency",
+          "targetKey": "inv.{serial}.ac.frequency",
+          "displayName": "AC frequency",
+          "dataType": "integer",
+          "unit": "mHz",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.grid.frequency",
+          "targetKey": "inv.{serial}.grid.frequency",
+          "displayName": "Grid frequency",
+          "dataType": "integer",
+          "unit": "mHz",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.grid.import_power",
+          "targetKey": "inv.{serial}.grid.import_power",
+          "displayName": "Grid import power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.grid.export_power",
+          "targetKey": "inv.{serial}.grid.export_power",
+          "displayName": "Grid export power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.grid_relay",
+          "targetKey": "inv.{serial}.grid_relay",
+          "displayName": "Grid relay state",
+          "dataType": "integer",
+          "unit": "code",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter",
+          "statusLabels": [
+            {
+              "code": 51,
+              "label": "Closed"
+            },
+            {
+              "code": 311,
+              "label": "Open"
+            },
+            {
+              "code": 16777213,
+              "label": "Information not available"
+            }
+          ]
+        },
+        {
+          "sourceKey": "inv.{serial}.energy.today",
+          "targetKey": "inv.{serial}.energy.today",
+          "displayName": "Energy today",
+          "dataType": "integer",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.energy.lifetime",
+          "targetKey": "inv.{serial}.energy.lifetime",
+          "displayName": "Lifetime energy",
+          "dataType": "counter",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "counter_delta",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.operating_time",
+          "targetKey": "inv.{serial}.operating_time",
+          "displayName": "Operating time",
+          "dataType": "integer",
+          "unit": "s",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.feed_in_time",
+          "targetKey": "inv.{serial}.feed_in_time",
+          "displayName": "Feed-in time",
+          "dataType": "integer",
+          "unit": "s",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.signal",
+          "targetKey": "inv.{serial}.signal",
+          "displayName": "Signal strength",
+          "dataType": "integer",
+          "unit": "‰",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.status",
+          "targetKey": "inv.{serial}.status",
+          "displayName": "Device status",
+          "dataType": "integer",
+          "unit": "code",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter",
+          "statusLabels": [
+            {
+              "code": 303,
+              "label": "Off",
+              "state": "off"
+            },
+            {
+              "code": 307,
+              "label": "Ok",
+              "state": "running"
+            },
+            {
+              "code": 455,
+              "label": "Warning",
+              "state": "limited"
+            },
+            {
+              "code": 35,
+              "label": "Fault",
+              "state": "fault"
+            },
+            {
+              "code": 16777213,
+              "label": "Information not available",
+              "state": "unknown"
+            }
+          ]
+        },
+        {
+          "sourceKey": "inv.{serial}.state",
+          "targetKey": "inv.{serial}.state",
+          "displayName": "Operating state",
+          "dataType": "integer",
+          "unit": "state",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.temperature",
+          "targetKey": "inv.{serial}.temperature",
+          "displayName": "Device temperature",
+          "dataType": "integer",
+          "unit": "m°C",
+          "scale": 0,
+          "aggregation": "max",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.power",
+          "targetKey": "inv.{serial}.mppt.{tracker}.power",
+          "displayName": "MPPT {tracker} power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.current",
+          "targetKey": "inv.{serial}.mppt.{tracker}.current",
+          "displayName": "MPPT {tracker} current",
+          "dataType": "integer",
+          "unit": "mA",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.voltage",
+          "targetKey": "inv.{serial}.mppt.{tracker}.voltage",
+          "displayName": "MPPT {tracker} voltage",
+          "dataType": "integer",
+          "unit": "mV",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.energy.lifetime",
+          "targetKey": "inv.{serial}.mppt.{tracker}.energy.lifetime",
+          "displayName": "MPPT {tracker} lifetime energy",
+          "dataType": "counter",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "counter_delta",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.temperature",
+          "targetKey": "inv.{serial}.mppt.{tracker}.temperature",
+          "displayName": "MPPT {tracker} temperature",
+          "dataType": "integer",
+          "unit": "m°C",
+          "scale": 0,
+          "aggregation": "max",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.state",
+          "targetKey": "inv.{serial}.mppt.{tracker}.state",
+          "displayName": "MPPT {tracker} state",
+          "dataType": "integer",
+          "unit": "state",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "tracker"
+        }
+      ],
+      "modelAliases": ["SB 5000TL-20", "SB 5000TL HC"]
+    },
+    {
+      "id": "sma-sunny-tripower-25000tl",
+      "kind": "inverter",
+      "manufacturer": "SMA",
+      "model": "Sunny Tripower 25000TL",
+      "revision": "pvlog-2026.12.20.1",
+      "description": "System schema for the SMA Sunny Tripower 25000TL.",
+      "catalogEntryId": "sma-sunny-tripower-25000tl",
+      "attributes": {
+        "ratedPowerWatts": 25000,
+        "phaseCount": 3,
+        "mpptCount": 2
+      },
+      "mappings": [
+        {
+          "sourceKey": "inv.{serial}.ac.power",
+          "targetKey": "inv.{serial}.ac.power",
+          "displayName": "AC power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.ac.l{phase}.power",
+          "targetKey": "inv.{serial}.ac.l{phase}.power",
+          "displayName": "AC phase {phase} power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.ac.l{phase}.current",
+          "targetKey": "inv.{serial}.ac.l{phase}.current",
+          "displayName": "AC phase {phase} current",
+          "dataType": "integer",
+          "unit": "mA",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.ac.l{phase}.voltage",
+          "targetKey": "inv.{serial}.ac.l{phase}.voltage",
+          "displayName": "AC phase {phase} voltage",
+          "dataType": "integer",
+          "unit": "mV",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.ac.frequency",
+          "targetKey": "inv.{serial}.ac.frequency",
+          "displayName": "AC frequency",
+          "dataType": "integer",
+          "unit": "mHz",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.grid.frequency",
+          "targetKey": "inv.{serial}.grid.frequency",
+          "displayName": "Grid frequency",
+          "dataType": "integer",
+          "unit": "mHz",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.grid.import_power",
+          "targetKey": "inv.{serial}.grid.import_power",
+          "displayName": "Grid import power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.grid.export_power",
+          "targetKey": "inv.{serial}.grid.export_power",
+          "displayName": "Grid export power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.grid_relay",
+          "targetKey": "inv.{serial}.grid_relay",
+          "displayName": "Grid relay state",
+          "dataType": "integer",
+          "unit": "code",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter",
+          "statusLabels": [
+            {
+              "code": 51,
+              "label": "Closed"
+            },
+            {
+              "code": 311,
+              "label": "Open"
+            },
+            {
+              "code": 16777213,
+              "label": "Information not available"
+            }
+          ]
+        },
+        {
+          "sourceKey": "inv.{serial}.energy.today",
+          "targetKey": "inv.{serial}.energy.today",
+          "displayName": "Energy today",
+          "dataType": "integer",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.energy.lifetime",
+          "targetKey": "inv.{serial}.energy.lifetime",
+          "displayName": "Lifetime energy",
+          "dataType": "counter",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "counter_delta",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.operating_time",
+          "targetKey": "inv.{serial}.operating_time",
+          "displayName": "Operating time",
+          "dataType": "integer",
+          "unit": "s",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.feed_in_time",
+          "targetKey": "inv.{serial}.feed_in_time",
+          "displayName": "Feed-in time",
+          "dataType": "integer",
+          "unit": "s",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.signal",
+          "targetKey": "inv.{serial}.signal",
+          "displayName": "Signal strength",
+          "dataType": "integer",
+          "unit": "‰",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.status",
+          "targetKey": "inv.{serial}.status",
+          "displayName": "Device status",
+          "dataType": "integer",
+          "unit": "code",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter",
+          "statusLabels": [
+            {
+              "code": 303,
+              "label": "Off",
+              "state": "off"
+            },
+            {
+              "code": 307,
+              "label": "Ok",
+              "state": "running"
+            },
+            {
+              "code": 455,
+              "label": "Warning",
+              "state": "limited"
+            },
+            {
+              "code": 35,
+              "label": "Fault",
+              "state": "fault"
+            },
+            {
+              "code": 16777213,
+              "label": "Information not available",
+              "state": "unknown"
+            }
+          ]
+        },
+        {
+          "sourceKey": "inv.{serial}.state",
+          "targetKey": "inv.{serial}.state",
+          "displayName": "Operating state",
+          "dataType": "integer",
+          "unit": "state",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.temperature",
+          "targetKey": "inv.{serial}.temperature",
+          "displayName": "Device temperature",
+          "dataType": "integer",
+          "unit": "m°C",
+          "scale": 0,
+          "aggregation": "max",
+          "targetKind": "inverter"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.power",
+          "targetKey": "inv.{serial}.mppt.{tracker}.power",
+          "displayName": "MPPT {tracker} power",
+          "dataType": "integer",
+          "unit": "W",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.current",
+          "targetKey": "inv.{serial}.mppt.{tracker}.current",
+          "displayName": "MPPT {tracker} current",
+          "dataType": "integer",
+          "unit": "mA",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.voltage",
+          "targetKey": "inv.{serial}.mppt.{tracker}.voltage",
+          "displayName": "MPPT {tracker} voltage",
+          "dataType": "integer",
+          "unit": "mV",
+          "scale": 0,
+          "aggregation": "mean",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.energy.lifetime",
+          "targetKey": "inv.{serial}.mppt.{tracker}.energy.lifetime",
+          "displayName": "MPPT {tracker} lifetime energy",
+          "dataType": "counter",
+          "unit": "Wh",
+          "scale": 0,
+          "aggregation": "counter_delta",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.temperature",
+          "targetKey": "inv.{serial}.mppt.{tracker}.temperature",
+          "displayName": "MPPT {tracker} temperature",
+          "dataType": "integer",
+          "unit": "m°C",
+          "scale": 0,
+          "aggregation": "max",
+          "targetKind": "tracker"
+        },
+        {
+          "sourceKey": "inv.{serial}.mppt.{tracker}.state",
+          "targetKey": "inv.{serial}.mppt.{tracker}.state",
+          "displayName": "MPPT {tracker} state",
+          "dataType": "integer",
+          "unit": "state",
+          "scale": 0,
+          "aggregation": "last",
+          "targetKind": "tracker"
+        }
+      ]
+    },
+    {
+      "id": "sunpower-spr-max3-415-r",
+      "kind": "solar_module",
+      "manufacturer": "SunPower",
+      "model": "SPR-MAX3-415-R",
+      "revision": "pvlog-2026.12.20.1",
+      "description": "System schema for the SunPower SPR-MAX3-415-R solar module.",
+      "catalogEntryId": "opvmd-04d08c8228b634de",
+      "attributes": {
+        "ratedPowerWatts": 415,
+        "efficiencyBasisPoints": 2184
+      },
+      "mappings": [],
+      "modelAliases": ["SPR MAX3 415 R"]
+    }
+  ]
+}

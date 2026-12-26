@@ -25,13 +25,17 @@ describe("SystemForecastPage", () => {
       await screen.findByRole("heading", { name: "PV yield forecasting" }),
     ).toBeVisible();
     expect(await screen.findByText("Fresh forecast")).toBeVisible();
+    await userEvent.click(screen.getByText("Model and forecast settings"));
     expect(screen.getByText("Forecast ready")).toBeVisible();
     expect(screen.getByText("75%")).toBeVisible();
+    await userEvent.click(
+      screen.getByText("Forecast realization", { selector: "summary" }),
+    );
     const tableButtons = screen.getAllByRole("button", { name: "Data table" });
-    await userEvent.click(tableButtons[2]);
+    await userEvent.click(tableButtons.at(-1)!);
     expect(await screen.findByText(/Not available:/)).toBeVisible();
     const realization = screen
-      .getByText("Forecast realization")
+      .getByRole("heading", { name: "Forecast realization" })
       .closest('[data-slot="card"]');
     expect(realization).not.toBeNull();
     expect(
@@ -60,10 +64,12 @@ describe("SystemForecastPage", () => {
     );
     renderApp();
     expect(await screen.findByText("Stale forecast")).toBeVisible();
+    await userEvent.click(screen.getByText("Model and forecast settings"));
     expect(screen.getByText("Configuration required")).toBeVisible();
     expect(
       screen.getByText("A PV string is missing its orientation."),
     ).toBeVisible();
+    await userEvent.click(screen.getByText("Advanced settings"));
     const effectiveTo = screen.getByLabelText(
       "Effective until (optional epoch milliseconds)",
     );

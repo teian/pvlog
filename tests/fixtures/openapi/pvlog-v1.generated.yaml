@@ -585,6 +585,165 @@ paths:
         "404": { $ref: "#/components/responses/NotFoundProblem" }
         "422": { $ref: "#/components/responses/ValidationProblem" }
         "503": { $ref: "#/components/responses/ServiceUnavailableProblem" }
+  /api/v1/auth/passkeys/login/options:
+    post:
+      operationId: beginPasskeyLogin
+      tags: [Authentication]
+      summary: Start passkey sign-in for an email address
+      description: Returns WebAuthn request options for registered passkeys; unknown addresses get an empty credential list.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+      responses:
+        "200":
+          description: Passkey request options
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "422": { $ref: "#/components/responses/ValidationProblem" }
+  /api/v1/auth/passkeys/login:
+    post:
+      operationId: loginWithPasskey
+      tags: [Authentication]
+      summary: Complete passkey sign-in
+      description: Verifies the WebAuthn assertion and issues the same host-only HttpOnly browser session cookie as password login.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [credentialId, clientDataJson, authenticatorData, signature]
+              properties:
+                credentialId: { type: string }
+                clientDataJson: { type: string }
+                authenticatorData: { type: string }
+                signature: { type: string }
+      responses:
+        "200":
+          description: Authenticated session; response sets the HttpOnly session cookie and returns a CSRF token header.
+          headers:
+            Set-Cookie: { schema: { type: string } }
+            X-CSRF-Token: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SessionBootstrap" }
+        "401": { $ref: "#/components/responses/UnauthorizedProblem" }
+  /api/v1/account/passkeys:
+    get:
+      operationId: listPasskeys
+      tags: [Authentication]
+      summary: List registered passkeys
+      description: Returns safe metadata for the signed-in user's passkeys.
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200":
+          description: Registered passkeys
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Passkey" }
+        "403": { $ref: "#/components/responses/ForbiddenProblem" }
+    post:
+      operationId: registerPasskey
+      tags: [Authentication]
+      summary: Register a passkey
+      description: Verifies and stores a WebAuthn attestation for the signed-in user.
+      security: [{ sessionCookie: [] }]
+      parameters: [{ $ref: "#/components/parameters/CsrfToken" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, clientDataJson, attestationObject]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 120 }
+                clientDataJson: { type: string }
+                attestationObject: { type: string }
+                transports: { type: array, items: { type: string } }
+      responses:
+        "201":
+          description: Registered passkey metadata
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Passkey" }
+        "409": { $ref: "#/components/responses/ConflictProblem" }
+        "422": { $ref: "#/components/responses/ValidationProblem" }
+  /api/v1/account/passkeys/options:
+    post:
+      operationId: beginPasskeyRegistration
+      tags: [Authentication]
+      summary: Start passkey registration
+      description: Returns WebAuthn creation options for the signed-in user.
+      security: [{ sessionCookie: [] }]
+      parameters: [{ $ref: "#/components/parameters/CsrfToken" }]
+      responses:
+        "200":
+          description: Passkey creation options
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "403": { $ref: "#/components/responses/ForbiddenProblem" }
+  /api/v1/account/passkeys/{passkey_id}:
+    parameters:
+      - { name: passkey_id, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      operationId: deletePasskey
+      tags: [Authentication]
+      summary: Remove a passkey
+      description: Deletes one registered passkey belonging to the signed-in user.
+      security: [{ sessionCookie: [] }]
+      parameters: [{ $ref: "#/components/parameters/CsrfToken" }]
+      responses:
+        "204": { description: Passkey removed }
+        "404": { $ref: "#/components/responses/NotFoundProblem" }
+  /api/v1/account/auth-preference:
+    get:
+      operationId: getAuthPreference
+      tags: [Authentication]
+      summary: Read sign-in preference
+      description: Returns whether the account prefers passkeys, both methods, or password-only sign-in.
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200":
+          description: Current preference
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthPreference" }
+        "403": { $ref: "#/components/responses/ForbiddenProblem" }
+    put:
+      operationId: updateAuthPreference
+      tags: [Authentication]
+      summary: Update sign-in preference
+      description: Stores the account sign-in preference; passkey-only requires at least one registered passkey.
+      security: [{ sessionCookie: [] }]
+      parameters: [{ $ref: "#/components/parameters/CsrfToken" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AuthPreference" }
+      responses:
+        "200":
+          description: Updated preference
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthPreference" }
+        "422": { $ref: "#/components/responses/ValidationProblem" }
   /api/v1/account/api-keys:
     get:
       operationId: listAccountApiKeys
@@ -1517,10 +1676,12 @@ paths:
         - name: targetKind
           in: query
           required: true
-          schema: { type: string, enum: [plant, inverter, string] }
+          schema:
+            type: string
+            enum: [plant, inverter, tracker, meter, battery, sensor, string]
         - name: targetId
           in: query
-          description: Inverter or string identifier. Required for those targets and not allowed for the plant.
+          description: Equipment identifier. Required for all non-plant targets and not allowed for the plant.
           schema: { $ref: "#/components/schemas/UuidV7" }
         - name: resolution
           in: query
@@ -1585,6 +1746,89 @@ paths:
       responses:
         "204": { description: Channel removed }
         "403": { $ref: "#/components/responses/ForbiddenProblem" }
+  /api/v1/systems/{system_id}/device-schemas:
+    parameters: [{ $ref: "#/components/parameters/NestedSystemId" }]
+    get:
+      operationId: listDeviceSchemas
+      summary: List device schemas
+      description: Lists the bundled system schemas and the user-defined schemas of a system, optionally filtered by kind, source, manufacturer or search text. A user schema with the same identifier as a bundled schema overrides it.
+      tags: [Systems]
+      security: [{ sessionCookie: [] }, { bearerAuth: [systems:read] }]
+      parameters:
+        - name: kind
+          in: query
+          schema: { type: string, enum: [inverter, meter, battery, sensor, solar_module] }
+        - name: source
+          in: query
+          schema: { type: string, enum: [system, user] }
+        - { name: search, in: query, schema: { type: string } }
+        - { name: manufacturer, in: query, schema: { type: string } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+      responses:
+        "200":
+          description: A bounded page of device schemas.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DeviceSchemaPage" }
+        "403": { $ref: "#/components/responses/ForbiddenProblem" }
+        "422": { $ref: "#/components/responses/ValidationProblem" }
+        "503": { $ref: "#/components/responses/ServiceUnavailableProblem" }
+  /api/v1/systems/{system_id}/device-schemas/{schema_id}:
+    parameters:
+      - $ref: "#/components/parameters/NestedSystemId"
+      - name: schema_id
+        in: path
+        required: true
+        schema: { type: string, maxLength: 80 }
+    get:
+      operationId: getDeviceSchema
+      summary: Read one device schema
+      description: Returns one bundled or user-defined schema with its channel mappings and technical defaults.
+      tags: [Systems]
+      security: [{ sessionCookie: [] }, { bearerAuth: [systems:read] }]
+      responses:
+        "200":
+          description: Device schema.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DeviceSchema" }
+        "403": { $ref: "#/components/responses/ForbiddenProblem" }
+        "404": { $ref: "#/components/responses/NotFoundProblem" }
+        "503": { $ref: "#/components/responses/ServiceUnavailableProblem" }
+    put:
+      operationId: saveDeviceSchema
+      summary: Save a user device schema
+      description: Creates or replaces a user-defined device schema. Using the identifier of a bundled schema overrides the bundled version for this system; deleting the user schema restores the bundled one. Saving a valid schema applies its mappings to pristine unassigned channels already stored for matching devices.
+      tags: [Systems]
+      security: [{ sessionCookie: [] }, { bearerAuth: [systems:write] }]
+      parameters: [{ $ref: "#/components/parameters/OptionalCsrfToken" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DeviceSchemaInput" }
+      responses:
+        "200":
+          description: Stored user schema.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DeviceSchema" }
+        "403": { $ref: "#/components/responses/ForbiddenProblem" }
+        "422": { $ref: "#/components/responses/ValidationProblem" }
+        "503": { $ref: "#/components/responses/ServiceUnavailableProblem" }
+    delete:
+      operationId: deleteDeviceSchema
+      summary: Delete a user device schema
+      description: Deletes a user-defined schema. If it overrode a bundled schema, the bundled schema applies again.
+      tags: [Systems]
+      security: [{ sessionCookie: [] }, { bearerAuth: [systems:write] }]
+      parameters: [{ $ref: "#/components/parameters/OptionalCsrfToken" }]
+      responses:
+        "204": { description: Device schema deleted }
+        "403": { $ref: "#/components/responses/ForbiddenProblem" }
+        "404": { $ref: "#/components/responses/NotFoundProblem" }
+        "503": { $ref: "#/components/responses/ServiceUnavailableProblem" }
   /api/v1/systems/{system_id}/range-summary:
     parameters: [{ $ref: "#/components/parameters/NestedSystemId" }]
     get:
@@ -1806,6 +2050,83 @@ paths:
                 type: array
                 items: { $ref: "#/components/schemas/PublicDirectoryEntry" }
         "429": { $ref: "#/components/responses/RateLimitProblem" }
+  /api/v1/systems/{system_id}/equipment:
+    parameters: [{ $ref: "#/components/parameters/NestedSystemId" }]
+    get:
+      operationId: listSystemEquipment
+      summary: List meter, battery and sensor devices
+      description: Lists effective-dated meters, batteries and sensors of one system by device kind, with identity and kind-specific attributes. Inverters and their strings are listed separately.
+      tags: [Systems]
+      security: [{ sessionCookie: [] }, { bearerAuth: [systems:read] }]
+      responses:
+        "200":
+          description: Effective meter, battery and sensor records.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Equipment" }
+        "403": { $ref: "#/components/responses/ForbiddenProblem" }
+    post:
+      operationId: createSystemEquipment
+      summary: Create a meter, battery or sensor device
+      description: Creates one first-class meter, battery or sensor of the system without creating an inverter. A meter has an optional role, a battery an optional energy capacity.
+      tags: [Systems]
+      security: [{ sessionCookie: [] }, { bearerAuth: [systems:write] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EquipmentInput" }
+      responses:
+        "201":
+          description: Equipment created.
+          headers:
+            ETag: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Equipment" }
+        "403": { $ref: "#/components/responses/ForbiddenProblem" }
+        "422": { $ref: "#/components/responses/ValidationProblem" }
+  /api/v1/systems/{system_id}/equipment/{equipment_id}:
+    parameters:
+      - $ref: "#/components/parameters/NestedSystemId"
+      - name: equipment_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    put:
+      operationId: updateSystemEquipment
+      summary: Replace a meter, battery or sensor device
+      description: Replaces the identity and kind-specific attributes of one meter, battery or sensor while preserving its identifier.
+      tags: [Systems]
+      security: [{ sessionCookie: [] }, { bearerAuth: [systems:write] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EquipmentInput" }
+      responses:
+        "200":
+          description: Equipment updated.
+          headers:
+            ETag: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Equipment" }
+        "403": { $ref: "#/components/responses/ForbiddenProblem" }
+        "404": { $ref: "#/components/responses/NotFoundProblem" }
+        "422": { $ref: "#/components/responses/ValidationProblem" }
+    delete:
+      operationId: deleteSystemEquipment
+      summary: Delete a meter, battery or sensor device
+      description: Deletes one meter, battery or sensor and unbinds channels that were bound to it.
+      tags: [Systems]
+      security: [{ sessionCookie: [] }, { bearerAuth: [systems:write] }]
+      responses:
+        "204": { description: Equipment deleted }
+        "403": { $ref: "#/components/responses/ForbiddenProblem" }
+        "404": { $ref: "#/components/responses/NotFoundProblem" }
   /api/v1/systems/{system_id}/inverters:
     parameters: [{ $ref: "#/components/parameters/NestedSystemId" }]
     get:
@@ -2649,7 +2970,7 @@ paths:
     get:
       operationId: getSystemSeasonalProduction
       summary: Aggregate production by meteorological season
-      description: Groups all persisted daily generation summaries into winter, spring, summer, and autumn totals.
+      description: Groups the generation of every measured day into winter, spring, summer, and autumn totals, and lists each measured calendar month with its measured days.
       tags: [Reporting]
       security: [{ bearerAuth: [analytics:read] }, { sessionCookie: [] }]
       responses:
@@ -2768,6 +3089,43 @@ paths:
                   coverageBasisPoints: 9850,
                 }
         "304": { description: Statistics have not changed. }
+        "422": { $ref: "#/components/responses/QueryProblem" }
+  /api/v1/systems/{system_id}/data-quality/review:
+    parameters:
+      - $ref: "#/components/parameters/NestedSystemId"
+      - $ref: "#/components/parameters/StartEpochMillis"
+      - $ref: "#/components/parameters/EndEpochMillis"
+    get:
+      operationId: getSystemDataQualityReview
+      summary: Inspect received measurement intervals and correction candidates
+      description: Counts received configured reporting intervals and returns up to 100 recent hot observations with their current versions. The requested range may span at most 31 days.
+      tags: [Analytics]
+      security: [{ bearerAuth: [analytics:read] }]
+      responses:
+        "200":
+          description: Coverage and editable measurement references
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [expectedIntervalMillis, expectedIntervals, measuredIntervals, observations]
+                properties:
+                  expectedIntervalMillis: { type: integer, format: int64, minimum: 1 }
+                  expectedIntervals: { type: integer, format: int64, minimum: 1 }
+                  measuredIntervals: { type: integer, format: int64, minimum: 0 }
+                  observations:
+                    type: array
+                    maxItems: 100
+                    items:
+                      type: object
+                      required: [id, version, measuredAtEpochMillis, sourceReference, generationPowerWatts]
+                      properties:
+                        id: { type: string, format: uuid }
+                        version: { type: integer, format: int64, minimum: 1 }
+                        measuredAtEpochMillis: { type: integer, format: int64 }
+                        sourceReference: { type: string }
+                        generationPowerWatts: { type: [integer, "null"], format: int64 }
+        "403": { $ref: "#/components/responses/ForbiddenProblem" }
         "422": { $ref: "#/components/responses/QueryProblem" }
   /api/v1/systems/{system_id}/data-quality:
     parameters:
@@ -3322,11 +3680,15 @@ paths:
       operationId: getBrowserSession
       tags: [Authentication]
       summary: Bootstrap the current browser session
-      description: Returns anonymous state when no cookie is present and authenticated state for a valid browser session.
+      description: Returns anonymous state when no cookie is present and authenticated state for a valid browser session. Authenticated browser sessions also receive the session-bound CSRF proof in the X-CSRF-Token response header.
       security: [{ sessionCookie: [] }]
       responses:
         "200":
           description: Authenticated or anonymous session bootstrap
+          headers:
+            X-CSRF-Token:
+              description: CSRF proof for the current authenticated browser session.
+              schema: { type: string }
           content:
             {
               application/json:
@@ -4318,9 +4680,12 @@ components:
           description: Decimal places of the stored integer.
         targetKind:
           type: string
-          enum: [inverter, string]
+          enum: [inverter, tracker, meter, battery, sensor, string]
           description: Equipment the channel belongs to once that equipment is known.
         aggregation: { $ref: "#/components/schemas/ChannelAggregation" }
+        statusScope:
+          type: string
+          description: Scope of the key's status code labels, typically the source profile identifier.
         statusLabels:
           type: array
           description: Meaning of the codes a status channel reports. Absent for measurements. A code that is not listed is shown as its number.
@@ -4777,16 +5142,106 @@ components:
             type: array,
             items: { $ref: "#/components/schemas/SolarModuleCatalogEntry" },
           }
+    DeviceSchemaAttributes:
+      type: object
+      additionalProperties: false
+      description: Kind-specific technical defaults of a device schema.
+      properties:
+        ratedPowerWatts: { type: [integer, "null"], minimum: 1 }
+        phaseCount: { type: [integer, "null"], minimum: 1, maximum: 3 }
+        mpptCount: { type: [integer, "null"], minimum: 1, maximum: 255 }
+        capacityWh: { type: [integer, "null"], minimum: 1 }
+        nominalVoltageMillivolts: { type: [integer, "null"], minimum: 1 }
+        efficiencyBasisPoints: { type: [integer, "null"], minimum: 1, maximum: 10000 }
+        meterRole:
+          type: [string, "null"]
+          enum: [grid, consumption, production, submeter, null]
+    DeviceSchemaStatusLabel:
+      type: object
+      additionalProperties: false
+      required: [code, label]
+      properties:
+        code: { type: integer }
+        label: { type: string, minLength: 1, maxLength: 120 }
+        state:
+          type: [string, "null"]
+          enum: [off, sleeping, starting, running, limited, standby, fault, test, unknown, null]
+    DeviceSchemaMapping:
+      type: object
+      additionalProperties: false
+      required: [sourceKey, targetKey, dataType, unit, scale, aggregation, targetKind]
+      properties:
+        sourceKey: { type: string, minLength: 1, maxLength: 160 }
+        targetKey: { type: string, minLength: 1, maxLength: 160 }
+        displayName: { type: [string, "null"], maxLength: 120 }
+        dataType: { type: string, enum: [integer, decimal, boolean, counter] }
+        unit: { type: string, minLength: 1, maxLength: 20 }
+        scale: { type: integer, minimum: 0, maximum: 9 }
+        aggregation: { type: string, enum: [mean, sum, min, max, last, counter_delta] }
+        targetKind: { type: string, enum: [inverter, tracker, meter, battery, sensor] }
+        statusLabels:
+          type: array
+          items: { $ref: "#/components/schemas/DeviceSchemaStatusLabel" }
+    DeviceSchema:
+      type: object
+      additionalProperties: false
+      required: [id, kind, manufacturer, model, revision, source, attributes, mappings, version]
+      properties:
+        id: { type: string, minLength: 1, maxLength: 80 }
+        kind: { type: string, enum: [inverter, meter, battery, sensor, solar_module] }
+        manufacturer: { type: string, minLength: 1, maxLength: 120 }
+        model: { type: string, minLength: 1, maxLength: 120 }
+        modelAliases: { type: array, items: { type: string } }
+        revision: { type: string }
+        source: { type: string, enum: [system, user] }
+        description: { type: [string, "null"] }
+        catalogEntryId: { type: [string, "null"] }
+        attributes: { $ref: "#/components/schemas/DeviceSchemaAttributes" }
+        mappings: { type: array, items: { $ref: "#/components/schemas/DeviceSchemaMapping" } }
+        createdAtEpochMillis: { type: [integer, "null"] }
+        updatedAtEpochMillis: { type: [integer, "null"] }
+        version: { type: integer, minimum: 1 }
+    DeviceSchemaInput:
+      type: object
+      additionalProperties: false
+      required: [kind, manufacturer, model]
+      properties:
+        kind: { type: string, enum: [inverter, meter, battery, sensor, solar_module] }
+        manufacturer: { type: string, minLength: 1, maxLength: 120 }
+        model: { type: string, minLength: 1, maxLength: 120 }
+        modelAliases: { type: array, items: { type: string } }
+        description: { type: [string, "null"] }
+        catalogEntryId: { type: [string, "null"] }
+        attributes: { $ref: "#/components/schemas/DeviceSchemaAttributes" }
+        mappings: { type: array, items: { $ref: "#/components/schemas/DeviceSchemaMapping" } }
+    DeviceSchemaPage:
+      type: object
+      additionalProperties: false
+      required: [revision, total, offset, limit, items]
+      properties:
+        revision: { type: string }
+        total: { type: integer, minimum: 0 }
+        offset: { type: integer, minimum: 0 }
+        limit: { type: integer, minimum: 1, maximum: 100 }
+        items: { type: array, items: { $ref: "#/components/schemas/DeviceSchema" } }
     PvStringInput:
       type: object
       additionalProperties: false
-      required: [name, panelCount, modulePeakPowerWatts, effectiveFrom]
+      required: [name, effectiveFrom]
       properties:
         id:
           anyOf: [{ $ref: "#/components/schemas/UuidV7" }, { type: "null" }]
           description: Identifier of an existing string of this inverter to keep. Omit it for a new string. A string that is left out of an update is removed; one that is resubmitted keeps its identifier and the measurement channels bound to it.
         name: { type: string, minLength: 1 }
-        panelCount: { type: integer, minimum: 1 }
+        tracker:
+          type: [integer, "null"]
+          minimum: 1
+          maximum: 255
+          description: Sparse tracker number the physical string is connected to. Several strings may share one tracker.
+        panelCount:
+          type: [integer, "null"]
+          minimum: 1
+          description: Number of modules in the string, optional independently of per-module peak power.
         panelManufacturer: { type: [string, "null"] }
         panelModel: { type: [string, "null"] }
         valueProvenance:
@@ -4808,10 +5263,10 @@ components:
               ],
           }
         modulePeakPowerWatts:
-          type: integer
+          type: [integer, "null"]
           format: int64
           minimum: 1
-          description: Rated power of one connected panel. The server derives all aggregate power values from this and panelCount.
+          description: Rated power of one connected panel, optional independently of panelCount. The server derives string capacity only when both values are present.
         orientationDegrees:
           { type: [integer, "null"], minimum: 0, maximum: 359 }
         tiltDegrees: { type: [integer, "null"], minimum: 0, maximum: 90 }
@@ -4849,10 +5304,75 @@ components:
           minimum: 0
           maximum: 10000
           description: Share of the string's output lost while shaded; 10000 is all of it.
+    EquipmentInput:
+      type: object
+      additionalProperties: false
+      required: [kind, name, effectiveFrom]
+      properties:
+        kind:
+          type: string
+          enum: [meter, battery, sensor]
+        name: { type: string, minLength: 1 }
+        manufacturer: { type: [string, "null"] }
+        model: { type: [string, "null"] }
+        serialReference: { type: [string, "null"] }
+        meterRole:
+          oneOf:
+            - $ref: "#/components/schemas/IngestMeterRole"
+            - type: "null"
+        capacityWh:
+          type: [integer, "null"]
+          format: int64
+          minimum: 0
+        effectiveFrom: { type: integer, format: int64 }
+        effectiveTo: { type: [integer, "null"], format: int64 }
+    Equipment:
+      type: object
+      required:
+        [
+          id,
+          systemId,
+          kind,
+          name,
+          effectiveFrom,
+          effectiveTo,
+          version,
+        ]
+      properties:
+        id: { $ref: "#/components/schemas/UuidV7" }
+        systemId: { $ref: "#/components/schemas/UuidV7" }
+        kind:
+          type: string
+          enum: [meter, battery, sensor]
+        name: { type: string }
+        manufacturer: { type: [string, "null"] }
+        model: { type: [string, "null"] }
+        serialReference: { type: [string, "null"] }
+        meterRole:
+          oneOf:
+            - $ref: "#/components/schemas/IngestMeterRole"
+            - type: "null"
+        capacityWh: { type: [integer, "null"], format: int64 }
+        effectiveFrom: { type: integer, format: int64 }
+        effectiveTo: { type: [integer, "null"], format: int64 }
+        version: { type: integer, minimum: 1 }
+    InverterTrackerInput:
+      type: object
+      additionalProperties: false
+      required: [number]
+      properties:
+        id: { $ref: "#/components/schemas/UuidV7" }
+        number: { type: integer, minimum: 1, maximum: 255 }
+    InverterTracker:
+      type: object
+      required: [id, number]
+      properties:
+        id: { $ref: "#/components/schemas/UuidV7" }
+        number: { type: integer, minimum: 1, maximum: 255 }
     InverterInput:
       type: object
       additionalProperties: false
-      required: [name, effectiveFrom, strings]
+      required: [name, effectiveFrom]
       properties:
         name: { type: string, minLength: 1 }
         manufacturer: { type: [string, "null"] }
@@ -4877,9 +5397,13 @@ components:
           }
         effectiveFrom: { type: integer, format: int64 }
         effectiveTo: { type: [integer, "null"], format: int64 }
+        trackers:
+          type: array
+          default: []
+          items: { $ref: "#/components/schemas/InverterTrackerInput" }
         strings:
           type: array
-          minItems: 1
+          default: []
           items: { $ref: "#/components/schemas/PvStringInput" }
     PvString:
       allOf:
@@ -4892,12 +5416,13 @@ components:
             moduleCatalogEntryId: { type: [string, "null"], readOnly: true }
             moduleCatalogRevision: { type: [string, "null"], readOnly: true }
             ratedPowerWatts:
-              type: integer
+              type: [integer, "null"]
               format: int64
               minimum: 1
               readOnly: true
+              description: Derived total peak power; absent when module count or per-module power is missing.
             totalPeakPowerWatts:
-              type: integer
+              type: [integer, "null"]
               format: int64
               minimum: 1
               readOnly: true
@@ -4921,9 +5446,12 @@ components:
               format: int64
               readOnly: true
               description: Epoch milliseconds at which a firmware version different from the previous one was first reported.
+            trackers:
+              type: array
+              readOnly: true
+              items: { $ref: "#/components/schemas/InverterTracker" }
             strings:
               type: array
-              minItems: 1
               items: { $ref: "#/components/schemas/PvString" }
 
     CreateInvitation:
@@ -4978,6 +5506,22 @@ components:
       properties:
         email: { type: string, format: email }
         password: { type: string, format: password, writeOnly: true }
+    Passkey:
+      type: object
+      required: [id, name, credentialId, transports, createdAtEpochMillis, lastUsedAtEpochMillis]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        credentialId: { type: string }
+        transports: { type: array, items: { type: string } }
+        createdAtEpochMillis: { type: integer, format: int64 }
+        lastUsedAtEpochMillis: { type: [integer, "null"], format: int64 }
+    AuthPreference:
+      type: object
+      additionalProperties: false
+      required: [preference]
+      properties:
+        preference: { type: string, enum: [passkey, both, password] }
     SessionBootstrap:
       type: object
       additionalProperties: false
@@ -5159,11 +5703,15 @@ components:
         aggregation: { $ref: "#/components/schemas/ChannelAggregation" }
         targetKind:
           type: string
-          enum: [unassigned, plant, inverter, string]
+          enum: [unassigned, plant, inverter, tracker, meter, battery, sensor, string]
         targetId:
           oneOf:
             - $ref: "#/components/schemas/UuidV7"
             - type: "null"
+        sourceProfile:
+          type: [string, "null"]
+          readOnly: true
+          description: Source profile that delivered the channel key, used to label status codes.
         discoveredAtEpochMillis: { type: [integer, "null"], format: int64 }
         lastValueAtEpochMillis: { type: [integer, "null"], format: int64 }
         lastValue:
@@ -5270,6 +5818,26 @@ components:
       maxLength: 64
       pattern: "^[A-Za-z0-9_-]+$"
       description: The device as the logger names it; for an inverter its serial number.
+    IngestDeviceKind:
+      type: string
+      enum: [inverter, meter, battery, sensor]
+      description: Kind of device. An absent kind on a device or its values defaults to inverter.
+    IngestMeterRole:
+      type: string
+      enum: [grid, consumption, production, submeter]
+      description: Role of a meter in the system's energy flows.
+    IngestOperatingState:
+      type: string
+      enum: [off, sleeping, starting, running, limited, standby, fault, test, unknown]
+      description: SunSpec-inspired normalized operating state. The vendor's raw code is kept separately.
+    IngestDeviceRating:
+      type: object
+      additionalProperties: false
+      description: Optional rating metadata a source reports for a device.
+      properties:
+        acPowerW: { type: integer, format: int64, minimum: 0 }
+        capacityWh: { type: integer, format: int64, minimum: 0 }
+        mpptCount: { type: integer, minimum: 0, maximum: 255 }
     IngestDevice:
       type: object
       additionalProperties: false
@@ -5277,7 +5845,10 @@ components:
       description: What a logger reports about one of its devices. An absent member leaves the value reported before untouched.
       properties:
         id: { $ref: "#/components/schemas/IngestDeviceId" }
-        kind: { type: string, maxLength: 120, default: inverter }
+        kind:
+          allOf: [{ $ref: "#/components/schemas/IngestDeviceKind" }]
+          default: inverter
+        manufacturer: { type: string, maxLength: 120 }
         familyId:
           oneOf:
             - { type: string, minLength: 1, maxLength: 120 }
@@ -5297,6 +5868,10 @@ components:
           type: string
           maxLength: 120
           description: How the logger reaches the device, for example bluetooth or ethernet.
+        rating: { $ref: "#/components/schemas/IngestDeviceRating" }
+        role:
+          allOf: [{ $ref: "#/components/schemas/IngestMeterRole" }]
+          description: Meter role, for a device of kind meter.
     IngestMeasurement:
       type: object
       additionalProperties: false
@@ -5337,13 +5912,70 @@ components:
           type: array
           maxItems: 64
           items: { $ref: "#/components/schemas/IngestDeviceValues" }
+    IngestStatus:
+      type: object
+      additionalProperties: false
+      description: Normalized operating state next to the vendor's raw status code and optional text.
+      properties:
+        state: { $ref: "#/components/schemas/IngestOperatingState" }
+        code:
+          type: integer
+          format: int64
+          description: Raw vendor code. It is preserved unchanged and labelled from the source profile when shown.
+        text: { type: string, maxLength: 120 }
+    IngestAcTotal:
+      type: object
+      additionalProperties: false
+      description: AC totals that are not per phase.
+      properties:
+        powerW: { type: integer, format: int64 }
+        apparentVa: { type: integer, format: int64, minimum: 0 }
+        reactiveVar: { type: integer, format: int64 }
+        frequencyMhz: { type: integer, format: int64, minimum: 0 }
+        powerFactorBasisPoints: { type: integer, format: int64, minimum: -10000, maximum: 10000 }
+    IngestBatteryValues:
+      type: object
+      additionalProperties: false
+      description: Values of an attached or standalone battery. Positive power and current mean charging.
+      properties:
+        stateOfChargePermille: { type: integer, minimum: 0, maximum: 1000 }
+        sohPermille: { type: integer, minimum: 0, maximum: 1000 }
+        voltageMv: { type: integer, format: int64 }
+        currentMa: { type: integer, format: int64 }
+        powerW: { type: integer, format: int64 }
+        temperatureMillicelsius: { type: integer, format: int64 }
+        capacityWh: { type: integer, format: int64, minimum: 0 }
+        cycleCount: { type: integer, format: int64, minimum: 0 }
+        chargeEnergyWh: { type: integer, format: int64, minimum: 0 }
+        chargeEnergyTodayWh: { type: integer, format: int64, minimum: 0 }
+        dischargeEnergyWh: { type: integer, format: int64, minimum: 0 }
+        dischargeEnergyTodayWh: { type: integer, format: int64, minimum: 0 }
+    IngestTracker:
+      type: object
+      additionalProperties: false
+      required: [number]
+      description: One DC input, by the number the device gives it. Numbers may have gaps and are not renumbered.
+      properties:
+        number: { type: integer, minimum: 1, maximum: 255 }
+        powerW: { type: integer, format: int64 }
+        currentMa: { type: integer, format: int64 }
+        voltageMv: { type: integer, format: int64 }
+        energyLifetimeWh: { type: integer, format: int64, minimum: 0 }
+        temperatureMillicelsius: { type: integer, format: int64 }
+        state: { $ref: "#/components/schemas/IngestOperatingState" }
     IngestDeviceValues:
       type: object
       additionalProperties: false
       required: [id]
-      description: Values of one device at one time. Each becomes a measurement channel of the device under the key scheme of the source profiles.
+      description: Values of one device at one time. Each becomes a measurement channel of the device under the key scheme of the source profiles. A device's kind comes from its identity in `devices`, from this member, or defaults to inverter.
       properties:
         id: { $ref: "#/components/schemas/IngestDeviceId" }
+        kind:
+          allOf: [{ $ref: "#/components/schemas/IngestDeviceKind" }]
+          description: Kind of the device; when also declared in `devices`, both must agree.
+        role:
+          allOf: [{ $ref: "#/components/schemas/IngestMeterRole" }]
+          description: Role of a meter; accepted on meter devices only.
         ac:
           type: array
           maxItems: 3
@@ -5356,44 +5988,39 @@ components:
               powerW: { type: integer, format: int64 }
               currentMa: { type: integer, format: int64 }
               voltageMv: { type: integer, format: int64 }
+        acTotal: { $ref: "#/components/schemas/IngestAcTotal" }
         gridFrequencyMhz: { type: integer, format: int64, minimum: 0 }
         gridImportPowerW: { type: integer, format: int64, minimum: 0 }
         gridExportPowerW: { type: integer, format: int64, minimum: 0 }
         energyTodayWh: { type: integer, format: int64, minimum: 0 }
         energyLifetimeWh: { type: integer, format: int64, minimum: 0 }
+        energyImportWh: { type: integer, format: int64, minimum: 0 }
+        energyImportTodayWh: { type: integer, format: int64, minimum: 0 }
+        energyExportWh: { type: integer, format: int64, minimum: 0 }
+        energyExportTodayWh: { type: integer, format: int64, minimum: 0 }
+        energyConsumptionWh: { type: integer, format: int64, minimum: 0 }
+        energyConsumptionTodayWh: { type: integer, format: int64, minimum: 0 }
+        energyProductionWh: { type: integer, format: int64, minimum: 0 }
+        energyProductionTodayWh: { type: integer, format: int64, minimum: 0 }
         operatingTimeS: { type: integer, format: int64, minimum: 0 }
         feedInTimeS: { type: integer, format: int64, minimum: 0 }
         statusCode:
           type: integer
           format: int64
           description: Numeric status as the device reports it. It is labelled from the source profile when shown.
+        status: { $ref: "#/components/schemas/IngestStatus" }
         gridRelayStatusCode: { type: integer, format: int64 }
         temperatureMillicelsius: { type: integer, format: int64 }
         signalPermille: { type: integer, minimum: 0, maximum: 1000 }
         trackers:
           type: array
           description: DC inputs by the number the device gives them. Numbers may have gaps and are not renumbered.
-          items:
-            type: object
-            additionalProperties: false
-            required: [number]
-            properties:
-              number: { type: integer, minimum: 1, maximum: 255 }
-              powerW: { type: integer, format: int64 }
-              currentMa: { type: integer, format: int64 }
-              voltageMv: { type: integer, format: int64 }
-        battery:
-          type: object
-          additionalProperties: false
-          properties:
-            stateOfChargePermille: { type: integer, minimum: 0, maximum: 1000 }
-            voltageMv: { type: integer, format: int64 }
-            currentMa: { type: integer, format: int64 }
-            temperatureMillicelsius: { type: integer, format: int64 }
+          items: { $ref: "#/components/schemas/IngestTracker" }
+        battery: { $ref: "#/components/schemas/IngestBatteryValues" }
         extra:
           type: object
           maxProperties: 32
-          description: "Values PVLog has no member for, by a name the logger chooses from lower-case letters, digits, dot, hyphen and underscore. Each becomes the measurement channel inv.<serial>.x.<name> with the unit it states. A value that contradicts the channel's unit is left out and named in rejected."
+          description: "Values PVLog has no member for, by a name the logger chooses from lower-case letters, digits, dot, hyphen and underscore. Each becomes the measurement channel inv.<serial>.x.<name>, meter.<serial>.x.<name>, battery.<serial>.x.<name> or sensor.<serial>.x.<name> with the unit it states. A value that contradicts the channel's unit is left out and named in rejected."
           additionalProperties:
             type: object
             additionalProperties: false
@@ -5663,6 +6290,7 @@ components:
         [
           id,
           deviceSerial,
+          kind,
           state,
           trackers,
           channelCount,
@@ -5672,9 +6300,15 @@ components:
       properties:
         id: { $ref: "#/components/schemas/UuidV7" }
         deviceSerial: { type: string }
+        kind: { $ref: "#/components/schemas/IngestDeviceKind" }
+        manufacturer: { type: [string, "null"] }
         reportedName: { type: [string, "null"] }
         model: { type: [string, "null"] }
         firmware: { type: [string, "null"] }
+        role:
+          allOf: [{ $ref: "#/components/schemas/IngestMeterRole" }]
+          description: Meter role reported for a meter device.
+        capacityWh: { type: [integer, "null"], format: int64 }
         state: { type: string, enum: [open, dismissed] }
         trackers:
           type: array
@@ -5687,38 +6321,43 @@ components:
         lastSeenAtEpochMillis: { type: integer, format: int64 }
     DiscoveryAdoption:
       type: object
-      required: [strings]
       properties:
         name:
           type: [string, "null"]
           maxLength: 120
-          description: Name of the inverter. The reported name, or else the serial, when absent.
+          description: Name of the adopted device. The reported name, or else the serial, when absent.
         strings:
           type: array
-          minItems: 1
+          default: []
           maxItems: 255
+          description: Optional PV strings to create when adopting an inverter. Several parallel strings may share one tracker; no module data or capacity is required.
           items:
             type: object
-            required: [capacityWatts]
             properties:
               tracker:
                 type: [integer, "null"]
                 minimum: 1
                 maximum: 255
-                description: Tracker whose channels the string receives. It must be a tracker the device has a channel for, and may be named once. A string without a tracker receives no channels.
+                description: Tracker the string is connected to. It must be a tracker the device has a channel for; several strings may share one.
               name: { type: [string, "null"], maxLength: 120 }
               capacityWatts:
-                type: integer
+                type: [integer, "null"]
                 minimum: 1
-                description: Installed capacity of the string in watts peak. Module details can be added later.
+                description: Optional legacy installed capacity of the string in watts peak.
               orientationDegrees:
                 { type: [integer, "null"], minimum: 0, maximum: 359 }
               tiltDegrees: { type: [integer, "null"], minimum: 0, maximum: 90 }
     AdoptedEquipment:
       type: object
-      required: [inverterId, strings, boundChannels]
+      required: [equipmentId, kind, strings, boundChannels]
       properties:
-        inverterId: { $ref: "#/components/schemas/UuidV7" }
+        equipmentId: { $ref: "#/components/schemas/UuidV7" }
+        kind: { $ref: "#/components/schemas/IngestDeviceKind" }
+        inverterId:
+          oneOf:
+            - $ref: "#/components/schemas/UuidV7"
+            - type: "null"
+          description: Identifier of the created inverter, when the adopted device is an inverter.
         strings:
           type: array
           items:
@@ -5775,7 +6414,7 @@ components:
       properties:
         targetKind:
           type: string
-          enum: [unassigned, plant, inverter, string]
+          enum: [unassigned, plant, inverter, tracker, meter, battery, sensor, string]
         targetId:
           oneOf:
             - $ref: "#/components/schemas/UuidV7"
@@ -5943,11 +6582,22 @@ components:
           { type: [integer, "null"], format: int64, readOnly: true }
     RetentionBackupSettings:
       type: object
-      required: [readingRetentionDays, automaticBackupsEnabled, backupSchedule]
+      required:
+        [
+          readingRetentionDays,
+          automaticBackupsEnabled,
+          backupFrequency,
+          backupTime,
+          backupWeekday,
+          backupDayOfMonth,
+        ]
       properties:
         readingRetentionDays: { type: integer, minimum: 1, maximum: 3650 }
         automaticBackupsEnabled: { type: boolean }
-        backupSchedule: { type: string, example: "0 2 * * *" }
+        backupFrequency: { type: string, enum: [daily, weekly, monthly] }
+        backupTime: { type: string, pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$", example: "02:00" }
+        backupWeekday: { type: integer, minimum: 1, maximum: 7 }
+        backupDayOfMonth: { type: integer, minimum: 1, maximum: 28 }
         lastBackupAtEpochMillis:
           { type: [integer, "null"], format: int64, readOnly: true }
         lastBackupBytes:
@@ -6797,6 +7447,10 @@ components:
         endEpochMillis: { type: integer, format: int64 }
         sourceReferences: { type: array, items: { type: string } }
         reasonCode: { type: [string, "null"] }
+        generationPowerWatts:
+          type: integer
+          format: int64
+          description: Original generation power of the flagged reading, when available.
     AnalysisExportRequest:
       type: object
       additionalProperties: false
@@ -6874,6 +7528,18 @@ components:
         statusIntervalSeconds: { type: integer, minimum: 30, maximum: 86400 }
         dataState: { $ref: "#/components/schemas/DataState" }
         visibility: { type: string }
+        locationLabel: { type: [string, "null"] }
+        countryCode:
+          type: [string, "null"]
+          description: ISO 3166-1 alpha-2 code of the country the system stands in.
+        trackerCount:
+          type: integer
+          minimum: 0
+          description: Trackers of all inverters.
+        dataSourceNames:
+          type: array
+          description: Names of the connected data sources in alphabetical order.
+          items: { type: string }
     ReportingStatistics:
       type: object
       additionalProperties: false
@@ -6898,6 +7564,14 @@ components:
           { type: [integer, "null"], format: int64 }
         lastObservationAtEpochMillis: { type: [integer, "null"], format: int64 }
         coverageBasisPoints: { type: integer, minimum: 0, maximum: 10000 }
+        firstMeasuredDate:
+          type: [string, "null"]
+          format: date
+          description: First local date that reports a value. Dates before 1990 stem from a device clock that was never set and are left out.
+        lastMeasuredDate:
+          type: [string, "null"]
+          format: date
+          description: Last local date that reports a value.
         monthly:
           type: array
           items: { $ref: "#/components/schemas/MonthlyProduction" }
@@ -6925,6 +7599,14 @@ components:
           type: integer
           minimum: 0
           description: Days of the month whose value is a daily summary the source supplied rather than computed from interval readings.
+        measuredDays:
+          type: integer
+          minimum: 0
+          description: Days of the month that report a value, computed or supplied.
+        peakGenerationPowerWatts:
+          type: [integer, "null"]
+          format: int64
+          description: Highest generation power of the month, when a day reports one.
     YearlyProduction:
       type: object
       additionalProperties: false
@@ -6934,6 +7616,11 @@ components:
         generationEnergyWh: { type: [integer, "null"], format: int64 }
         consumptionEnergyWh: { type: [integer, "null"], format: int64 }
         suppliedDays: { type: integer, minimum: 0 }
+        measuredDays:
+          type: integer
+          minimum: 0
+          description: Days of the year that report a value, computed or supplied.
+        peakGenerationPowerWatts: { type: [integer, "null"], format: int64 }
     DailySummaryInput:
       type: object
       additionalProperties: false
@@ -7035,7 +7722,29 @@ components:
         systemId: { $ref: "#/components/schemas/UuidV7" }
         seasons:
           type: array
+          description: The seasons summed over all years.
           items: { $ref: "#/components/schemas/SeasonProduction" }
+        firstMeasuredDate:
+          type: [string, "null"]
+          format: date
+          description: First local date that reports generated energy.
+        lastMeasuredDate:
+          type: [string, "null"]
+          format: date
+          description: Last local date that reports generated energy.
+        months:
+          type: array
+          description: Every measured calendar month in chronological order.
+          items: { $ref: "#/components/schemas/SeasonalMonth" }
+    SeasonalMonth:
+      type: object
+      additionalProperties: false
+      required: [year, month, generationEnergyWh, measuredDays]
+      properties:
+        year: { type: integer }
+        month: { type: integer, minimum: 1, maximum: 12 }
+        generationEnergyWh: { type: integer, format: int64 }
+        measuredDays: { type: integer, minimum: 1 }
     SeasonProduction:
       type: object
       additionalProperties: false

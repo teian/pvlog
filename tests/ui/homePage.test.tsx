@@ -66,7 +66,7 @@ describe("HomePage", () => {
       "All Systems",
     );
     expect(
-      await screen.findByText("Live data received 0 seconds ago."),
+      await screen.findByText("Live data, last reading 0 seconds ago."),
     ).toBeVisible();
 
     await i18n.changeLanguage("de");

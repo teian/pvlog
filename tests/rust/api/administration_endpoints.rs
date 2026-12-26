@@ -7,10 +7,10 @@ use axum::{
     http::{Method, Request, StatusCode},
 };
 use pvlog_api::{
-    AccountSummary, AdministrationApiError, AdministrationApiUseCases, BackupResult,
-    ConnectionTestResult, EmailEncryption, EmailNotificationSettings, ModernRequestAuthorizer,
-    RequestAuthorizationError, RequestPrincipal, RetentionBackupSettings, WeatherFeedSettings,
-    administration_router,
+    AccountSummary, AdministrationApiError, AdministrationApiUseCases, BackupFrequency,
+    BackupResult, ConnectionTestResult, EmailEncryption, EmailNotificationSettings,
+    ModernRequestAuthorizer, RequestAuthorizationError, RequestPrincipal, RetentionBackupSettings,
+    WeatherFeedSettings, administration_router,
 };
 use pvlog_domain::{AccountId, Permission, PrincipalId, SystemId, UserId};
 use tower::ServiceExt as _;
@@ -138,7 +138,10 @@ fn retention() -> RetentionBackupSettings {
     RetentionBackupSettings {
         reading_retention_days: 365,
         automatic_backups_enabled: false,
-        backup_schedule: "0 2 * * *".to_owned(),
+        backup_frequency: BackupFrequency::Daily,
+        backup_time: "02:00".to_owned(),
+        backup_weekday: 1,
+        backup_day_of_month: 1,
         last_backup_at_epoch_millis: None,
         last_backup_bytes: None,
         updated_at_epoch_millis: None,

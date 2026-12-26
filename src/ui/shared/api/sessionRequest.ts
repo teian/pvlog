@@ -50,15 +50,58 @@ export async function sessionJsonRequest(
 ): Promise<unknown> {
   const headers = new Headers(init?.headers);
   headers.set("content-type", "application/json");
-  if (!["GET", "HEAD", "OPTIONS"].includes(init?.method ?? "GET")) {
+  const stateChanging = !["GET", "HEAD", "OPTIONS"].includes(
+    init?.method ?? "GET",
+  );
+  if (stateChanging) {
     const token = csrfToken();
     if (token) headers.set("x-csrf-token", token);
   }
-  const response = await fetch(path, {
+  let response = await fetch(path, {
     credentials: "same-origin",
     ...init,
     headers,
   });
+  if (
+    stateChanging &&
+    response.status === 401 &&
+    (init?.body == null || typeof init.body === "string")
+  ) {
+    const problem: unknown = await response
+      .clone()
+      .json()
+      .catch(() => null);
+    // This rejection comes from authentication middleware, before the
+    // requested mutation has run. A changed CSRF proof makes one retry safe.
+    if (
+      problem &&
+      typeof problem === "object" &&
+      "title" in problem &&
+      problem.title === "authentication_failed"
+    ) {
+      const session = await fetch("/api/v1/session", {
+        credentials: "same-origin",
+        cache: "no-store",
+        signal: init?.signal ?? null,
+      }).catch(() => null);
+      const refreshed = session?.ok
+        ? session.headers.get("x-csrf-token")
+        : null;
+      if (
+        session?.ok &&
+        refreshed &&
+        refreshed !== headers.get("x-csrf-token")
+      ) {
+        rememberCsrfToken(session);
+        headers.set("x-csrf-token", refreshed);
+        response = await fetch(path, {
+          credentials: "same-origin",
+          ...init,
+          headers,
+        });
+      }
+    }
+  }
   if (!response.ok) throw await requestError(response);
   rememberCsrfToken(response);
   return response.status === 204 ? null : response.json();

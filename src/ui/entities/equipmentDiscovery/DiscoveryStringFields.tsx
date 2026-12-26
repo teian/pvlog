@@ -1,12 +1,9 @@
-import {
-  capacityWatts,
-  type StringDraft,
-} from "@/entities/equipmentDiscovery/adoptionDraft";
+import type { StringDraft } from "@/entities/equipmentDiscovery/adoptionDraft";
 import { Field, FieldLabel, Input } from "@/shared/components";
 import { useId } from "react";
 import { useTranslation } from "react-i18next";
 
-/** Asks for the name and capacity of one string of an adoption. @param props - The string, whether a missing capacity is to be marked, and the change callback. @returns One row with the DC input, a name field and a capacity field. */
+/** Asks for the optional name and capacity of one string of an adoption. @param props - The string, whether a missing name is to be marked, and the change callback. @returns One row with the DC input, an optional name field and an optional capacity field. */
 export function DiscoveryStringFields({
   string,
   showInvalid,
@@ -30,6 +27,7 @@ export function DiscoveryStringFields({
           {t("discovery.stringName")}
         </FieldLabel>
         <Input
+          aria-invalid={showInvalid && string.name.trim() === ""}
           id={`${id}-name`}
           onChange={(event) => {
             onChange({ name: event.target.value });
@@ -42,12 +40,12 @@ export function DiscoveryStringFields({
           {t("discovery.capacity")}
         </FieldLabel>
         <Input
-          aria-invalid={showInvalid && capacityWatts(string.capacity) === null}
           id={`${id}-capacity`}
           inputMode="decimal"
           onChange={(event) => {
             onChange({ capacity: event.target.value });
           }}
+          placeholder={t("systemManagement.wizard.missing")}
           value={string.capacity}
         />
       </Field>

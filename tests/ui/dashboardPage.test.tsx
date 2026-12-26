@@ -45,9 +45,7 @@ describe("DashboardPage", () => {
     );
     expect(await screen.findByText("Live data is stale")).toBeVisible();
     expect(
-      screen.getByText(
-        "Last data arrived 120 seconds ago; live values are withheld.",
-      ),
+      screen.getByText("Last reading 2 minutes ago; live values are withheld."),
     ).toBeVisible();
     expect(screen.getByText("Low generation")).toBeVisible();
   });

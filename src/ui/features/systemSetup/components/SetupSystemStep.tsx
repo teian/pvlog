@@ -9,24 +9,26 @@ import {
   Field,
   FieldDescription,
   FieldError,
-  FieldGroup,
+  FieldGrid,
   FieldLabel,
   Input,
 } from "@/shared/components";
 import { useState, type SyntheticEvent } from "react";
 import { useTranslation } from "react-i18next";
 
-/** First setup step: the system itself, where only the name is required. @param props - Draft, change and submit callbacks, and the state of the creation request. @returns A form whose rarely needed fields sit behind one disclosure. */
+/** First setup step: the system itself, where only the name is required. @param props - Draft, cancel, change and submit callbacks, and the state of the creation request. @returns The form for the system itself. */
 export function SetupSystemStep({
   draft,
   pending,
   errorMessage,
+  onCancel,
   onChange,
   onSubmit,
 }: {
   draft: SetupSystemDraft;
   pending: boolean;
   errorMessage: string | null;
+  onCancel: () => void;
   onChange: (next: Partial<SetupSystemDraft>) => void;
   onSubmit: () => void;
 }) {
@@ -42,7 +44,7 @@ export function SetupSystemStep({
   }
   return (
     <form className="flex flex-col gap-6" noValidate onSubmit={submit}>
-      <FieldGroup>
+      <FieldGrid columns={3}>
         <Field data-invalid={invalid("name")}>
           <FieldLabel htmlFor="setup-name">{t("setup.system.name")}</FieldLabel>
           <Input
@@ -92,86 +94,85 @@ export function SetupSystemStep({
             <FieldError>{t("setup.system.capacityInvalid")}</FieldError>
           ) : null}
         </Field>
-      </FieldGroup>
-      <details className="rounded-md border p-4">
-        <summary className="cursor-pointer text-sm font-semibold">
-          {t("setup.system.moreOptions")}
-        </summary>
-        <FieldGroup className="mt-4">
-          <Field>
-            <FieldLabel htmlFor="setup-timezone">
-              {t("setup.system.timezone")}
-            </FieldLabel>
-            <Input
-              aria-describedby="setup-timezone-hint"
-              id="setup-timezone"
-              onChange={(event) => {
-                onChange({ timezone: event.target.value });
-              }}
-              placeholder={t("setup.system.timezonePlaceholder")}
-              value={draft.timezone}
-            />
-            <FieldDescription id="setup-timezone-hint">
-              {t("setup.system.timezoneHint")}
-            </FieldDescription>
-          </Field>
-          <Field data-invalid={invalid("statusInterval")}>
-            <FieldLabel htmlFor="setup-interval">
-              {t("setup.system.statusInterval")}
-            </FieldLabel>
-            <Input
-              aria-describedby="setup-interval-hint"
-              aria-invalid={invalid("statusInterval")}
-              id="setup-interval"
-              inputMode="numeric"
-              onChange={(event) => {
-                onChange({ statusIntervalSeconds: event.target.value });
-              }}
-              placeholder="300"
-              value={draft.statusIntervalSeconds}
-            />
-            <FieldDescription id="setup-interval-hint">
-              {t("setup.system.statusIntervalHint")}
-            </FieldDescription>
-            {invalid("statusInterval") ? (
-              <FieldError>{t("setup.system.statusIntervalInvalid")}</FieldError>
-            ) : null}
-          </Field>
-          <Field>
-            <FieldLabel htmlFor="setup-commissioning">
-              {t("setup.system.commissioningDate")}
-            </FieldLabel>
-            <Input
-              id="setup-commissioning"
-              onChange={(event) => {
-                onChange({ commissioningDate: event.target.value });
-              }}
-              type="date"
-              value={draft.commissioningDate}
-            />
-          </Field>
-          <Field>
-            <FieldLabel htmlFor="setup-description">
-              {t("setup.system.description")}
-            </FieldLabel>
-            <Input
-              id="setup-description"
-              onChange={(event) => {
-                onChange({ description: event.target.value });
-              }}
-              value={draft.description}
-            />
-          </Field>
-        </FieldGroup>
-      </details>
+
+        <Field>
+          <FieldLabel htmlFor="setup-timezone">
+            {t("setup.system.timezone")}
+          </FieldLabel>
+          <Input
+            aria-describedby="setup-timezone-hint"
+            id="setup-timezone"
+            onChange={(event) => {
+              onChange({ timezone: event.target.value });
+            }}
+            placeholder={t("setup.system.timezonePlaceholder")}
+            value={draft.timezone}
+          />
+          <FieldDescription id="setup-timezone-hint">
+            {t("setup.system.timezoneHint")}
+          </FieldDescription>
+        </Field>
+        <Field data-invalid={invalid("statusInterval")}>
+          <FieldLabel htmlFor="setup-interval">
+            {t("setup.system.statusInterval")}
+          </FieldLabel>
+          <Input
+            aria-describedby="setup-interval-hint"
+            aria-invalid={invalid("statusInterval")}
+            id="setup-interval"
+            inputMode="numeric"
+            onChange={(event) => {
+              onChange({ statusIntervalSeconds: event.target.value });
+            }}
+            placeholder="300"
+            value={draft.statusIntervalSeconds}
+          />
+          <FieldDescription id="setup-interval-hint">
+            {t("setup.system.statusIntervalHint")}
+          </FieldDescription>
+          {invalid("statusInterval") ? (
+            <FieldError>{t("setup.system.statusIntervalInvalid")}</FieldError>
+          ) : null}
+        </Field>
+        <Field>
+          <FieldLabel htmlFor="setup-commissioning">
+            {t("setup.system.commissioningDate")}
+          </FieldLabel>
+          <Input
+            id="setup-commissioning"
+            onChange={(event) => {
+              onChange({ commissioningDate: event.target.value });
+            }}
+            type="date"
+            value={draft.commissioningDate}
+          />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor="setup-description">
+            {t("setup.system.description")}
+          </FieldLabel>
+          <Input
+            id="setup-description"
+            onChange={(event) => {
+              onChange({ description: event.target.value });
+            }}
+            value={draft.description}
+          />
+        </Field>
+      </FieldGrid>
       {errorMessage ? (
         <p className="text-sm text-destructive" role="alert">
           {errorMessage}
         </p>
       ) : null}
-      <Button className="self-start" disabled={pending} type="submit">
-        {pending ? t("setup.system.creating") : t("setup.system.create")}
-      </Button>
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button onClick={onCancel} type="button" variant="outline">
+          {t("setup.cancel")}
+        </Button>
+        <Button disabled={pending} type="submit">
+          {pending ? t("setup.system.creating") : t("setup.system.create")}
+        </Button>
+      </div>
     </form>
   );
 }

@@ -1,4 +1,133 @@
 {
+  "plantData": {
+    "highestInterval": "Highest interval value",
+    "allInverters": "Entire system (all inverters)",
+    "period": {
+      "day": "Day",
+      "week": "Week",
+      "month": "Month",
+      "year": "Year"
+    },
+    "current": {
+      "day": "Today",
+      "week": "This week",
+      "month": "This month",
+      "year": "This year"
+    },
+    "subtitle": {
+      "week": "Monday to Sunday",
+      "month": "Energy generated per day",
+      "year": "Energy generated per month"
+    },
+    "change": {
+      "day": "Versus previous day",
+      "week": "Versus previous week",
+      "month": "Versus previous month",
+      "year": "Versus previous year"
+    },
+    "compare": {
+      "day": "Compare to previous day",
+      "week": "Compare to previous week",
+      "month": "Compare to previous month",
+      "year": "Compare to previous year"
+    },
+    "totalYield": "Total yield",
+    "toLastReading": "Through the latest reading",
+    "inPeriod": "In the displayed period",
+    "highest": "Highest measured value",
+    "averagePower": "Average power",
+    "averageMonth": "Average per month",
+    "averageDay": "Average per day",
+    "bestMonth": "Best month",
+    "bestDay": "Best day",
+    "buckets_one": "{{count}} measured interval",
+    "buckets_other": "{{count}} measured intervals",
+    "previousValue": "{{value}} kWh previously",
+    "lastReading": "Latest reading {{time}}",
+    "power": "Power",
+    "powerAxis": "Power (W)",
+    "energyAxis": "Energy (kWh)",
+    "cumulative": "Cumulative energy",
+    "cumulativeAxis": "Cumulative energy (kWh)",
+    "previous": "Previous period",
+    "time": "Time",
+    "showWeather": "Show weather",
+    "chartHint": "Power on left · Cumulative energy on right",
+    "drillHint": "Select a bar to see its history.",
+    "noWeather": "No weather data for this period",
+    "share": "Share",
+    "total": "Total",
+    "additional": "Additional measurements",
+    "additionalDescription": "View consumption, grid, battery and environment measurements.",
+    "averageReference": "Average: {{value}} W",
+    "previousSoFar": {
+      "day": "{{value}} kWh by the same time",
+      "week": "{{value}} kWh on the same weekdays",
+      "month": "{{value}} kWh on the same days",
+      "year": "{{value}} kWh in the same months"
+    },
+    "breakdownBasis": "calculated from the DC power of the MPPT inputs"
+  },
+  "fleet": {
+    "events": "Events",
+    "noEvents": "No device events in the selected range.",
+    "inverterBreakdown": "Yield by inverter",
+    "period": {
+      "day": "Today",
+      "week": "7 days",
+      "month": "Month",
+      "year": "Year"
+    },
+    "otherMetrics": "Additional current measurements",
+    "settingsDescription": "Manage your system and its data sources.",
+    "previous": "Previous period",
+    "next": "Next period",
+    "quality": "Measurement overview",
+    "date": "Date",
+    "trackers": "MPPT inputs",
+    "mppt": "MPPT measurements",
+    "latest": "Latest reading",
+    "title": "Generation overview",
+    "description": "Generated energy by system",
+    "energy": "Generated energy",
+    "partial": "Partial sum: readings are missing for part of the period. Missing values do not count as zero.",
+    "current": "Current data",
+    "systems": "My systems ({{count}})",
+    "details": "Details",
+    "power": "Current power",
+    "noEnergy": "No readings in the chosen period",
+    "partialShort": "Partial sum, data is missing",
+    "allSystems": "All active systems",
+    "noLivePower": "No recent data",
+    "livePower": "Live · {{live}} of {{count}} systems",
+    "activeSystems_one": "{{count}} active system",
+    "activeSystems_other": "{{count}} active systems",
+    "dataStates": "{{stale}} outdated · {{none}} without data",
+    "furtherSystems_one": "{{count}} further system",
+    "furtherSystems_other": "{{count}} further systems",
+    "chart": {
+      "day": "Yield today",
+      "week": "Yield of the last 7 days",
+      "month": "Yield in the current month",
+      "year": "Monthly yields in the current year"
+    },
+    "energyIn": {
+      "day": "Yield today",
+      "week": "Yield 7 days",
+      "month": "Yield in the month",
+      "year": "Yield in the year"
+    },
+    "systemsDescription": "Power, yield and last reading of the active systems",
+    "detailsOf": "Details of {{name}}",
+    "status": {
+      "complete": "All systems deliver current readings.",
+      "stale_one": "{{count}} system delivers no recent data.",
+      "stale_other": "{{count}} systems deliver no recent data.",
+      "none_one": "{{count}} system has no readings yet.",
+      "none_other": "{{count}} systems have no readings yet.",
+      "consequence": "Power and yield are incomplete accordingly."
+    }
+  },
   "bootstrap": {
     "failure": "PVLog could not load its runtime configuration."
   },
@@ -67,7 +196,11 @@
     "sendRecovery": "Send recovery link",
     "signOut": "Sign out",
     "signIn": "Sign in",
-    "signInWith": "Sign in with {{name}}"
+    "signInWith": "Sign in with {{name}}",
+    "passkeySignIn": "Sign in with passkey",
+    "passkeyFailed": "Passkey sign-in failed. Check the email address and try again.",
+    "passkeyUnsupported": "This browser does not support passkeys.",
+    "passkeyEmailRequired": "Enter your email address first."
   },
   "charts": {
     "actualResolution": {
@@ -88,8 +221,8 @@
       "grid": "Grid"
     },
     "compareToggle": "Compare to previous period",
-    "description": "Inspect measured production and operating data across bounded time ranges.",
-    "comparisonSummary": "Previous period averaged {{average}} {{unit}} ({{delta}}% vs current).",
+    "description": "How much energy has your system generated?",
+    "comparisonSummary": "Previous period averaged {{average}} {{unit}} ({{delta}} vs current).",
     "export": {
       "csv": "Export CSV",
       "errorDescription": "The chart export could not be completed.",
@@ -137,7 +270,7 @@
       "year": "Year"
     },
     "resolutionLabel": "Resolution",
-    "resolutionSummary": "Resolution: {{resolution}} · Coverage: {{coverage}}%",
+    "resolutionSummary": "Resolution: {{resolution}} · Coverage: {{coverage}}",
     "summary": "{{count}} points, ranging from {{minimum}} {{unit}} to {{maximum}} {{unit}}, averaging {{average}} {{unit}}.",
     "table": {
       "caption": "Accessible data table for the selected chart series.",
@@ -145,18 +278,26 @@
       "correctedNo": "No",
       "correctedYes": "Yes",
       "coverage": "Coverage",
-      "coveragePercent": "{{value}}%",
       "gapRange": "{{kind}}: {{start}} – {{end}}",
       "gapsHeading": "{{count}} gap(s) in this range",
       "timestamp": "Timestamp",
       "value": "Value"
     },
-    "title": "Historical charts",
+    "title": "System data",
     "view": {
       "chart": "Chart",
       "table": "Table"
     },
-    "viewLabel": "Chart view"
+    "viewLabel": "Chart view",
+    "summaryStats": {
+      "minimum": "Minimum",
+      "average": "Average",
+      "maximum": "Maximum",
+      "points": "Points",
+      "status": "Status",
+      "loading": "Loading…",
+      "unavailable": "No data"
+    }
   },
   "dashboard": {
     "accepted": "{{count}} accepted today",
@@ -167,7 +308,7 @@
     },
     "alertsDescription": "Recent alert state changes.",
     "alertsTitle": "Recent alerts",
-    "coverageDescription": "{{value}}% of expected intervals are available.",
+    "coverageDescription": "{{value}} of expected intervals are available.",
     "coverageLabel": "Data coverage",
     "coverageTitle": "Data coverage",
     "fault": "Fault",
@@ -177,20 +318,27 @@
       "battery": "Battery",
       "consumption": "Consumption",
       "generation": "Generation",
-      "grid": "Grid"
+      "grid": "Grid",
+      "generationDetail": "Live output",
+      "consumptionDetail": "Current load",
+      "gridDetail": "Import / export",
+      "batteryDetail": "State of charge"
     },
-    "live": "Live data received {{age}} seconds ago.",
+    "live": "Live data, last reading {{age}}.",
     "loadErrorDescription": "The operational projection could not be loaded.",
     "loadErrorTitle": "Dashboard unavailable",
     "noAlerts": "No recent alerts.",
     "rejected": "{{count}} rejected today",
-    "stale": "Last data arrived {{age}} seconds ago; live values are withheld.",
+    "stale": "Last reading {{age}}; live values are withheld.",
     "staleDescription": "Check the data source and ingestion health before acting on these values.",
     "staleTitle": "Live data is stale",
     "systemSummary_one": "{{count}} system · Today · {{date}}",
     "systemSummary_other": "{{count}} systems · Today · {{date}}",
     "title": "All Systems",
-    "unavailable": "Unavailable"
+    "unavailable": "Unavailable",
+    "kpiSummaryTitle": "Yield at a glance",
+    "acceptedLabel": "Accepted today",
+    "rejectedLabel": "Rejected today"
   },
   "dataQuality": {
     "correction": {
@@ -226,13 +374,20 @@
     "table": {
       "kind": "Kind",
       "noReason": "None reported",
-      "noSources": "None reported",
       "range": "Range",
       "rangeValue": "{{start}} – {{end}}",
       "reason": "Reason",
-      "sources": "Sources"
+      "sources": "Sources",
+      "unknownSource": "Unknown data source"
     },
-    "title": "Data quality"
+    "title": "Data quality",
+    "description": "Recognize measurement gaps and review suspicious values.",
+    "paging": {
+      "label": "Pages of findings",
+      "position": "Page {{page}} of {{pages}}",
+      "previous": "Back",
+      "next": "Next"
+    }
   },
   "errors": {
     "boundaryDescription": "Reload the page or return later.",
@@ -251,39 +406,150 @@
     "period": "Period",
     "generation": "Generation",
     "consumption": "Consumption",
-    "coverage": "Coverage",
+    "coverage": "Coverage by days",
     "systemSelector": {
       "label": "System",
       "placeholder": "Select a system",
       "archived": "{{name}} (archived)"
     },
     "systems": {
-      "title": "All Systems",
-      "description": "Systems available to your account",
+      "title": "Systems",
+      "description": "Master data, equipment and data sources of your PV systems",
       "cardTitle": "PV systems",
       "name": "System",
       "capacity": "Installed capacity",
       "equipment": "Equipment",
-      "equipmentValue": "{{inverters}} inverter · {{strings}} strings",
+      "dataSource": "Data source",
       "status": "Status",
-      "add": "Add system"
+      "actions": "Actions",
+      "add": "Add system",
+      "search": "Search systems",
+      "filter": "Filter by status",
+      "sort": "Sort",
+      "allStatuses": "All statuses",
+      "sortBy": {
+        "name": "Name A–Z",
+        "capacity": "Capacity, descending",
+        "status": "Status"
+      },
+      "shown_one": "{{shown}} of {{count}} system",
+      "shown_other": "{{shown}} of {{count}} systems",
+      "noMatch": "No systems match the selection.",
+      "reset": "Reset selection",
+      "lifecycleSummary": "{{active}} active · {{archived}} archived",
+      "inverters_one": "{{count}} inverter",
+      "inverters_other": "{{count}} inverters",
+      "trackers_one": "{{count}} MPPT input",
+      "trackers_other": "{{count}} MPPT inputs",
+      "strings_one": "{{count}} string",
+      "strings_other": "{{count}} strings",
+      "noTrackers": "No MPPT inputs or strings entered",
+      "noSource": "No data source",
+      "lastReading": "Last reading: {{time}}",
+      "summary": {
+        "active": "active systems",
+        "capacity": "installed",
+        "inverters": "inverters",
+        "attention": "to check"
+      },
+      "attention": {
+        "title": "Setup and data reception",
+        "description": "Active systems that still need attention",
+        "allCurrent": "All active systems deliver current data.",
+        "noSource": {
+          "label": "Setup incomplete",
+          "hint": "Connect a data source to receive readings.",
+          "action": "Set up",
+          "actionLabel": "Set up {{name}}"
+        },
+        "stale": {
+          "hint": "Last reading: {{time}}. Check the connection of the data source.",
+          "action": "Check",
+          "actionLabel": "Check {{name}}"
+        },
+        "none": {
+          "hint": "Check the connection so that the first readings arrive.",
+          "action": "Check",
+          "actionLabel": "Check {{name}}"
+        }
+      }
     },
     "statistics": {
       "title": "Statistics",
-      "description": "Lifetime and monthly production totals",
-      "totalGeneration": "Total generation",
-      "totalConsumption": "Total consumption",
+      "description": "Generation, consumption and development of your system over time",
+      "summary": "Generation and consumption",
+      "totalGeneration": "Generated energy",
+      "totalConsumption": "Consumed energy",
       "peak": "Peak power",
       "coverage": "Data coverage",
-      "monthly": "Monthly production",
-      "monthlyDescription": "Stored account rollups, shown without estimated replacement values."
+      "compare": "Compare generation with prior year",
+      "change": "{{change}} against the same period of the prior year",
+      "noPriorYear": "No comparable value in the prior year",
+      "inPeriod": "In the chosen period",
+      "noConsumption": "Consumption is not measured",
+      "measuredConsumption": "Measured consumption",
+      "peakDetail": "Highest recorded value",
+      "coverageDetail": "{{measured}} of {{expected}} days recorded",
+      "priorYear": "Generation in the prior year",
+      "balancePerYear": "Energy balance per year",
+      "balancePerMonth": "Monthly energy balance",
+      "chartDescription": "Measured energy per period",
+      "chartCompared": "With the generation in the same months of the prior year",
+      "valuesPerYear": "Yearly values",
+      "valuesPerMonth": "Monthly values",
+      "yearsDescription": "Generated energy per calendar year",
+      "runningMark": "{{year}} *",
+      "runningNote": "* Running year",
+      "bestYear": "Completed year with the highest yield",
+      "bestYearEnergy": "{{energy}} of generated energy",
+      "csv": {
+        "export": "Export CSV",
+        "file": "statistics",
+        "generation": "Generation (kWh)",
+        "consumption": "Consumption (kWh)",
+        "peak": "Peak power (kW)",
+        "coverage": "Coverage (%)"
+      },
+      "notes": {
+        "title": "About the statistics",
+        "coverage": "Data coverage is the share of days with a value among all days since the first value of the system. Days of planned downtime count as missing. Missing values are shown as “—” and not as zero.",
+        "running": "The running year and the running month hold data up to the last measured day. The comparison with the prior year covers only months measured in both years, and the running month up to the same day."
+      }
     },
     "seasonal": {
-      "title": "Seasonal",
-      "description": "Production patterns across meteorological seasons",
-      "cardTitle": "Seasonal production",
-      "cardDescription": "Calculated from daily summaries across all available years.",
-      "days": "{{count}} measured days · {{average}} daily average",
+      "title": "Seasons",
+      "description": "How the PV yield changes over the year",
+      "cardTitle": "Seasonal generation",
+      "rangeDescription": "{{range}} · meteorological seasons",
+      "modeLabel": "Yield presentation",
+      "mode": {
+        "average": "Average per measured day",
+        "total": "Total yield"
+      },
+      "secondary": {
+        "average": "{{energy}} per day",
+        "total": "{{energy}} in total"
+      },
+      "bestSeason": "Season with the highest yield",
+      "bestMonth": "Month with the highest yield",
+      "perDay": "{{energy}} per measured day",
+      "chartTitle": {
+        "average": "Average daily yield per month",
+        "total": "Total yield per month"
+      },
+      "chartNote": {
+        "average": "The bar height takes the number of measured days into account.",
+        "total": "For the total, measuring periods of different length influence the bar height."
+      },
+      "tableDescription": {
+        "average": "Average daily yield per season",
+        "total": "Total yield per season"
+      },
+      "notes": {
+        "title": "How are the seasons calculated?",
+        "seasons": "Meteorological seasons: winter (December to February), spring (March to May), summer (June to August), autumn (September to November). In the comparison by year, December counts towards the winter of the same calendar year.",
+        "average": "The average is the sum of the recorded daily yields divided by the number of measured days. Missing days do not count as zero."
+      },
       "seasons": {
         "winter": "Winter",
         "spring": "Spring",
@@ -293,20 +559,56 @@
     },
     "weather": {
       "title": "Weather",
-      "description": "Predicted weather and its derived power yield",
-      "cardTitle": "Latest weather forecast",
-      "noAttribution": "No provider attribution available",
-      "noForecast": "No weather forecast has been ingested for this system yet.",
+      "description": "Weather forecast and expected PV yield at the location of the system",
+      "issuedAt": "Forecast of {{time}}",
+      "noAttribution": "No provider stated",
+      "noForecastTitle": "No weather forecast available",
+      "noForecast": "No weather forecast has been read for this system yet. Check the location of the system and the weather data source.",
+      "checkLocation": "Check location",
+      "days": "The next days",
+      "daysDescription": "Choose a day to see its hours.",
+      "totalPredicted_one": "Expected yield ({{count}} day)",
+      "totalPredicted_other": "Expected yield ({{count}} days)",
+      "hours": "Hours of {{day}}",
+      "hoursDescription": "Hourly forecast in the timezone of the system",
+      "time": "Time",
+      "maximum": "Maximum {{value}}",
       "irradiance": "Irradiance",
       "temperature": "Temperature",
       "clouds": "Cloud cover",
-      "predicted": "Predicted energy"
+      "predicted": "Expected yield",
+      "cloudSummary": "{{condition}} · {{share}} clouds",
+      "condition": {
+        "sunny": "Sunny",
+        "partlyCloudy": "Partly cloudy",
+        "cloudy": "Mostly cloudy",
+        "overcast": "Overcast",
+        "unknown": "Not stated"
+      },
+      "openForecast": "Open yield forecast",
+      "notes": {
+        "title": "About the weather data",
+        "condition": "The condition of a day is derived from the mean cloud cover in daylight. The forecast holds no information about precipitation.",
+        "energy": "The expected yield takes irradiance, temperature and the capacity of the system into account. It is an estimate and can differ from the measured yield."
+      }
     },
     "lifecycle": {
       "active": "Active",
       "archived": "Archived",
       "disabled": "Disabled"
-    }
+    },
+    "allYears": "All years",
+    "year": "Year",
+    "total": "Total",
+    "running": "{{period}} (running)",
+    "measuredDaysLabel": "Measured days",
+    "measuredDays_one": "{{value}} measured day",
+    "measuredDays_other": "{{value}} measured days",
+    "ofDays": "{{measured}} of {{expected}}",
+    "yearRange": "{{from}}–{{to}}, all available years",
+    "calendarYear": "Calendar year {{year}}",
+    "runningYear": "{{year}}, running year",
+    "yearComparison": "Comparison by year"
   },
   "nav": {
     "administration": "Administration",
@@ -327,16 +629,27 @@
     "title": "Administration",
     "description": "System configuration for the pvlog platform",
     "unavailableTitle": "Information unavailable",
-    "restricted": "Your current role does not permit viewing this account data.",
+    "restricted": "Your current role does not permit viewing this section.",
+    "noAccount": "These details belong to an account. No account is active in your session.",
+    "loadError": "The details could not be loaded. Try again later.",
+    "sectionDescriptions": {
+      "users": "Who can access PVLog and which permissions they have.",
+      "data-sources": "Weather feed and authentication connectors of the instance.",
+      "alert-rules": "Conditions that raise a system alert.",
+      "notifications": "Email delivery and webhook targets for alerts.",
+      "retention-backup": "Retention period, backups and operational state.",
+      "system-logs": "Configuration changes and system events."
+    },
     "save": "Save settings",
     "users": {
-      "title": "Users & Roles",
-      "description": "Who can access pvlog and what they can do.",
+      "title": "Users",
+      "description": "Who can access PVLog and what they can do.",
+      "count_one": "{{count}} user",
+      "count_other": "{{count}} users",
       "invite": "Invite User",
       "closeInvite": "Close invitation dialog",
       "selectRole": "Assign role",
       "roleLabel": "Role",
-      "instanceAdministrator": "Admin",
       "deleteLabel": "Delete {{displayName}}",
       "deleteTitle": "Delete user?",
       "deleteDescription": "Delete {{displayName}} from this pvlog instance. Last-administrator and ownership safeguards still apply.",
@@ -352,6 +665,18 @@
         "active": "Active",
         "disabled": "Disabled",
         "deleted": "Deleted"
+      },
+      "roles": {
+        "InstanceAdministrator": "Admin",
+        "AccountOwner": "Owner",
+        "AccountAdministrator": "Administrator",
+        "Manager": "Manager",
+        "Contributor": "Contributor",
+        "Operator": "Operator",
+        "Analyst": "Analyst",
+        "Viewer": "Viewer",
+        "Auditor": "Auditor",
+        "Uploader": "Data source"
       }
     },
     "weatherFeed": {
@@ -400,7 +725,19 @@
         "battery_below": "Trigger when battery level falls below the configured threshold.",
         "extended_below": "Trigger after an extended period below the threshold.",
         "extended_above": "Trigger after an extended period above the threshold."
-      }
+      },
+      "createTitle": "Add alert rule",
+      "createDescription": "Create a new alert rule for a system.",
+      "name": "Name",
+      "kind": "Kind",
+      "threshold": "Threshold",
+      "system": "System",
+      "create": "Create alert rule",
+      "created": "Alert rule was created.",
+      "createError": "The alert rule could not be created.",
+      "deleteLabel": "Delete {{name}}",
+      "updated": "Alert rule was updated.",
+      "activeCount": "{{active}} of {{total}} active"
     },
     "notifications": {
       "title": "Notification targets",
@@ -412,15 +749,71 @@
         "pending_verification": "Pending verification",
         "active": "Active",
         "disabled": "Disabled"
-      }
+      },
+      "create": "Add webhook",
+      "endpoint": "Webhook endpoint",
+      "eventsLabel": "Events",
+      "created": "Webhook target was created and awaits verification.",
+      "createError": "The webhook target could not be created.",
+      "deleteLabel": "Delete {{endpoint}}",
+      "deleteError": "The webhook target could not be deleted.",
+      "challenge": "Verification pending · challenge: {{challenge}}",
+      "verify": "Verify",
+      "verifyError": "The webhook target could not be verified.",
+      "count_one": "{{count}} target",
+      "count_other": "{{count}} targets"
     },
     "retention": {
       "title": "Data Retention & Backup",
       "description": "How long readings are kept, and how the system is backed up.",
-      "days": "Reading retention period (days)",
-      "schedule": "Backup schedule (cron)",
-      "automatic": "Enable automatic backups",
-      "runBackup": "Run Backup Now"
+      "days": "Reading retention period",
+      "schedule": "Backup schedule",
+      "automatic": "Automatic backups",
+      "runBackup": "Run Backup Now",
+      "summaryDisabled": "Automatic backups are disabled.",
+      "summaryDaily": "Daily at {{time}}",
+      "summaryWeekly": "Every {{weekday}} at {{time}}",
+      "summaryMonthly": "On day {{day}} of every month at {{time}}",
+      "weekdays": {
+        "1": "Monday",
+        "2": "Tuesday",
+        "3": "Wednesday",
+        "4": "Thursday",
+        "5": "Friday",
+        "6": "Saturday",
+        "7": "Sunday"
+      },
+      "neverBackedUp": "Not yet",
+      "noBackup": "No backup yet",
+      "backupSize": "{{size}} total · last backup",
+      "localOnly": "Stored encrypted, local only",
+      "daysCount": "{{count}} days",
+      "daysHint": "Older readings are removed automatically after expiry. System configuration and tariffs are kept.",
+      "dayChoices": {
+        "90": "3 months",
+        "180": "6 months",
+        "365": "1 year",
+        "730": "2 years"
+      },
+      "lastBackup": "Last backup",
+      "frequency": "Frequency",
+      "frequencyLabel": "Automatic backup frequency",
+      "frequencies": {
+        "daily": "Daily",
+        "weekly": "Weekly",
+        "monthly": "Monthly"
+      },
+      "weekday": "Weekday",
+      "dayOfMonth": "Day of month",
+      "time": "Time",
+      "nextBackup": "Next backup",
+      "nextBackupDetail": "at {{time}} · then {{frequency}}",
+      "neverSaved": "Not saved yet",
+      "lastChanged": "Last changed: {{date}}",
+      "manualBackups": "Manual",
+      "saved": "Retention and backup settings saved.",
+      "saveError": "The settings could not be saved.",
+      "backupStarted": "Backup was started."
     },
     "identities": {
       "title": "Linked identities",
@@ -501,20 +894,160 @@
         "system": "System",
         "api_credential": "API key",
         "external_identity": "External identity",
-        "observation": "Observation"
+        "observation": "Observation",
+        "data_source": "Data source"
       },
       "actions": {
-        "account_api_key_list": "View API keys",
         "account_api_key_issue": "Create API key",
+        "account_api_key_issued": "API key created",
+        "account_api_key_list": "View API keys",
         "account_api_key_revoke": "Revoke API key",
+        "account_api_key_revoked": "API key revoked",
+        "administration_accounts_list": "View accounts",
+        "administration_backup_run": "Start backup",
         "administration_email_read": "View email settings",
+        "administration_email_test": "Test email delivery",
+        "administration_email_update": "Change email settings",
         "administration_retention_read": "View retention settings",
+        "administration_retention_update": "Change retention settings",
         "administration_weather_read": "View weather settings",
+        "administration_weather_test": "Test weather feed",
+        "administration_weather_update": "Change weather settings",
+        "alert_create": "Create alert rule",
+        "alert_delete": "Delete alert rule",
+        "alert_event_list": "View alert events",
+        "alert_list": "View alert rules",
+        "alert_update": "Change alert rule",
+        "analytics_read": "View analytics",
+        "audit_list": "View audit log",
         "connector_list": "View authentication connectors",
-        "instance_role_list": "View instance roles",
+        "external_identity_linked": "External identity linked",
+        "external_identity_login": "Sign-in with external identity",
+        "external_identity_provisioned": "User created from external identity",
+        "external_identity_unlinked": "External identity unlinked",
+        "forecast_settings_read": "View forecast settings",
+        "forecast_settings_update": "Change forecast settings",
+        "history_imports_commit": "Import historical data",
+        "history_imports_dry_run": "Check import of historical data",
+        "history_imports_list": "View imports",
+        "history_imports_read": "View import",
+        "instance_role_assign": "Assign instance role",
         "instance_role_assignment_list": "View instance role assignments",
-        "user_list": "View users"
-      }
+        "instance_role_list": "View instance roles",
+        "role_assign": "Assign role",
+        "role_assignment_list": "View role assignments",
+        "role_create": "Create role",
+        "role_delete": "Delete role",
+        "role_list": "View roles",
+        "role_revoke": "Revoke role",
+        "role_update": "Change role",
+        "seasonal_read": "View seasonal report",
+        "statistics_read": "View statistics",
+        "system_archive": "Archive system",
+        "system_archived": "System archived",
+        "system_capacity_updated": "System capacity changed",
+        "system_channel_aggregates": "View measurement channel values",
+        "system_channel_bind": "Assign measurement channel",
+        "system_channel_list": "View measurement channels",
+        "system_channel_remove": "Remove measurement channel",
+        "system_channel_updated": "Measurement channel changed",
+        "system_create": "Create system",
+        "system_created": "System created",
+        "system_data_source_create": "Create data source",
+        "system_data_source_created": "Data source created",
+        "system_data_source_credential_regenerate": "Renew API key of data source",
+        "system_data_source_credential_regenerated": "API key of data source renewed",
+        "system_data_source_delete": "Delete data source",
+        "system_data_source_deleted": "Data source deleted",
+        "system_data_source_list": "View data sources",
+        "system_data_source_read": "View data source",
+        "system_data_source_rename": "Rename data source",
+        "system_data_source_renamed": "Data source renamed",
+        "system_data_source_test_reading_send": "Send test reading",
+        "system_data_source_test_reading_sent": "Test reading sent",
+        "system_delete": "Delete system",
+        "system_deleted": "System deleted",
+        "system_device_schema_delete": "Delete device schema",
+        "system_device_schema_list": "View device schemas",
+        "system_device_schema_read": "View device schema",
+        "system_device_schema_save": "Save device schema",
+        "system_discovery_adopt": "Adopt discovered device",
+        "system_discovery_dismiss": "Dismiss discovered device",
+        "system_discovery_list": "View discovered devices",
+        "system_discovery_reset": "Reset device discovery",
+        "system_equipment_create": "Add device",
+        "system_equipment_delete": "Delete device",
+        "system_equipment_list": "View devices",
+        "system_equipment_update": "Change device",
+        "system_equipment_updated": "Devices changed",
+        "system_first_data_read": "View first reading status",
+        "system_inverter_create": "Add inverter",
+        "system_inverter_delete": "Delete inverter",
+        "system_inverter_list": "View inverters",
+        "system_inverter_update": "Change inverter",
+        "system_inverter_updated": "Inverter changed",
+        "system_range_summary": "View period summary",
+        "system_read": "View system",
+        "system_restore": "Restore system",
+        "system_restored": "System restored",
+        "system_settings_updated": "System settings changed",
+        "system_setup_status_read": "View setup status",
+        "system_sharing_read": "View sharing",
+        "system_sharing_update": "Change sharing",
+        "system_string_breakdown": "View string breakdown",
+        "system_tariff_create": "Create tariff",
+        "system_tariff_delete": "Delete tariff",
+        "system_tariff_list": "View tariffs",
+        "system_tariff_update": "Change tariff",
+        "system_tariff_updated": "Tariff changed",
+        "system_test_readings_delete": "Delete test readings",
+        "system_update": "Change system",
+        "system_updated": "System changed",
+        "system_weather_composition": "View weather composition",
+        "telemetry_correct": "Correct reading",
+        "telemetry_daily_summary_read": "View daily values",
+        "telemetry_daily_summary_supply": "Supply daily values",
+        "telemetry_delete": "Delete reading",
+        "telemetry_device_events_list": "View device events",
+        "telemetry_device_events_list_for_inverter": "View inverter events",
+        "telemetry_device_events_store": "Supply device events",
+        "telemetry_energy_samples_list": "View energy samples",
+        "telemetry_ingest": "Supply reading",
+        "telemetry_ingest_batch": "Supply readings",
+        "telemetry_ingest_bulk": "Supply readings in bulk",
+        "telemetry_ingest_state": "View upload state",
+        "telemetry_ingested": "Reading received",
+        "user_activate": "Activate user",
+        "user_create": "Create user",
+        "user_delete": "Delete user",
+        "user_disable": "Disable user",
+        "user_invite": "Invite user",
+        "user_list": "View users",
+        "user_password_initialize": "Set up password",
+        "user_unlock": "Unlock user",
+        "weather_forecast_read": "View weather forecast",
+        "webhook_attempt_list": "View delivery attempts",
+        "webhook_create": "Add webhook",
+        "webhook_delete": "Delete webhook",
+        "webhook_list": "View webhooks",
+        "webhook_replay": "Deliver webhook again",
+        "webhook_verify": "Verify webhook"
+      },
+      "search": "Search logs",
+      "searchPlaceholder": "Search logs …",
+      "actorFilter": "Filter by actor",
+      "allActors": "All actors",
+      "clearFilters": "Reset filters",
+      "outcomeFilter": "Filter by outcome",
+      "allOutcomes": "All",
+      "total": "Total",
+      "succeeded": "Succeeded",
+      "attention": "Attention",
+      "noMatches": "No audit events match this filter.",
+      "eventCount_one": "{{count}} event",
+      "eventCount_other": "{{count}} events",
+      "shownCount": "{{shown}} of {{total}} events",
+      "readOnly": "Read-only"
     },
     "operations": {
       "title": "Operations",
@@ -553,16 +1086,12 @@
     }
   },
   "forecasting": {
-    "notAvailable": "Not available",
     "notAvailableReason": "Not available: {{reason}}",
     "capacityKwp": "{{included}} of {{total}} kWp",
     "coverage": "Coverage",
-    "energyKwh": "{{value}} kWh",
     "exportCsv": "Export CSV",
     "exportJson": "Export JSON",
     "interval": "Interval",
-    "percent": "{{value}}%",
-    "powerKw": "{{value}} kW",
     "freshness": {
       "fresh": "Fresh forecast",
       "stale": "Stale forecast",
@@ -571,7 +1100,8 @@
     "page": {
       "description": "Review weather-based potential generation and compare it with measured output.",
       "tab": "Forecast",
-      "title": "PV yield forecasting"
+      "title": "PV yield forecasting",
+      "overview": "Overview"
     },
     "view": {
       "chart": "Chart",
@@ -582,8 +1112,8 @@
       "central": "Most likely power",
       "configuration": "Configuration version",
       "description": "Potential generation based on predicted weather; this is modeled data, not a measurement.",
-      "emptyDescription": "No modeled points exist for the selected horizon.",
-      "emptyTitle": "No forecast available",
+      "emptyDescription": "The yield is calculated as soon as there is a weather forecast for the location.",
+      "emptyTitle": "No forecast yet",
       "energy": "Potential energy",
       "errorDescription": "Actual telemetry remains available while the weather or calculation service recovers.",
       "errorTitle": "Forecast temporarily unavailable",
@@ -591,15 +1121,16 @@
       "issued": "Issued at",
       "lower": "Lower uncertainty bound",
       "model": "Calculation model",
-      "partialDescription": "Values may cover only part of the configured nameplate capacity or use an older weather run. Capacity and freshness are shown below.",
-      "partialTitle": "Partial or stale modeled result",
+      "partialDescription": "The values cover only part of the installed capacity or are based on an older weather forecast.",
+      "partialTitle": "Forecast incomplete or outdated",
       "peak": "Peak modeled power",
       "provider": "Weather attribution",
       "tableCaption": "Forward forecast values with uncertainty and coverage",
       "textSummary": "The current forecast models {{energy}} kWh and a peak of {{peak}} kW using weather attributed to {{attribution}}.",
       "title": "Forward power forecast",
       "uncertainty": "Uncertainty range",
-      "upper": "Upper uncertainty bound"
+      "upper": "Upper uncertainty bound",
+      "missingInputs": "The calculation still needs:"
     },
     "performance": {
       "actual": "Actual generation",
@@ -625,7 +1156,7 @@
     },
     "completeness": {
       "actionRequired": "Configuration required",
-      "capacity": "{{included}} of {{total}} kWp included ({{percent}}%)",
+      "capacity": "{{included}} of {{total}} kWp included ({{percent}})",
       "configureEquipment": "Open system and string configuration",
       "description": "Checks location, module, orientation, capacity, and modeling inputs for the effective period.",
       "errorDescription": "Readiness details are temporarily unavailable.",
@@ -687,7 +1218,8 @@
       "deleteInverter": "Delete inverter {{number}}",
       "deleteShading": "Delete shading period",
       "deleteString": "Delete string {{name}}",
-      "search": "Search"
+      "search": "Search",
+      "deleteTracker": "Delete MPPT {{number}}"
     },
     "orientation": {
       "east": "East",
@@ -745,7 +1277,20 @@
       "strings": "PV strings",
       "stringsDescription": "Assign module groups, orientation, and detailed parameters to each inverter.",
       "temperatureCoefficient": "Temperature coefficient (%/°C)",
-      "tilt": "Tilt (°)"
+      "tilt": "Tilt (°)",
+      "missing": "Not specified",
+      "capacityUnknown": "Capacity missing",
+      "tracker": "MPPT input",
+      "noTracker": "No MPPT input",
+      "moduleManufacturer": "Module manufacturer",
+      "trackers": "MPPT inputs",
+      "trackersDescription": "Strings and measurement channels can refer to them.",
+      "noTrackers": "No MPPT inputs entered yet.",
+      "trackerNumber": "MPPT number",
+      "addTracker": "Add MPPT input",
+      "noStrings": "No PV string configured. You can add one now or later.",
+      "effectiveFrom": "Effective from",
+      "effectiveTo": "Effective to"
     }
   },
   "account": {
@@ -779,7 +1324,54 @@
       "saving": "Saving…",
       "title": "Personal details"
     },
-    "title": "Account"
+    "title": "Account",
+    "tabs": {
+      "label": "Account sections",
+      "profile": "Profile & Security",
+      "passkeys": "Passkeys",
+      "apiKeys": "API keys"
+    },
+    "language": {
+      "label": "Language",
+      "description": "Applies at once and on this device only."
+    },
+    "passkeys": {
+      "title": "Registered passkeys",
+      "description": "Devices you can use to sign in without a password.",
+      "count_one": "{{count}} passkey",
+      "count_other": "{{count}} passkeys",
+      "empty": "No passkeys registered yet. Add a device to replace password sign-in.",
+      "loadError": "The passkeys could not be loaded.",
+      "platform": "Device-bound · Face ID / Touch ID",
+      "securityKey": "Security key · USB / NFC",
+      "registered": "Registered {{date}}",
+      "lastUsed": "Last used {{date}}",
+      "neverUsed": "Not used yet",
+      "remove": "Remove passkey {{name}}",
+      "removed": "Passkey \"{{name}}\" was removed.",
+      "removeError": "The passkey could not be removed.",
+      "addTitle": "Add passkey",
+      "addDescription": "Register this device or a security key with fingerprint, face recognition, or device PIN.",
+      "deviceName": "Device name",
+      "deviceNamePlaceholder": "e.g. work laptop",
+      "deviceNameRequired": "Enter a name for this device.",
+      "register": "Register passkey",
+      "registeredMessage": "Passkey \"{{name}}\" was registered.",
+      "registerError": "Registration was cancelled or rejected.",
+      "unsupported": "This browser does not support passkeys.",
+      "preferenceTitle": "Preferred sign-in",
+      "preferenceDescription": "Choose how you sign in to pvlog.",
+      "preference": {
+        "passkey": "Passkey only",
+        "both": "Passkey + password",
+        "password": "Password only"
+      },
+      "savePreference": "Save sign-in preference",
+      "preferenceSaved": "Sign-in preference saved.",
+      "preferenceError": "Register a passkey before turning off password sign-in.",
+      "howItWorksTitle": "How it works",
+      "howItWorks": "A passkey replaces the password with a key on your device. The private key never leaves the device."
+    }
   },
   "accountApiKeys": {
     "active": "Active",
@@ -856,13 +1448,16 @@
       "link": "Manage in the data source",
       "unknownSource": "Data source",
       "unknownSystem": "unknown"
-    }
+    },
+    "activeCount": "Active · {{count}}"
   },
   "system": {
     "tabs": {
-      "charts": "Charts",
+      "charts": "System data",
       "dataQuality": "Data quality",
-      "settings": "Settings"
+      "settings": "Settings",
+      "inverters": "Inverters",
+      "invertersDescription": "Device data, AC output and MPPT inputs of the system."
     },
     "tabsLabel": "System sections",
     "noSystem": {
@@ -894,13 +1489,22 @@
   },
   "setup": {
     "title": "Set up a system",
+    "equipment": {
+      "manual": "Enter inverters manually",
+      "auto": "Detect automatically on data reception",
+      "manualDescription": "Enter device details, MPPT numbers and optional string configuration.",
+      "autoDescription": "Inverters and MPPT inputs are detected when the first readings arrive.",
+      "finish": "Open system"
+    },
     "steps": {
+      "equipment": "Inverters",
       "label": "Setup steps",
       "system": "System",
       "dataSource": "Data source",
       "verify": "First data"
     },
     "descriptions": {
+      "equipment": "Configure inverters and other devices. Measurements are transmitted using the API.",
       "system": "Only the name is required. Everything else can be added now or later.",
       "dataSource": "Choose the logger that will send this system's readings. PVLog then shows everything it needs.",
       "verify": "PVLog waits for the first reading from your data source."
@@ -928,7 +1532,7 @@
         "unavailable": "The system could not be created right now. Try again in a moment.",
         "fields": {
           "name_required": "Enter a name for the system.",
-          "timezone_required": "Choose a timezone under “More options”.",
+          "timezone_required": "Enter a timezone.",
           "timezone_unknown": "The timezone is not a known IANA timezone such as Europe/Berlin.",
           "coordinates_incomplete": "The location is incomplete. Choose it again from the suggestions.",
           "latitude_out_of_range": "The location's latitude is out of range. Choose it again from the suggestions.",
@@ -996,10 +1600,13 @@
         "unassigned_channels_other": "{{count}} measurement channels deliver values but are not assigned to any equipment.",
         "equipment_missing": "Add inverters and strings for per-string charts and a more precise forecast.",
         "tariff_missing": "Add a tariff to see earnings and savings.",
-        "forecast_inputs_missing": "The forecast needs a location and the installed capacity or strings.",
+        "forecast_inputs_missing": "The forecast still needs details about the location or the strings. The forecast page names them.",
         "forecast_readiness_unknown": "Whether a forecast is possible could not be determined."
       }
-    }
+    },
+    "description": "Create a PV system and enter its devices.",
+    "back": "Back to the systems",
+    "cancel": "Cancel"
   },
   "dataSources": {
     "name": "Name of the data source",
@@ -1018,7 +1625,7 @@
     "profiles": {
       "smalog": {
         "name": "smalog",
-        "description": "The SMA inverter logger. Sends every inverter, tracker and battery value and its stored history."
+        "description": "The SMA inverter logger. Sends every inverter, MPPT and battery value and its stored history."
       },
       "sbfspot": {
         "name": "SBFspot",
@@ -1163,6 +1770,10 @@
       "sharing": {
         "title": "Sharing",
         "description": "Who can see this system, and the public link."
+      },
+      "device-schemas": {
+        "title": "Device schemas",
+        "description": "Model schemas with measurement channel mappings and technical defaults, provided by PVLog or customized for this system."
       }
     },
     "general": {
@@ -1187,7 +1798,8 @@
       "delete": "Delete system",
       "deleteTitle": "Delete this system?",
       "deleteDescription": "“{{name}}” and all its readings, equipment and data sources are removed permanently. This cannot be undone.",
-      "deleteConfirm": "Delete system permanently"
+      "deleteConfirm": "Delete system permanently",
+      "authenticationRequired": "Your session could not be verified. Sign in again and repeat the action."
     }
   },
   "equipment": {
@@ -1209,16 +1821,44 @@
     },
     "issues": {
       "inverterName": "The name for inverter {{inverter}} is missing.",
-      "strings": "Inverter {{inverter}} requires at least one PV string.",
       "stringName": "The name for string {{string}} of inverter {{inverter}} is missing.",
-      "moduleCount": "String {{string}} of inverter {{inverter}} needs at least one module.",
-      "modulePower": "String {{string}} of inverter {{inverter}} needs a module power above zero.",
-      "shading": "Check the shading of string {{string}} of inverter {{inverter}}: times as HH:MM, the end after the start, and a share between 0 and 100 %."
+      "tracker": "Check MPPT number {{string}} of inverter {{inverter}}: enter a number between 1 and 255.",
+      "moduleCount": "String {{string}} of inverter {{inverter}} has module count {{count}}; omit it or enter a positive number.",
+      "modulePower": "String {{string}} of inverter {{inverter}} has module power {{count}}; omit it or enter a positive number.",
+      "shading": "Check the shading of string {{string}} of inverter {{inverter}}: times as HH:MM, the end after the start, and a share between 0 and 100 %.",
+      "equipmentName": "The name for device {{equipment}} is missing.",
+      "capacity": "Device {{equipment}} has a negative capacity; enter a positive number or leave it empty.",
+      "meterRole": "Device {{equipment}} is not a meter and cannot have a meter role."
     },
     "errors": {
       "save": "The equipment could not be saved completely. Check the entries and try again.",
       "loadTitle": "Equipment could not be loaded",
       "loadDescription": "Reload the page, or try again in a moment."
+    },
+    "devices": {
+      "kind": "Device kind",
+      "number": "Device {{number}}",
+      "name": "Device name",
+      "serial": "Serial / source identifier",
+      "manufacturer": "Manufacturer",
+      "model": "Model",
+      "meterRole": "Meter role",
+      "capacityWh": "Battery capacity (Wh)",
+      "capacityMissing": "Capacity missing – battery state of charge can still be read, capacity is shown as unknown.",
+      "add": "Add meter, battery or sensor",
+      "delete": "Delete device {{number}}"
+    },
+    "kinds": {
+      "inverter": "Inverter",
+      "meter": "Meter",
+      "battery": "Battery",
+      "sensor": "Sensor"
+    },
+    "roles": {
+      "grid": "Grid",
+      "consumption": "Consumption",
+      "production": "Production",
+      "submeter": "Submeter"
     }
   },
   "channels": {
@@ -1241,7 +1881,11 @@
       "unassigned": "Not assigned",
       "plant": "The whole system",
       "inverter": "Inverter {{name}}",
-      "string": "String {{name}}"
+      "string": "{{name}} (string)",
+      "tracker": "MPPT {{number}} of {{name}}",
+      "meter": "Meter {{name}}",
+      "battery": "Battery {{name}}",
+      "sensor": "Sensor {{name}}"
     },
     "columns": {
       "channel": "Measurement channel",
@@ -1267,11 +1911,22 @@
       "loadTitle": "Measurement channels could not be loaded",
       "loadDescription": "Reload the page, or try again in a moment.",
       "save": "The change could not be saved. Try again in a moment."
+    },
+    "states": {
+      "0": "Off",
+      "1": "Sleeping",
+      "2": "Starting",
+      "3": "Running",
+      "4": "Limited",
+      "5": "Standby",
+      "6": "Fault",
+      "7": "Test",
+      "8": "Unknown"
     }
   },
   "discovery": {
     "title": "Discovered equipment",
-    "description": "A data source reports devices that are not part of this system yet. Adopt a device to create its inverter and strings and to assign its measurement channels.",
+    "description": "A data source reports devices that are not part of this system yet. Adopt a device to create its equipment and assign its measurement channels.",
     "inverterTitle": "Inverter {{serial}}",
     "serial": "Serial number",
     "model": "Model",
@@ -1295,7 +1950,18 @@
     "error": "The change could not be saved. Try again in a moment.",
     "dismissedTitle": "Dismissed devices",
     "dismissedItem": "{{name}} was dismissed and is not proposed any more.",
-    "proposeAgain": "Propose again"
+    "proposeAgain": "Propose again",
+    "kind": "Device kind",
+    "manufacturer": "Manufacturer",
+    "role": "Role",
+    "capacityWh": "Capacity (Wh)",
+    "deviceTitle": "{{kind}} {{serial}}",
+    "deviceName": {
+      "inverter": "Inverter name",
+      "meter": "Meter name",
+      "battery": "Battery name",
+      "sensor": "Sensor name"
+    }
   },
   "tariffs": {
     "name": "Name",
@@ -1362,6 +2028,243 @@
       "loadTitle": "Sharing settings could not be loaded",
       "loadDescription": "Reload the page, or try again in a moment.",
       "save": "The sharing settings could not be changed. Try again in a moment."
+    }
+  },
+  "tabsDesign": {
+    "acDescription": "Grid-side measurements of the inverter",
+    "acEnergy": "AC energy",
+    "acPeak": "Peak AC power",
+    "acPower": "AC power",
+    "acTitle": "AC side / grid",
+    "action": "Action",
+    "advanced": "Advanced settings",
+    "allIssues": "All issues",
+    "assignedPower": "Assigned module capacity",
+    "assignedStrings_one": "{{count}} string",
+    "assignedStrings_other": "{{count}} strings",
+    "assignmentDescription": "Inverters are matched by their device identity. MPPT inputs and strings are recorded separately.",
+    "assignmentTitle": "Equipment assignment",
+    "current": "Current",
+    "dcCurrent": "DC current",
+    "dcPower": "DC power",
+    "dcVoltage": "DC voltage",
+    "deviceTemperature": "Device temperature",
+    "expectedPower": "Expected power",
+    "feedInTime": "Feed-in time",
+    "flaggedReadings": "Flagged readings",
+    "forecastDaySummary": "Daily yield {{energy}} kWh · Peak power {{peak}} kW",
+    "forecastHorizon": "{{from}} – {{to}}",
+    "frequency": "Grid frequency",
+    "gapDetail": "Missing measurement intervals",
+    "hardwareDescription": "Inverter operating data",
+    "hideHourly": "Hide hourly values",
+    "hourlyForecast": "Hourly forecast",
+    "inverterYield": "Yield of this inverter",
+    "issueCount_one": "{{value}} issue",
+    "issueCount_other": "{{value}} issues",
+    "lastMonth": "Last 30 days",
+    "lastWeek": "Last 7 days",
+    "measurementTime": "Measurement time",
+    "measurementsRecorded": "Recorded measurements",
+    "missingIntervals_one": "{{value}} missing interval",
+    "missingIntervals_other": "{{value}} missing intervals",
+    "modelComparison": "Expected vs. actual yield",
+    "modelSettings": "Model and forecast settings",
+    "mpptDescription": "Direct current at the inverter input",
+    "mpptString": "MPPT / string",
+    "noIssues": "No issues",
+    "openWeather": "View weather",
+    "operatingTime": "Operating time",
+    "phase": "Phase",
+    "possibleEnergy": "Possible yield {{lower}}–{{upper}} kWh",
+    "possibleRange": "Possible range",
+    "power": "Power",
+    "qualityDescription": "Completeness and plausibility of readings",
+    "qualityTimeline": "Data quality over time",
+    "recordedIntervals": "Recorded intervals",
+    "review": "Review",
+    "reviewDetail": "Readings to review",
+    "selectReading": "Select reading",
+    "showHourly": "Show hourly values",
+    "signal": "Signal strength",
+    "systemStatus": "System status",
+    "voltage": "Voltage",
+    "wholeSystem": "Whole system",
+    "loss": {
+      "soilingBasisPoints": "Soiling (%)",
+      "shadingBasisPoints": "Shading (%)",
+      "mismatchBasisPoints": "Mismatch (%)",
+      "wiringBasisPoints": "Wiring losses (%)",
+      "unavailabilityBasisPoints": "Unavailability (%)",
+      "calibrationBasisPoints": "Calibration (%)"
+    },
+    "deviceInformation": "Device information",
+    "gridRelay": "Grid relay",
+    "relayClosed": "Connected",
+    "relayOpen": "Disconnected",
+    "eventsDescription": "Device events on the selected day",
+    "unit": "Unit",
+    "channelStatus": "Status",
+    "noMeasurements": "No readings",
+    "active": "Active",
+    "publicSystem": "Display system publicly",
+    "privateSystem": "Private systems are visible only to authorized users.",
+    "advancedSharing": "More sharing settings",
+    "feedInTariff": "Feed-in remuneration (€/kWh)",
+    "consumptionTariff": "Electricity import (€/kWh)",
+    "tariffDate": "Effective from",
+    "tariffHistory": "Tariff history and other tariffs",
+    "tariffsSaved": "Tariffs saved",
+    "saveSettings": "Save settings",
+    "transmission": "Data transmission",
+    "apiTransmission": "Automatic transmission (API)",
+    "historyTransmission": "Import historical data",
+    "loggerConnection": "Logger connection",
+    "systemLogger": "Shared by all system devices",
+    "devices": "Devices",
+    "gaps": "Measurement gaps",
+    "suspects": "Suspect readings",
+    "qualityReasons": {
+      "not_reported": "Not reported",
+      "aggregate_watermark_lag": "Delayed aggregation",
+      "counter_decreased": "Counter decreased",
+      "declared_counter_reset": "Reported counter reset",
+      "physical_limit": "Physical limit",
+      "validation_failed": "Validation failed"
+    },
+    "yield": "Yield",
+    "gridConnected": "Grid connected",
+    "gridFlow": "Grid import / export",
+    "editAssignment": "Edit assignment",
+    "battery": "Battery",
+    "lifetimeYield": "Lifetime yield",
+    "pendingDeletion": "Pending deletion",
+    "modelComparisonDescription": "Last 30 days · Actual and expected yield",
+    "modelPercent": "{{value}}",
+    "lastUpdated": "As of {{time}}",
+    "allTimes": "All times in {{timezone}}",
+    "energyOfDay": "Energy of the day"
+  },
+  "deviceSchemas": {
+    "filters": {
+      "kind": "Device kind",
+      "allKinds": "All kinds",
+      "source": "Source",
+      "allSources": "All sources",
+      "search": "Search schemas",
+      "searchPlaceholder": "Manufacturer, model or id"
+    },
+    "kinds": {
+      "inverter": "Inverter",
+      "meter": "Meter",
+      "battery": "Battery",
+      "sensor": "Sensor",
+      "solar_module": "Solar module"
+    },
+    "sources": {
+      "system": "System",
+      "user": "User"
+    },
+    "list": {
+      "count_one": "{{count}} schema",
+      "count_other": "{{count}} schemas",
+      "mappings_one": "{{count}} mapping",
+      "mappings_other": "{{count}} mappings",
+      "empty": "No schemas found",
+      "emptyHint": "Adjust the filters or create a schema for your model.",
+      "selectHint": "Select a schema to inspect its mappings."
+    },
+    "actions": {
+      "new": "New schema",
+      "newTitle": "Create schema",
+      "edit": "Edit",
+      "editTitle": "Edit schema",
+      "override": "Customize",
+      "overrideTitle": "Override system schema",
+      "delete": "Delete",
+      "deleteTitle": "Delete schema?",
+      "deleteDescription": "“{{name}}” will be deleted. If it overrode a system schema, the system version applies again.",
+      "deleteConfirm": "Delete schema",
+      "cancel": "Cancel",
+      "save": "Save",
+      "saving": "Saving…"
+    },
+    "detail": {
+      "id": "Schema ID",
+      "revision": "Revision {{revision}} · version {{version}}",
+      "aliases": "Also matches: {{aliases}}",
+      "modelAliases": "Model aliases",
+      "aliasesPlaceholder": "Comma-separated aliases",
+      "catalogEntry": "Catalog entry: {{id}}",
+      "catalogEntryId": "Catalog entry ID",
+      "description": "Description",
+      "attributes": "Technical defaults",
+      "noAttributes": "No technical defaults defined.",
+      "mappings": "Measurement channel mappings ({{count}})",
+      "noMappings": "No measurement channel mappings defined."
+    },
+    "attributes": {
+      "ratedPowerWatts": "Rated power (W)",
+      "phaseCount": "Phases",
+      "mpptCount": "MPPT inputs",
+      "capacityWh": "Capacity (Wh)",
+      "nominalVoltageMillivolts": "Nominal voltage (mV)",
+      "efficiencyBasisPoints": "Efficiency (basis points)",
+      "meterRole": "Meter role"
+    },
+    "mapping": {
+      "number": "Mapping {{number}}",
+      "removeLabel": "Remove mapping {{number}}",
+      "sourceKey": "Source key",
+      "targetKey": "Target measurement channel",
+      "displayName": "Display name",
+      "dataType": "Data type",
+      "unit": "Unit",
+      "scale": "Scale",
+      "aggregation": "Aggregation",
+      "targetKind": "Target kind",
+      "statusLabels": "Status codes",
+      "statusLabelsPlaceholder": "307=Ok=running",
+      "add": "Add mapping",
+      "hint": "Source keys use {serial}, {phase} and {tracker} placeholders. Unmapped measurement channels stay available for manual assignment."
+    },
+    "dataTypes": {
+      "integer": "Integer",
+      "decimal": "Decimal",
+      "boolean": "Boolean",
+      "counter": "Counter"
+    },
+    "aggregations": {
+      "mean": "Mean",
+      "sum": "Sum",
+      "min": "Minimum",
+      "max": "Maximum",
+      "last": "Last value",
+      "counter_delta": "Counter difference"
+    },
+    "targetKinds": {
+      "inverter": "Inverter",
+      "tracker": "MPPT input",
+      "meter": "Meter",
+      "battery": "Battery",
+      "sensor": "Sensor"
+    },
+    "states": {
+      "off": "Off",
+      "sleeping": "Sleeping",
+      "starting": "Starting",
+      "running": "Running",
+      "limited": "Limited",
+      "standby": "Standby",
+      "fault": "Fault",
+      "test": "Test",
+      "unknown": "Unknown"
+    },
+    "errors": {
+      "loadTitle": "The schemas could not be loaded",
+      "loadDescription": "Reload the page, or try again in a moment.",
+      "save": "The schema could not be saved. Check the values you entered.",
+      "delete": "The schema could not be deleted. Try again in a moment."
     }
   }
 }

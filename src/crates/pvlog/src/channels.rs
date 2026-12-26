@@ -174,8 +174,11 @@ impl ChannelApiUseCases for StorageChannelApi {
                     })
                     .collect();
                 (!buckets.is_empty()).then_some(ChannelAggregateResponse {
+                    display_name: pvlog_application::resolved_channel_name(
+                        &channel.display_name,
+                        &channel.channel_key,
+                    ),
                     channel_key: channel.channel_key,
-                    display_name: channel.display_name,
                     unit: channel.unit,
                     scale: channel.scale,
                     aggregation: channel.aggregation,
@@ -254,14 +257,20 @@ impl ChannelApiUseCases for StorageChannelApi {
 fn channel_response(channel: ChannelRecord) -> ChannelResponse {
     ChannelResponse {
         id: channel.id.as_uuid(),
+        // Names stored before the pattern was resolved on registration still
+        // hold its placeholder.
+        display_name: pvlog_application::resolved_channel_name(
+            &channel.display_name,
+            &channel.channel_key,
+        ),
         channel_key: channel.channel_key,
-        display_name: channel.display_name,
         data_type: channel.data_type,
         unit: channel.unit,
         scale: channel.scale,
         aggregation: channel.aggregation,
         target_kind: channel.target_kind,
         target_id: channel.target_id,
+        source_profile: channel.source_profile,
         discovered_at_epoch_millis: channel.discovered_at,
         last_value_at_epoch_millis: channel.last_value_at,
         last_value: channel.last_value,

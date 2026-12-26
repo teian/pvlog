@@ -8,16 +8,26 @@ import {
   TableHeader,
   TableRow,
 } from "@/shared/components";
+import {
+  formatEnergy,
+  formatInstant,
+  formatPercent,
+} from "@/shared/lib/format";
 import { useTranslation } from "react-i18next";
 
 /** Performance table properties. */
 export interface PerformanceTableProps {
   /** Active locale. */ locale: string;
   /** Aligned series. */ series: PerformanceSeries;
+  /** IANA timezone of the system. */ timezone: string;
 }
 
-/** Renders actual and modeled energy while preserving explicit unavailable values. @param props - Locale and aligned series. @returns Accessible performance table. */
-export function PerformanceTable({ locale, series }: PerformanceTableProps) {
+/** Renders actual and modeled energy while preserving explicit unavailable values. @param props - Locale, timezone and aligned series. @returns Accessible performance table. */
+export function PerformanceTable({
+  locale,
+  series,
+  timezone,
+}: PerformanceTableProps) {
   const { t } = useTranslation();
   return (
     <Table>
@@ -34,27 +44,15 @@ export function PerformanceTable({ locale, series }: PerformanceTableProps) {
         {series.points.map((point) => (
           <TableRow key={point.intervalStart}>
             <TableCell>
-              {new Intl.DateTimeFormat(locale, { dateStyle: "short" }).format(
-                point.intervalStart,
-              )}
+              {formatInstant(point.intervalStart, locale, timezone, {
+                dateStyle: "short",
+              })}
             </TableCell>
             <TableCell>
-              {point.actualEnergyWattHours === null
-                ? t("forecasting.notAvailable")
-                : t("forecasting.energyKwh", {
-                    value: (point.actualEnergyWattHours / 1000).toLocaleString(
-                      locale,
-                    ),
-                  })}
+              {formatEnergy(point.actualEnergyWattHours, locale)}
             </TableCell>
             <TableCell>
-              {point.modeledEnergyWattHours === null
-                ? t("forecasting.notAvailable")
-                : t("forecasting.energyKwh", {
-                    value: (point.modeledEnergyWattHours / 1000).toLocaleString(
-                      locale,
-                    ),
-                  })}
+              {formatEnergy(point.modeledEnergyWattHours, locale)}
             </TableCell>
             <TableCell>
               {point.ratioBasisPoints === null
@@ -63,11 +61,7 @@ export function PerformanceTable({ locale, series }: PerformanceTableProps) {
                       `forecasting.reasons.${point.unavailableReason ?? "missing_actual_telemetry"}`,
                     ),
                   })
-                : t("forecasting.percent", {
-                    value: (point.ratioBasisPoints / 100).toLocaleString(
-                      locale,
-                    ),
-                  })}
+                : formatPercent(point.ratioBasisPoints / 10_000, locale)}
             </TableCell>
           </TableRow>
         ))}

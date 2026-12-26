@@ -189,14 +189,29 @@ pub enum DeviceChannelTarget<'a> {
     Inverter { serial: &'a str },
     /// The DC input with this tracker number on the inverter with this serial.
     Tracker { serial: &'a str, tracker: u8 },
+    /// The meter or battery device with this serial.
+    Device {
+        kind: DeviceChannelKind,
+        serial: &'a str,
+    },
+}
+
+/// Non-inverter device a key of the scheme belongs to.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DeviceChannelKind {
+    Meter,
+    Battery,
+    Sensor,
 }
 
 impl<'a> DeviceChannelTarget<'a> {
-    /// Serial of the inverter the key names.
+    /// Serial of the device the key names.
     #[must_use]
     pub const fn serial(self) -> &'a str {
         match self {
-            Self::Inverter { serial } | Self::Tracker { serial, .. } => serial,
+            Self::Inverter { serial }
+            | Self::Tracker { serial, .. }
+            | Self::Device { serial, .. } => serial,
         }
     }
 }
@@ -225,18 +240,22 @@ pub struct StatusCodeLabel {
 #[serde(rename_all = "camelCase")]
 pub struct DeviceChannelKey {
     /// Key with `{serial}`, `{phase}` and `{tracker}` standing for the
-    /// inverter serial, the AC phase 1 to 3 and the tracker number 1 to 255.
+    /// device serial, the AC phase 1 to 3 and the tracker number 1 to 255.
     pub key: &'static str,
     pub value_type: ChannelValueType,
     pub unit: &'static str,
     /// Decimal places of the stored integer.
     pub scale: u8,
-    /// Equipment the channel is bound to once it is known: `inverter` or `string`.
+    /// Equipment the channel is bound to once it is known: `inverter`,
+    /// `tracker`, `meter`, `battery`, `sensor` or `string`.
     pub target_kind: &'static str,
     pub aggregation: ChannelAggregation,
     /// Meaning of the codes a status channel reports; empty for measurements.
     #[serde(skip_serializing_if = "<[StatusCodeLabel]>::is_empty")]
     pub status_labels: &'static [StatusCodeLabel],
+    /// Whether the key's status codes are labelled by the source profile or by the vendor.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status_scope: Option<&'static str>,
 }
 
 const fn device_key(
@@ -254,6 +273,7 @@ const fn device_key(
         target_kind,
         aggregation,
         status_labels: &[],
+        status_scope: None,
     }
 }
 
@@ -263,8 +283,8 @@ const STATUS_NOT_AVAILABLE: StatusCodeLabel = StatusCodeLabel {
     label: "Information not available",
 };
 
-/// SMA codes of the device status.
-const DEVICE_STATUS_LABELS: &[StatusCodeLabel] = &[
+/// SMA codes of the device status, defined by the smalog/SBFspot profiles.
+pub const DEVICE_STATUS_LABELS: &[StatusCodeLabel] = &[
     StatusCodeLabel {
         code: 35,
         label: "Fault",
@@ -284,8 +304,24 @@ const DEVICE_STATUS_LABELS: &[StatusCodeLabel] = &[
     STATUS_NOT_AVAILABLE,
 ];
 
-/// SMA codes of the grid relay state.
-const GRID_RELAY_LABELS: &[StatusCodeLabel] = &[
+/// Fronius `DeviceStatus` codes defined by the Fronius Solar API profile.
+pub const FRONIUS_STATUS_LABELS: &[StatusCodeLabel] = &[
+    StatusCodeLabel {
+        code: 7,
+        label: "Running",
+    },
+    StatusCodeLabel {
+        code: 8,
+        label: "Standby",
+    },
+    StatusCodeLabel {
+        code: 10,
+        label: "Error",
+    },
+];
+
+/// SMA codes of the grid relay state, defined by the smalog/SBFspot profiles.
+pub const GRID_RELAY_LABELS: &[StatusCodeLabel] = &[
     StatusCodeLabel {
         code: 51,
         label: "Closed",
@@ -303,7 +339,8 @@ const SBFSPOT_KEY_COUNT: usize = 15;
 /// Every key of the device key scheme the source profiles share.
 ///
 /// Values are integers in the unit the logger stores, so nothing is converted
-/// or rounded. The keys `SBFspot` does not record come last.
+/// or rounded. The keys `SBFspot` does not record come last, then the generic
+/// non-inverter and extended tracker keys.
 pub const DEVICE_CHANNEL_KEYS: &[DeviceChannelKey] = {
     use ChannelAggregation::{CounterDelta, Last, Max, Mean};
     use ChannelValueType::{Counter, Integer};
@@ -354,10 +391,12 @@ pub const DEVICE_CHANNEL_KEYS: &[DeviceChannelKey] = {
         device_key("inv.{serial}.feed_in_time", Integer, "s", "inverter", Last),
         DeviceChannelKey {
             status_labels: DEVICE_STATUS_LABELS,
+            status_scope: Some("smalog"),
             ..device_key("inv.{serial}.status", Integer, "code", "inverter", Last)
         },
         DeviceChannelKey {
             status_labels: GRID_RELAY_LABELS,
+            status_scope: Some("smalog"),
             ..device_key("inv.{serial}.grid_relay", Integer, "code", "inverter", Last)
         },
         device_key("inv.{serial}.temperature", Integer, "m°C", "inverter", Max),
@@ -419,13 +458,394 @@ pub const DEVICE_CHANNEL_KEYS: &[DeviceChannelKey] = {
             "inverter",
             Mean,
         ),
+        device_key(
+            "inv.{serial}.mppt.{tracker}.energy.lifetime",
+            Counter,
+            "Wh",
+            "tracker",
+            CounterDelta,
+        ),
+        device_key(
+            "inv.{serial}.mppt.{tracker}.temperature",
+            Integer,
+            "m°C",
+            "tracker",
+            Max,
+        ),
+        device_key(
+            "inv.{serial}.mppt.{tracker}.state",
+            Integer,
+            "state",
+            "tracker",
+            Last,
+        ),
+        device_key("inv.{serial}.state", Integer, "state", "inverter", Last),
+        device_key("meter.{serial}.role", Integer, "role", "meter", Last),
+        device_key(
+            "meter.{serial}.ac.l{phase}.power",
+            Integer,
+            "W",
+            "meter",
+            Mean,
+        ),
+        device_key(
+            "meter.{serial}.ac.l{phase}.current",
+            Integer,
+            "mA",
+            "meter",
+            Mean,
+        ),
+        device_key(
+            "meter.{serial}.ac.l{phase}.voltage",
+            Integer,
+            "mV",
+            "meter",
+            Mean,
+        ),
+        device_key("meter.{serial}.ac.power", Integer, "W", "meter", Mean),
+        device_key("meter.{serial}.ac.frequency", Integer, "mHz", "meter", Mean),
+        device_key(
+            "meter.{serial}.energy.import",
+            Counter,
+            "Wh",
+            "meter",
+            CounterDelta,
+        ),
+        device_key(
+            "meter.{serial}.energy.export",
+            Counter,
+            "Wh",
+            "meter",
+            CounterDelta,
+        ),
+        device_key(
+            "meter.{serial}.energy.consumption",
+            Counter,
+            "Wh",
+            "meter",
+            CounterDelta,
+        ),
+        device_key(
+            "meter.{serial}.energy.production",
+            Counter,
+            "Wh",
+            "meter",
+            CounterDelta,
+        ),
+        device_key("meter.{serial}.state", Integer, "state", "meter", Last),
+        device_key("meter.{serial}.status", Integer, "code", "meter", Last),
+        device_key("battery.{serial}.soc", Integer, "‰", "battery", Last),
+        device_key("battery.{serial}.soh", Integer, "‰", "battery", Last),
+        device_key("battery.{serial}.voltage", Integer, "mV", "battery", Mean),
+        device_key("battery.{serial}.current", Integer, "mA", "battery", Mean),
+        device_key("battery.{serial}.power", Integer, "W", "battery", Mean),
+        device_key(
+            "battery.{serial}.temperature",
+            Integer,
+            "m°C",
+            "battery",
+            Mean,
+        ),
+        device_key("battery.{serial}.capacity", Integer, "Wh", "battery", Last),
+        device_key(
+            "battery.{serial}.cycle_count",
+            Integer,
+            "cycles",
+            "battery",
+            Last,
+        ),
+        device_key(
+            "battery.{serial}.energy.charge",
+            Counter,
+            "Wh",
+            "battery",
+            CounterDelta,
+        ),
+        device_key(
+            "battery.{serial}.energy.discharge",
+            Counter,
+            "Wh",
+            "battery",
+            CounterDelta,
+        ),
+        device_key("battery.{serial}.state", Integer, "state", "battery", Last),
+        device_key("battery.{serial}.status", Integer, "code", "battery", Last),
+        device_key("sensor.{serial}.state", Integer, "state", "sensor", Last),
+        device_key("sensor.{serial}.status", Integer, "code", "sensor", Last),
+        device_key(
+            "battery.{serial}.energy.charge_today",
+            Integer,
+            "Wh",
+            "battery",
+            Last,
+        ),
+        device_key(
+            "battery.{serial}.energy.discharge_today",
+            Integer,
+            "Wh",
+            "battery",
+            Last,
+        ),
+        device_key("inv.{serial}.ac.power", Integer, "W", "inverter", Mean),
+        device_key("inv.{serial}.ac.apparent", Integer, "VA", "inverter", Mean),
+        device_key("inv.{serial}.ac.reactive", Integer, "var", "inverter", Mean),
+        device_key(
+            "inv.{serial}.ac.frequency",
+            Integer,
+            "mHz",
+            "inverter",
+            Mean,
+        ),
+        device_key(
+            "inv.{serial}.ac.power_factor",
+            Integer,
+            "ratio",
+            "inverter",
+            Mean,
+        ),
+        device_key(
+            "inv.{serial}.energy.import",
+            Counter,
+            "Wh",
+            "inverter",
+            CounterDelta,
+        ),
+        device_key(
+            "inv.{serial}.energy.import_today",
+            Integer,
+            "Wh",
+            "inverter",
+            Last,
+        ),
+        device_key(
+            "inv.{serial}.energy.export",
+            Counter,
+            "Wh",
+            "inverter",
+            CounterDelta,
+        ),
+        device_key(
+            "inv.{serial}.energy.export_today",
+            Integer,
+            "Wh",
+            "inverter",
+            Last,
+        ),
+        device_key(
+            "inv.{serial}.energy.consumption",
+            Counter,
+            "Wh",
+            "inverter",
+            CounterDelta,
+        ),
+        device_key(
+            "inv.{serial}.energy.consumption_today",
+            Integer,
+            "Wh",
+            "inverter",
+            Last,
+        ),
+        device_key(
+            "inv.{serial}.energy.production",
+            Counter,
+            "Wh",
+            "inverter",
+            CounterDelta,
+        ),
+        device_key(
+            "inv.{serial}.energy.production_today",
+            Integer,
+            "Wh",
+            "inverter",
+            Last,
+        ),
+        device_key("inv.{serial}.battery.soh", Integer, "‰", "inverter", Last),
+        device_key("inv.{serial}.battery.power", Integer, "W", "inverter", Mean),
+        device_key(
+            "inv.{serial}.battery.capacity",
+            Integer,
+            "Wh",
+            "inverter",
+            Last,
+        ),
+        device_key(
+            "inv.{serial}.battery.cycle_count",
+            Integer,
+            "cycles",
+            "inverter",
+            Last,
+        ),
+        device_key(
+            "inv.{serial}.battery.charge_energy",
+            Counter,
+            "Wh",
+            "inverter",
+            CounterDelta,
+        ),
+        device_key(
+            "inv.{serial}.battery.charge_energy_today",
+            Integer,
+            "Wh",
+            "inverter",
+            Last,
+        ),
+        device_key(
+            "inv.{serial}.battery.discharge_energy",
+            Counter,
+            "Wh",
+            "inverter",
+            CounterDelta,
+        ),
+        device_key(
+            "inv.{serial}.battery.discharge_energy_today",
+            Integer,
+            "Wh",
+            "inverter",
+            Last,
+        ),
+        device_key("meter.{serial}.ac.apparent", Integer, "VA", "meter", Mean),
+        device_key("meter.{serial}.ac.reactive", Integer, "var", "meter", Mean),
+        device_key(
+            "meter.{serial}.ac.power_factor",
+            Integer,
+            "ratio",
+            "meter",
+            Mean,
+        ),
+        device_key(
+            "meter.{serial}.energy.import_today",
+            Integer,
+            "Wh",
+            "meter",
+            Last,
+        ),
+        device_key(
+            "meter.{serial}.energy.export_today",
+            Integer,
+            "Wh",
+            "meter",
+            Last,
+        ),
+        device_key(
+            "meter.{serial}.energy.consumption_today",
+            Integer,
+            "Wh",
+            "meter",
+            Last,
+        ),
+        device_key(
+            "meter.{serial}.energy.production_today",
+            Integer,
+            "Wh",
+            "meter",
+            Last,
+        ),
     ]
 };
+
+/// The smalog profile's well-known keys: the smalog/SBFspot inverters keys
+/// plus grid import/export power and the attached battery values.
+pub const SMALOG_CHANNEL_KEYS: &[DeviceChannelKey] =
+    DEVICE_CHANNEL_KEYS.split_at(SBFSPOT_KEY_COUNT + 6).0;
 
 /// The part of [`DEVICE_CHANNEL_KEYS`] `SBFspot` records: no grid import and
 /// export power and no battery.
 pub const SBFSPOT_CHANNEL_KEYS: &[DeviceChannelKey] =
     DEVICE_CHANNEL_KEYS.split_at(SBFSPOT_KEY_COUNT).0;
+
+/// Keys the Fronius profile sends with Fronius-labelled status codes.
+pub const FRONIUS_CHANNEL_KEYS: &[DeviceChannelKey] = {
+    use ChannelAggregation::{CounterDelta, Last, Max, Mean};
+    use ChannelValueType::{Counter, Integer};
+    &[
+        DeviceChannelKey {
+            status_labels: FRONIUS_STATUS_LABELS,
+            status_scope: Some("fronius"),
+            ..device_key("inv.{serial}.status", Integer, "code", "inverter", Last)
+        },
+        device_key(
+            "inv.{serial}.ac.l{phase}.power",
+            Integer,
+            "W",
+            "inverter",
+            Mean,
+        ),
+        device_key(
+            "inv.{serial}.ac.l{phase}.current",
+            Integer,
+            "mA",
+            "inverter",
+            Mean,
+        ),
+        device_key(
+            "inv.{serial}.ac.l{phase}.voltage",
+            Integer,
+            "mV",
+            "inverter",
+            Mean,
+        ),
+        device_key("inv.{serial}.ac.power", Integer, "W", "inverter", Mean),
+        device_key(
+            "inv.{serial}.ac.frequency",
+            Integer,
+            "mHz",
+            "inverter",
+            Mean,
+        ),
+        device_key("inv.{serial}.energy.today", Integer, "Wh", "inverter", Last),
+        device_key(
+            "inv.{serial}.energy.lifetime",
+            Counter,
+            "Wh",
+            "inverter",
+            CounterDelta,
+        ),
+        device_key("inv.{serial}.temperature", Integer, "m°C", "inverter", Max),
+        device_key("inv.{serial}.state", Integer, "state", "inverter", Last),
+        device_key(
+            "inv.{serial}.mppt.{tracker}.power",
+            Integer,
+            "W",
+            "tracker",
+            Mean,
+        ),
+        device_key(
+            "inv.{serial}.mppt.{tracker}.current",
+            Integer,
+            "mA",
+            "tracker",
+            Mean,
+        ),
+        device_key(
+            "inv.{serial}.mppt.{tracker}.voltage",
+            Integer,
+            "mV",
+            "tracker",
+            Mean,
+        ),
+        device_key(
+            "inv.{serial}.mppt.{tracker}.energy.lifetime",
+            Counter,
+            "Wh",
+            "tracker",
+            CounterDelta,
+        ),
+        device_key(
+            "inv.{serial}.mppt.{tracker}.temperature",
+            Integer,
+            "m°C",
+            "tracker",
+            Max,
+        ),
+        device_key(
+            "inv.{serial}.mppt.{tracker}.state",
+            Integer,
+            "state",
+            "tracker",
+            Last,
+        ),
+    ]
+};
 
 /// Label of a status code reported under a key of the device key scheme.
 ///
@@ -433,7 +853,13 @@ pub const SBFSPOT_CHANNEL_KEYS: &[DeviceChannelKey] =
 /// does not know, which is then shown as the number it is.
 #[must_use]
 pub fn status_code_label(key: &str, code: i64) -> Option<&'static str> {
-    device_channel(key)?
+    let device = device_channel(key)?;
+    // Labels are resolved from the source profile that delivered the channel;
+    // a key alone cannot say whose status codes it carries.
+    if !matches!(device.definition.status_scope, Some("smalog" | "sbfspot")) {
+        return None;
+    }
+    device
         .definition
         .status_labels
         .iter()
@@ -441,15 +867,136 @@ pub fn status_code_label(key: &str, code: i64) -> Option<&'static str> {
         .map(|label| label.label)
 }
 
+/// Label of a status code using the source profile that delivered the channel.
+/// A profile with no label for the key or the code returns `None`, so an
+/// unknown code is shown as the number it is instead of another vendor's label.
+#[must_use]
+pub fn status_code_label_for_profile(
+    profile: &crate::SourceProfile,
+    key: &str,
+    code: i64,
+) -> Option<&'static str> {
+    let device = device_channel(key)?;
+    let definition = profile
+        .channel_keys
+        .iter()
+        .find(|definition| definition.key == device.definition.key)?;
+    definition
+        .status_labels
+        .iter()
+        .find(|label| label.code == code)
+        .map(|label| label.label)
+}
+
+/// Completes a schema's display name with the numbers a channel key carries.
+///
+/// A schema names all phases or trackers of a device with one pattern, such as
+/// `AC phase {phase} current`. The number comes from the key the channel is
+/// registered under. A placeholder the key has no value for is left out, so a
+/// name never shows one.
+#[must_use]
+pub fn resolved_channel_name(name: &str, key: &str) -> String {
+    if !name.contains('{') {
+        return name.to_owned();
+    }
+    let segments = key.split('.').collect::<Vec<_>>();
+    let serial = segments.get(1).copied().unwrap_or_default();
+    let tracker = segments
+        .iter()
+        .position(|segment| *segment == "mppt")
+        .and_then(|index| segments.get(index + 1).copied())
+        .unwrap_or_default();
+    let phase = segments
+        .iter()
+        .position(|segment| *segment == "ac")
+        .and_then(|index| segments.get(index + 1))
+        .and_then(|segment| segment.strip_prefix('l'))
+        .unwrap_or_default();
+    name.replace("{serial}", serial)
+        .replace("{tracker}", tracker)
+        .replace("{phase}", phase)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Resolves a key of the device key scheme shared by the source profiles.
 ///
-/// Keys are `inv.<serial>.<measurement>`. The serial consists of letters,
-/// digits, `-` and `_`; trackers are numbered 1 to 255 and phases 1 to 3.
-/// Returns `None` for any other key.
+/// Keys are `inv.<serial>.<measurement>`, `meter.<serial>.<measurement>`,
+/// `battery.<serial>.<measurement>` and `sensor.<serial>.<measurement>`. The
+/// serial consists of letters, digits, `-` and `_`; trackers are numbered 1 to
+/// 255 and phases 1 to 3. Returns `None` for any other key.
 #[must_use]
 pub fn device_channel(key: &str) -> Option<DeviceChannel<'_>> {
-    let rest = key.strip_prefix("inv.")?;
-    let (serial, measurement) = rest.split_once('.')?;
+    let (serial, target, pattern) = if let Some(rest) = key.strip_prefix("inv.") {
+        let (serial, measurement) = rest.split_once('.')?;
+        let (target, pattern) = if let Some(rest) = measurement.strip_prefix("mppt.") {
+            let (number, quantity) = rest.split_once('.')?;
+            let tracker = number.parse::<u8>().ok().filter(|number| *number > 0)?;
+            // "01" would be a second key for tracker 1.
+            if number != tracker.to_string() {
+                return None;
+            }
+            (
+                DeviceChannelTarget::Tracker { serial, tracker },
+                format!("inv.{{serial}}.mppt.{{tracker}}.{quantity}"),
+            )
+        } else {
+            let pattern = match measurement
+                .strip_prefix("ac.l")
+                .map(|rest| rest.split_once('.'))
+            {
+                Some(Some(("1" | "2" | "3", quantity))) => {
+                    format!("inv.{{serial}}.ac.l{{phase}}.{quantity}")
+                }
+                Some(_) => return None,
+                None => format!("inv.{{serial}}.{measurement}"),
+            };
+            (DeviceChannelTarget::Inverter { serial }, pattern)
+        };
+        (serial, target, pattern)
+    } else if let Some(rest) = key.strip_prefix("meter.") {
+        let (serial, measurement) = rest.split_once('.')?;
+        let pattern = match measurement
+            .strip_prefix("ac.l")
+            .map(|rest| rest.split_once('.'))
+        {
+            Some(Some(("1" | "2" | "3", quantity))) => {
+                format!("meter.{{serial}}.ac.l{{phase}}.{quantity}")
+            }
+            Some(_) => return None,
+            None => format!("meter.{{serial}}.{measurement}"),
+        };
+        (
+            serial,
+            DeviceChannelTarget::Device {
+                kind: DeviceChannelKind::Meter,
+                serial,
+            },
+            pattern,
+        )
+    } else if let Some(rest) = key.strip_prefix("battery.") {
+        let (serial, measurement) = rest.split_once('.')?;
+        (
+            serial,
+            DeviceChannelTarget::Device {
+                kind: DeviceChannelKind::Battery,
+                serial,
+            },
+            format!("battery.{{serial}}.{measurement}"),
+        )
+    } else {
+        let rest = key.strip_prefix("sensor.")?;
+        let (serial, measurement) = rest.split_once('.')?;
+        (
+            serial,
+            DeviceChannelTarget::Device {
+                kind: DeviceChannelKind::Sensor,
+                serial,
+            },
+            format!("sensor.{{serial}}.{measurement}"),
+        )
+    };
     if serial.is_empty()
         || !serial
             .bytes()
@@ -457,30 +1004,6 @@ pub fn device_channel(key: &str) -> Option<DeviceChannel<'_>> {
     {
         return None;
     }
-    let (target, pattern) = if let Some(rest) = measurement.strip_prefix("mppt.") {
-        let (number, quantity) = rest.split_once('.')?;
-        let tracker = number.parse::<u8>().ok().filter(|number| *number > 0)?;
-        // "01" would be a second key for tracker 1.
-        if number != tracker.to_string() {
-            return None;
-        }
-        (
-            DeviceChannelTarget::Tracker { serial, tracker },
-            format!("inv.{{serial}}.mppt.{{tracker}}.{quantity}"),
-        )
-    } else {
-        let pattern = match measurement
-            .strip_prefix("ac.l")
-            .map(|rest| rest.split_once('.'))
-        {
-            Some(Some(("1" | "2" | "3", quantity))) => {
-                format!("inv.{{serial}}.ac.l{{phase}}.{quantity}")
-            }
-            Some(_) => return None,
-            None => format!("inv.{{serial}}.{measurement}"),
-        };
-        (DeviceChannelTarget::Inverter { serial }, pattern)
-    };
     let definition = DEVICE_CHANNEL_KEYS
         .iter()
         .find(|definition| definition.key == pattern)?;

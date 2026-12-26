@@ -14,13 +14,16 @@ export function LocationAutocomplete({
   value,
   onChange,
   onSelect,
+  compact = false,
 }: {
   value: string;
   onChange: (value: string) => void;
   onSelect?: (result: GeocodingResult | undefined) => void;
+  compact?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const listId = useId();
+  const [searchEnabled, setSearchEnabled] = useState(!compact);
   const [results, setResults] = useState<GeocodingResult[]>([]);
   const [selected, setSelected] = useState<GeocodingResult>();
   const [activeIndex, setActiveIndex] = useState(0);
@@ -31,7 +34,7 @@ export function LocationAutocomplete({
 
   useEffect(() => {
     const query = value.trim();
-    if (query.length < MIN_QUERY_LENGTH || selected) {
+    if (!searchEnabled || query.length < MIN_QUERY_LENGTH || selected) {
       return;
     }
     const controller = new AbortController();
@@ -59,7 +62,7 @@ export function LocationAutocomplete({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [i18n.language, selected, value]);
+  }, [i18n.language, searchEnabled, selected, value]);
 
   const choose = (result: GeocodingResult) => {
     setSelected(result);
@@ -90,6 +93,7 @@ export function LocationAutocomplete({
                 setResults([]);
               }
               setSelected(undefined);
+              setSearchEnabled(true);
               setSearched(false);
               onChange(event.target.value);
               onSelect?.(undefined);
@@ -114,24 +118,26 @@ export function LocationAutocomplete({
             role="combobox"
             value={value}
           />
-          <Button
-            disabled={results.length === 0 || pending}
-            onClick={() => {
-              const result = results[activeIndex];
-              if (result) choose(result);
-            }}
-            type="button"
-          >
-            {pending ? (
-              <LoaderCircleIcon
-                className="animate-spin motion-reduce:animate-none"
-                data-icon="inline-start"
-              />
-            ) : (
-              <SearchIcon data-icon="inline-start" />
-            )}
-            {t("systemManagement.actions.search")}
-          </Button>
+          {compact ? null : (
+            <Button
+              disabled={results.length === 0 || pending}
+              onClick={() => {
+                const result = results[activeIndex];
+                if (result) choose(result);
+              }}
+              type="button"
+            >
+              {pending ? (
+                <LoaderCircleIcon
+                  className="animate-spin motion-reduce:animate-none"
+                  data-icon="inline-start"
+                />
+              ) : (
+                <SearchIcon data-icon="inline-start" />
+              )}
+              {t("systemManagement.actions.search")}
+            </Button>
+          )}
         </div>
         {open ? (
           <div

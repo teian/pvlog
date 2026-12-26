@@ -497,7 +497,8 @@ async fn configured_strings(
          f.unavailability_loss_basis_points,f.calibration_basis_points,f.configuration_digest \
          FROM pv_strings p JOIN inverters i ON i.id=p.inverter_id \
          JOIN pv_string_forecast_settings f ON f.string_id=p.id \
-         WHERE i.system_id=? AND f.effective_to IS NULL ORDER BY p.id",
+         WHERE i.system_id=? AND f.effective_to IS NULL AND p.rated_power_watts IS NOT NULL \
+         ORDER BY p.id",
     )
     .bind(system.to_vec())
     .fetch_all(&mut *connection)
@@ -508,7 +509,11 @@ async fn configured_strings(
         .map(|row| ConfiguredString {
             string_id: row.get("string_id"),
             inverter_id: row.get("inverter_id"),
-            rated_power_watts: row.try_get("rated_power_watts").unwrap_or_default(),
+            rated_power_watts: row
+                .try_get::<Option<i64>, _>("rated_power_watts")
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
             losses: LossChain {
                 soiling: loss(row, "soiling_loss_basis_points"),
                 shading: loss(row, "shading_loss_basis_points"),

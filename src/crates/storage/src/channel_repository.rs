@@ -33,10 +33,12 @@ pub struct ChannelRecord {
     pub scale: i32,
     /// `mean`, `sum`, `min`, `max`, `last` or `counter_delta`.
     pub aggregation: String,
-    /// `unassigned`, `plant`, `inverter` or `string`.
+    /// `unassigned`, `plant`, `inverter`, `tracker`, `meter`, `battery`, `sensor` or `string`.
     pub target_kind: String,
-    /// Inverter or string the channel is bound to.
+    /// Equipment the channel is bound to.
     pub target_id: Option<Uuid>,
+    /// Source profile that delivered the channel key; labels status codes.
+    pub source_profile: Option<String>,
     /// `active` or `retired`.
     pub lifecycle: String,
     pub discovered_at: Option<i64>,
@@ -46,6 +48,8 @@ pub struct ChannelRecord {
     /// Newest stored value by measurement time, as a scaled integer.
     pub last_value: Option<i64>,
     pub updated_at: i64,
+    /// A pristine definition has version 1; an explicit change advances it.
+    pub version: i64,
 }
 
 /// Definition a channel is registered with when its key is first seen.
@@ -57,6 +61,8 @@ pub struct ChannelRegistration {
     pub unit: String,
     pub scale: i32,
     pub aggregation: String,
+    /// Source profile that delivered the key; labels status codes.
+    pub source_profile: Option<String>,
 }
 
 /// Binding to store for a channel.
@@ -246,6 +252,19 @@ pub trait ChannelRepository: Send + Sync {
         channel_key: &str,
         binding: &ChannelBindingRecord,
         now: i64,
+    ) -> Result<Option<ChannelRecord>, AccountRepositoryError> {
+        self.bind_channel_checked(system_id, channel_key, binding, now, false)
+            .await
+    }
+    /// Automatically binds only an untouched, active and unassigned channel.
+    /// The condition is applied atomically with the update.
+    async fn bind_channel_checked(
+        &self,
+        system_id: SystemId,
+        channel_key: &str,
+        binding: &ChannelBindingRecord,
+        now: i64,
+        only_unconfigured: bool,
     ) -> Result<Option<ChannelRecord>, AccountRepositoryError>;
     /// Retires a channel and keeps its values; reports whether the key was known.
     async fn retire_channel(
@@ -358,7 +377,16 @@ pub trait ChannelRepository: Send + Sync {
 
 const DATA_TYPES: [&str; 4] = ["integer", "decimal", "boolean", "counter"];
 const AGGREGATIONS: [&str; 6] = ["mean", "sum", "min", "max", "last", "counter_delta"];
-const TARGET_KINDS: [&str; 4] = ["unassigned", "plant", "inverter", "string"];
+const TARGET_KINDS: [&str; 8] = [
+    "unassigned",
+    "plant",
+    "inverter",
+    "tracker",
+    "meter",
+    "battery",
+    "sensor",
+    "string",
+];
 
 fn validate_registration(registration: &ChannelRegistration) -> Result<(), AccountRepositoryError> {
     if registration.channel_key.trim().is_empty()
@@ -372,7 +400,10 @@ fn validate_registration(registration: &ChannelRegistration) -> Result<(), Accou
 }
 
 fn validate_binding(binding: &ChannelBindingRecord) -> Result<(), AccountRepositoryError> {
-    let needs_target = matches!(binding.target_kind.as_str(), "inverter" | "string");
+    let needs_target = matches!(
+        binding.target_kind.as_str(),
+        "inverter" | "tracker" | "meter" | "battery" | "sensor" | "string"
+    );
     if !TARGET_KINDS.contains(&binding.target_kind.as_str())
         || needs_target != binding.target_id.is_some()
         || binding
@@ -428,6 +459,7 @@ macro_rules! sqlite_channel_select {
         concat!(
             "SELECT c.id,c.system_id,c.channel_key,c.display_name,c.data_type,",
             "c.unit,c.scale,c.aggregation,c.target_kind,c.target_id,c.lifecycle,c.discovered_at,",
+            "c.source_profile,c.version,",
             // Each write keeps the newest value on the channel, so reading it
             // does not search the readings.
             "c.last_value_at,c.first_nonzero_at,c.updated_at,c.last_value ",
@@ -463,8 +495,8 @@ async fn sqlite_definitions(
 ) -> Result<Vec<ChannelRecord>, AccountRepositoryError> {
     sqlx::query(
         "SELECT c.id,c.system_id,c.channel_key,c.display_name,c.data_type,c.unit,c.scale,\
-         c.aggregation,c.target_kind,c.target_id,c.lifecycle,c.discovered_at,c.last_value_at,\
-         c.first_nonzero_at,c.updated_at,NULL AS last_value \
+         c.aggregation,c.target_kind,c.target_id,c.lifecycle,c.discovered_at,c.source_profile,c.version,\
+         c.last_value_at,c.first_nonzero_at,c.updated_at,NULL AS last_value \
          FROM channel_definitions c WHERE c.system_id=?",
     )
     .bind(blob(system_id.as_uuid()))
@@ -503,12 +535,14 @@ fn sqlite_channel(row: &sqlx::sqlite::SqliteRow) -> Result<ChannelRecord, Accoun
             .get::<Option<Vec<u8>>, _>("target_id")
             .map(|bytes| sqlite_uuid(&bytes))
             .transpose()?,
+        source_profile: row.get("source_profile"),
         lifecycle: row.get("lifecycle"),
         discovered_at: row.get("discovered_at"),
         last_value_at: row.get("last_value_at"),
         first_nonzero_at: row.get("first_nonzero_at"),
         last_value: row.get("last_value"),
         updated_at: row.get("updated_at"),
+        version: row.get("version"),
     })
 }
 
@@ -579,8 +613,8 @@ impl ChannelRepository for SqliteChannelRepository {
             sqlx::query(
                 "INSERT INTO channel_definitions \
                  (id,system_id,channel_key,display_name,data_type,unit,scale,aggregation,\
-                  effective_from,created_at,updated_at,target_kind,discovered_at) \
-                 VALUES (?,?,?,?,?,?,?,?,?,?,?,'unassigned',?) \
+                  effective_from,created_at,updated_at,target_kind,discovered_at,source_profile) \
+                 VALUES (?,?,?,?,?,?,?,?,?,?,?,'unassigned',?,?) \
                  ON CONFLICT(system_id,channel_key) DO NOTHING",
             )
             .bind(blob(Uuid::now_v7()))
@@ -595,6 +629,7 @@ impl ChannelRepository for SqliteChannelRepository {
             .bind(now)
             .bind(now)
             .bind(now)
+            .bind(&registration.source_profile)
             .execute(writer.connection())
             .await?;
         }
@@ -628,27 +663,39 @@ impl ChannelRepository for SqliteChannelRepository {
         sqlite_channel_by_key(&mut connection, system_id, channel_key).await
     }
 
-    async fn bind_channel(
+    async fn bind_channel_checked(
         &self,
         system_id: SystemId,
         channel_key: &str,
         binding: &ChannelBindingRecord,
         now: i64,
+        only_unconfigured: bool,
     ) -> Result<Option<ChannelRecord>, AccountRepositoryError> {
         validate_binding(binding)?;
         let mut writer = self.account.acquire_writer().await?;
         if let Some(target_id) = binding.target_id {
-            let statement = if binding.target_kind == "inverter" {
-                "SELECT 1 FROM inverters WHERE id=? AND system_id=?"
-            } else {
-                "SELECT 1 FROM pv_strings p JOIN inverters i ON i.id=p.inverter_id \
-                 WHERE p.id=? AND i.system_id=?"
+            let statement = match binding.target_kind.as_str() {
+                "inverter" => "SELECT 1 FROM inverters WHERE id=? AND system_id=?",
+                "tracker" => {
+                    "SELECT 1 FROM inverter_trackers t JOIN inverters i ON i.id=t.inverter_id \
+                     WHERE t.id=? AND i.system_id=?"
+                }
+                "string" => {
+                    "SELECT 1 FROM pv_strings p JOIN inverters i ON i.id=p.inverter_id \
+                     WHERE p.id=? AND i.system_id=?"
+                }
+                "meter" | "battery" | "sensor" => {
+                    "SELECT 1 FROM equipment WHERE id=? AND system_id=? AND equipment_kind=?"
+                }
+                _ => "SELECT 1 FROM equipment WHERE id=? AND system_id=?",
             };
-            let known: Option<i64> = sqlx::query_scalar(statement)
+            let mut query = sqlx::query_scalar::<_, i64>(statement)
                 .bind(blob(target_id))
-                .bind(blob(system_id.as_uuid()))
-                .fetch_optional(writer.connection())
-                .await?;
+                .bind(blob(system_id.as_uuid()));
+            if matches!(binding.target_kind.as_str(), "meter" | "battery" | "sensor") {
+                query = query.bind(&binding.target_kind);
+            }
+            let known: Option<i64> = query.fetch_optional(writer.connection()).await?;
             if known.is_none() {
                 return Err(AccountRepositoryError::InvalidRecord("channel target"));
             }
@@ -657,7 +704,8 @@ impl ChannelRepository for SqliteChannelRepository {
             "UPDATE channel_definitions SET target_kind=?,target_id=?,\
              display_name=COALESCE(?,display_name),aggregation=COALESCE(?,aggregation),\
              rollup_watermark=NULL,rollup_watermark_values=NULL,\
-             updated_at=?,version=version+1 WHERE system_id=? AND channel_key=?",
+             updated_at=?,version=version+1 WHERE system_id=? AND channel_key=? \
+             AND (?=0 OR (version=1 AND target_kind='unassigned' AND lifecycle='active'))",
         )
         .bind(&binding.target_kind)
         .bind(binding.target_id.map(blob))
@@ -666,6 +714,7 @@ impl ChannelRepository for SqliteChannelRepository {
         .bind(now)
         .bind(blob(system_id.as_uuid()))
         .bind(channel_key)
+        .bind(only_unconfigured)
         .execute(writer.connection())
         .await?;
         if updated.rows_affected() == 0 {
@@ -909,7 +958,7 @@ impl ChannelRepository for SqliteChannelRepository {
                WHERE c.system_id=?1 AND c.lifecycle='active' AND c.target_kind<>'unassigned' \
                AND c.rollup_watermark IS NULL AND c.last_value_at IS NOT NULL) \
              SELECT c.id,c.system_id,c.channel_key,c.display_name,c.data_type,c.unit,c.scale,\
-             c.aggregation,c.target_kind,c.target_id,c.lifecycle,c.discovered_at,\
+             c.aggregation,c.target_kind,c.target_id,c.lifecycle,c.discovered_at,c.source_profile,c.version,\
              c.last_value_at,c.first_nonzero_at,c.updated_at,NULL AS last_value,\
              p.first_measured_at,p.last_measured_at,p.last_received_at,\
              (SELECT COUNT(*) FROM telemetry_hot h \
@@ -1110,7 +1159,7 @@ macro_rules! postgres_channel_select {
         concat!(
             "SELECT c.id,c.system_id,c.channel_key,c.display_name,c.data_type,",
             "c.unit,c.scale,c.aggregation,c.target_kind,c.target_id,c.lifecycle,c.discovered_at,",
-            "c.last_value_at,c.first_nonzero_at,c.updated_at,",
+            "c.source_profile,c.version,c.last_value_at,c.first_nonzero_at,c.updated_at,",
             "(SELECT v.integer_value FROM telemetry.hot_extended_values v ",
             "WHERE v.account_id=c.account_id AND v.channel_id=c.id ",
             "ORDER BY v.measured_at DESC LIMIT 1) AS last_value ",
@@ -1134,12 +1183,14 @@ fn postgres_channel(row: &sqlx::postgres::PgRow) -> Result<ChannelRecord, Accoun
         aggregation: row.get("aggregation"),
         target_kind: row.get("target_kind"),
         target_id: row.get("target_id"),
+        source_profile: row.get("source_profile"),
         lifecycle: row.get("lifecycle"),
         discovered_at: row.get("discovered_at"),
         last_value_at: row.get("last_value_at"),
         first_nonzero_at: row.get("first_nonzero_at"),
         last_value: row.get("last_value"),
         updated_at: row.get("updated_at"),
+        version: row.get("version"),
     })
 }
 
@@ -1172,7 +1223,7 @@ impl PostgresChannelRepository {
     ) -> Result<Vec<ChannelRecord>, AccountRepositoryError> {
         sqlx::query(
             "SELECT c.id,c.system_id,c.channel_key,c.display_name,c.data_type,c.unit,c.scale,\
-             c.aggregation,c.target_kind,c.target_id,c.lifecycle,c.discovered_at,\
+             c.aggregation,c.target_kind,c.target_id,c.lifecycle,c.discovered_at,c.source_profile,c.version,\
              c.last_value_at,c.first_nonzero_at,c.updated_at,NULL::BIGINT AS last_value \
              FROM account_data.channel_definitions c WHERE c.account_id=$1 AND c.system_id=$2",
         )
@@ -1248,8 +1299,8 @@ impl ChannelRepository for PostgresChannelRepository {
             sqlx::query(
                 "INSERT INTO account_data.channel_definitions \
                  (account_id,id,system_id,channel_key,display_name,data_type,unit,scale,\
-                  aggregation,effective_from,created_at,updated_at,target_kind,discovered_at) \
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10,$10,'unassigned',$10) \
+                  aggregation,effective_from,created_at,updated_at,target_kind,discovered_at,source_profile) \
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10,$10,'unassigned',$10,$11) \
                  ON CONFLICT(account_id,system_id,channel_key) DO NOTHING",
             )
             .bind(self.account_id.as_uuid())
@@ -1262,6 +1313,7 @@ impl ChannelRepository for PostgresChannelRepository {
             .bind(registration.scale)
             .bind(&registration.aggregation)
             .bind(now)
+            .bind(&registration.source_profile)
             .execute(&mut *connection)
             .await?;
             inserted = true;
@@ -1303,31 +1355,51 @@ impl ChannelRepository for PostgresChannelRepository {
         Ok(stored)
     }
 
-    async fn bind_channel(
+    async fn bind_channel_checked(
         &self,
         system_id: SystemId,
         channel_key: &str,
         binding: &ChannelBindingRecord,
         now: i64,
+        only_unconfigured: bool,
     ) -> Result<Option<ChannelRecord>, AccountRepositoryError> {
         validate_binding(binding)?;
         let mut connection = self.connection().await?;
         if let Some(target_id) = binding.target_id {
-            let statement = if binding.target_kind == "inverter" {
-                "SELECT 1 FROM account_data.inverters \
-                 WHERE account_id=$1 AND id=$2 AND system_id=$3"
-            } else {
-                "SELECT 1 FROM account_data.pv_strings p \
-                 JOIN account_data.inverters i \
-                   ON i.account_id=p.account_id AND i.id=p.inverter_id \
-                 WHERE p.account_id=$1 AND p.id=$2 AND i.system_id=$3"
+            let statement = match binding.target_kind.as_str() {
+                "inverter" => {
+                    "SELECT 1 FROM account_data.inverters \
+                     WHERE account_id=$1 AND id=$2 AND system_id=$3"
+                }
+                "tracker" => {
+                    "SELECT 1 FROM account_data.inverter_trackers t \
+                     JOIN account_data.inverters i \
+                       ON i.account_id=t.account_id AND i.id=t.inverter_id \
+                     WHERE t.account_id=$1 AND t.id=$2 AND i.system_id=$3"
+                }
+                "string" => {
+                    "SELECT 1 FROM account_data.pv_strings p \
+                     JOIN account_data.inverters i \
+                       ON i.account_id=p.account_id AND i.id=p.inverter_id \
+                     WHERE p.account_id=$1 AND p.id=$2 AND i.system_id=$3"
+                }
+                "meter" | "battery" | "sensor" => {
+                    "SELECT 1 FROM account_data.equipment \
+                     WHERE account_id=$1 AND id=$2 AND system_id=$3 AND equipment_kind=$4"
+                }
+                _ => {
+                    "SELECT 1 FROM account_data.equipment \
+                     WHERE account_id=$1 AND id=$2 AND system_id=$3"
+                }
             };
-            let known: Option<i32> = sqlx::query_scalar(statement)
+            let mut query = sqlx::query_scalar::<_, i32>(statement)
                 .bind(self.account_id.as_uuid())
                 .bind(target_id)
-                .bind(system_id.as_uuid())
-                .fetch_optional(&mut *connection)
-                .await?;
+                .bind(system_id.as_uuid());
+            if matches!(binding.target_kind.as_str(), "meter" | "battery" | "sensor") {
+                query = query.bind(&binding.target_kind);
+            }
+            let known: Option<i32> = query.fetch_optional(&mut *connection).await?;
             if known.is_none() {
                 connection.close().await?;
                 return Err(AccountRepositoryError::InvalidRecord("channel target"));
@@ -1338,7 +1410,8 @@ impl ChannelRepository for PostgresChannelRepository {
              display_name=COALESCE($6,display_name),aggregation=COALESCE($7,aggregation),\
              rollup_watermark=NULL,rollup_watermark_values=NULL,\
              updated_at=$8,version=version+1 \
-             WHERE account_id=$1 AND system_id=$2 AND channel_key=$3",
+             WHERE account_id=$1 AND system_id=$2 AND channel_key=$3 \
+             AND (NOT $9 OR (version=1 AND target_kind='unassigned' AND lifecycle='active'))",
         )
         .bind(self.account_id.as_uuid())
         .bind(system_id.as_uuid())
@@ -1348,6 +1421,7 @@ impl ChannelRepository for PostgresChannelRepository {
         .bind(binding.display_name.as_deref())
         .bind(binding.aggregation.as_deref())
         .bind(now)
+        .bind(only_unconfigured)
         .execute(&mut *connection)
         .await?;
         if updated.rows_affected() == 0 {
@@ -1572,7 +1646,7 @@ impl ChannelRepository for PostgresChannelRepository {
                AND (c.rollup_watermark IS NULL OR h.received_at>=c.rollup_watermark) \
                GROUP BY v.channel_id) \
              SELECT c.id,c.system_id,c.channel_key,c.display_name,c.data_type,c.unit,c.scale,\
-             c.aggregation,c.target_kind,c.target_id,c.lifecycle,c.discovered_at,\
+             c.aggregation,c.target_kind,c.target_id,c.lifecycle,c.discovered_at,c.source_profile,c.version,\
              c.last_value_at,c.first_nonzero_at,c.updated_at,NULL::BIGINT AS last_value,\
              p.first_measured_at,p.last_measured_at,p.last_received_at,\
              (SELECT COUNT(*) FROM telemetry.hot_extended_values v \

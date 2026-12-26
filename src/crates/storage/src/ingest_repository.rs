@@ -278,9 +278,11 @@ fn stored_readings(
 /// Whether a channel key is the lifetime energy counter of a device, as the
 /// pattern `inv.%.energy.lifetime` of the queries matches it.
 fn is_device_lifetime_key(key: &str) -> bool {
-    key.strip_prefix("inv.")
-        .and_then(|rest| rest.strip_suffix(".energy.lifetime"))
-        .is_some_and(|serial| !serial.is_empty())
+    (key.starts_with("inv.") && key.ends_with(".energy.lifetime"))
+        || (key.starts_with("meter.")
+            && (key.ends_with(".energy.import")
+                || key.ends_with(".energy.export")
+                || key.ends_with(".energy.consumption")))
 }
 
 /// The channels a batch wrote.
@@ -506,9 +508,13 @@ impl IngestRepository for SqliteIngestRepository {
              AND h.source_identity=? AND h.measured_at<? AND EXISTS (\
                SELECT 1 FROM telemetry_hot_extended_values v \
                JOIN channel_definitions c ON c.id=v.channel_id \
-               WHERE v.observation_id=h.observation_id \
-               AND c.channel_key LIKE 'inv.%.energy.lifetime') \
-             ORDER BY h.measured_at DESC LIMIT 1",
+                WHERE v.observation_id=h.observation_id \
+                AND (c.channel_key LIKE 'inv.%.energy.lifetime' \
+                     OR c.channel_key LIKE 'inv.%.mppt.%.energy.lifetime' \
+                     OR c.channel_key LIKE 'meter.%.energy.import' \
+                     OR c.channel_key LIKE 'meter.%.energy.export' \
+                     OR c.channel_key LIKE 'meter.%.energy.consumption')) \
+              ORDER BY h.measured_at DESC LIMIT 1",
         )
         .bind(blob(system_id.as_uuid()))
         .bind(INGESTION_SOURCE_KIND)
@@ -524,7 +530,11 @@ impl IngestRepository for SqliteIngestRepository {
              JOIN telemetry_hot_extended_values v ON v.observation_id=h.observation_id \
              JOIN channel_definitions c ON c.id=v.channel_id \
              WHERE h.system_id=? AND h.source_kind=? AND h.source_identity=? AND h.measured_at=? \
-             AND c.channel_key LIKE 'inv.%.energy.lifetime'",
+             AND (c.channel_key LIKE 'inv.%.energy.lifetime' \
+                  OR c.channel_key LIKE 'inv.%.mppt.%.energy.lifetime' \
+                  OR c.channel_key LIKE 'meter.%.energy.import' \
+                  OR c.channel_key LIKE 'meter.%.energy.export' \
+                  OR c.channel_key LIKE 'meter.%.energy.consumption')",
         )
         .bind(blob(system_id.as_uuid()))
         .bind(INGESTION_SOURCE_KIND)
@@ -1098,9 +1108,13 @@ impl IngestRepository for PostgresIngestRepository {
                SELECT 1 FROM telemetry.hot_extended_values v \
                JOIN account_data.channel_definitions c \
                  ON c.account_id=v.account_id AND c.id=v.channel_id \
-               WHERE v.account_id=h.account_id AND v.observation_id=h.observation_id \
-               AND c.channel_key LIKE 'inv.%.energy.lifetime') \
-             ORDER BY h.measured_at DESC LIMIT 1",
+                WHERE v.account_id=h.account_id AND v.observation_id=h.observation_id \
+                AND (c.channel_key LIKE 'inv.%.energy.lifetime' \
+                     OR c.channel_key LIKE 'inv.%.mppt.%.energy.lifetime' \
+                     OR c.channel_key LIKE 'meter.%.energy.import' \
+                     OR c.channel_key LIKE 'meter.%.energy.export' \
+                     OR c.channel_key LIKE 'meter.%.energy.consumption')) \
+              ORDER BY h.measured_at DESC LIMIT 1",
         )
         .bind(self.account_id.as_uuid())
         .bind(system_id.as_uuid())
@@ -1122,7 +1136,11 @@ impl IngestRepository for PostgresIngestRepository {
                ON c.account_id=v.account_id AND c.id=v.channel_id \
              WHERE h.account_id=$1 AND h.system_id=$2 AND h.source_kind=$3 \
              AND h.source_identity=$4 AND h.measured_at=$5 \
-             AND c.channel_key LIKE 'inv.%.energy.lifetime'",
+             AND (c.channel_key LIKE 'inv.%.energy.lifetime' \
+                  OR c.channel_key LIKE 'inv.%.mppt.%.energy.lifetime' \
+                  OR c.channel_key LIKE 'meter.%.energy.import' \
+                  OR c.channel_key LIKE 'meter.%.energy.export' \
+                  OR c.channel_key LIKE 'meter.%.energy.consumption')",
         )
         .bind(self.account_id.as_uuid())
         .bind(system_id.as_uuid())

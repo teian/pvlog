@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+mod device_schema;
 mod equipment_catalog;
 mod forecasting;
 mod identifiers;
@@ -16,6 +17,15 @@ mod time;
 mod validation;
 mod yield_model;
 
+pub use device_schema::{
+    DeviceSchema, DeviceSchemaAttributes, DeviceSchemaId, DeviceSchemaKind, DeviceSchemaMapping,
+    DeviceSchemaSource, DeviceSchemaStatusLabel, DeviceSchemaViolation,
+    MAXIMUM_DEVICE_SCHEMA_ALIASES, MAXIMUM_DEVICE_SCHEMA_DESCRIPTION_CHARACTERS,
+    MAXIMUM_DEVICE_SCHEMA_ID_CHARACTERS, MAXIMUM_DEVICE_SCHEMA_KEY_CHARACTERS,
+    MAXIMUM_DEVICE_SCHEMA_MAPPINGS, MAXIMUM_DEVICE_SCHEMA_NAME_CHARACTERS,
+    MAXIMUM_DEVICE_SCHEMA_STATUS_LABELS, MAXIMUM_DEVICE_SCHEMA_UNIT_CHARACTERS, identity_contains,
+    normalize_device_identity, schema_match_score, valid_device_schema_id, validate_device_schema,
+};
 pub use equipment_catalog::{
     CatalogEntryId, CatalogProvenance, CatalogRevision, CoolingMethod, DimensionsMillimetres,
     EquipmentTemplateReference, EquipmentValueProvenance, InverterAcSpecification,
@@ -60,9 +70,10 @@ pub use rbac::{AccessDecision, AccessDenial, AccessRequest, RbacEvaluator, built
 pub use shared::{CurrencyCode, Money, Visibility};
 pub use systems::{
     CalculationSettings, CapacityPeriod, ChannelDataType, ChannelDefinition, ChannelDisplay,
-    ChannelLifecycle, ChannelScale, EffectivePeriod, Equipment, EquipmentKind, GeographicPrecision,
-    Inverter, NetCalculationMode, PowerCalculationMode, PvString, PvSystem, StringShading,
-    SystemLifecycle, SystemPrivacy, TEMPERATURE_COEFFICIENT_PPM_RANGE, Tariff, TariffDirection,
+    ChannelLifecycle, ChannelScale, DeviceKind, EffectivePeriod, Equipment, EquipmentKind,
+    GeographicPrecision, Inverter, MeterRole, NetCalculationMode, OperatingState,
+    PowerCalculationMode, PvString, PvSystem, StringShading, SystemLifecycle, SystemPrivacy,
+    TEMPERATURE_COEFFICIENT_PPM_RANGE, Tariff, TariffDirection,
 };
 pub use telemetry::{
     AggregateValue, ArchivedSegment, BatteryFlowState, BatteryReading, CanonicalObservation,

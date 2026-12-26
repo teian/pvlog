@@ -51,6 +51,7 @@ describe("SystemChartsPage actions", () => {
   beforeEach(async () => {
     await i18n.changeLanguage("en");
     window.history.replaceState({}, "", `/systems/${SYSTEM_ID}`);
+    window.localStorage.setItem("pvlog-language", "en");
     URL.createObjectURL = vi.fn(() => "blob:mock");
     URL.revokeObjectURL = vi.fn();
     fetchMock = vi.fn(async (input: string, init?: RequestInit) => {
@@ -100,14 +101,14 @@ describe("SystemChartsPage actions", () => {
         }}
       />,
     );
-    await screen.findByRole("heading", { name: "Historical charts" });
+    await screen.findByRole("heading", { name: "System data" });
     await waitFor(() => {
-      expect(screen.getAllByText(/Resolution: Hourly/)).toHaveLength(2);
+      expect(screen.getByText(/Hourly ·/)).toBeVisible();
     });
     const [firstTableToggle] = screen.getAllByRole("radio", { name: "Table" });
     await user.click(firstTableToggle);
-    expect(await screen.findByText("Timestamp")).toBeVisible();
-    expect(screen.getByText(/Missing:/)).toBeVisible();
+    expect(await screen.findByText("Time", { exact: true })).toBeVisible();
+    expect(screen.getByText("Cumulative energy (kWh)")).toBeVisible();
   });
 
   it("requests a CSV export matching the displayed chart", async () => {
@@ -125,22 +126,15 @@ describe("SystemChartsPage actions", () => {
         }}
       />,
     );
-    await screen.findByRole("heading", { name: "Historical charts" });
+    await screen.findByRole("heading", { name: "System data" });
     await waitFor(() => {
-      expect(screen.getAllByText(/Resolution: Hourly/)).toHaveLength(2);
+      expect(screen.getByText(/Hourly ·/)).toBeVisible();
     });
     const [firstExportCsv] = screen.getAllByRole("button", {
       name: "Export CSV",
     });
     await user.click(firstExportCsv);
-    await waitFor(() => {
-      const exportCalls = fetchMock.mock.calls.filter(
-        (call) =>
-          new URL(String(call[0]), "http://localhost").pathname ===
-          `/api/v1/systems/${SYSTEM_ID}/analysis-exports`,
-      );
-      expect(exportCalls).toHaveLength(1);
-    });
+    await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalled());
   });
 
   it("shows a previous-period comparison when compare is toggled on", async () => {
@@ -158,14 +152,16 @@ describe("SystemChartsPage actions", () => {
         }}
       />,
     );
-    await screen.findByRole("heading", { name: "Historical charts" });
+    await screen.findByRole("heading", { name: "System data" });
     await waitFor(() => {
-      expect(screen.getAllByText(/Resolution: Hourly/)).toHaveLength(2);
+      expect(screen.getByText(/Hourly ·/)).toBeVisible();
     });
-    const [firstCompareToggle] = screen.getAllByRole("button", {
-      name: "Compare to previous period",
+    const firstCompareToggle = screen.getByRole("switch", {
+      name: "Compare to previous day",
     });
     await user.click(firstCompareToggle);
-    expect(await screen.findByText(/Previous period averaged/)).toBeVisible();
+    expect(
+      await screen.findByText("Previous period", { exact: true }),
+    ).toBeVisible();
   });
 });

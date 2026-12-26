@@ -1,4 +1,10 @@
-import { LoginAlternatives, login, useSession } from "@/features/auth";
+import {
+  LoginAlternatives,
+  login,
+  sessionSchema,
+  useSession,
+} from "@/features/auth";
+import { signInWithBrowserPasskey } from "@/features/passkeys";
 import {
   Button,
   Field,
@@ -10,6 +16,7 @@ import {
 import { AppBrand } from "@/widgets/AppShell";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
 import { useForm } from "react-hook-form";
@@ -18,12 +25,13 @@ import { z } from "zod";
 const formSchema = z.object({ email: z.email(), password: z.string().min(1) });
 type FormValues = z.infer<typeof formSchema>;
 
-/** Displays local and external connector login choices. @returns The accessible login page. */
+/** Displays local, passkey, and external connector login choices. @returns The accessible login page. */
 export function LoginPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const session = useSession();
+  const [passkeyError, setPasskeyError] = useState<string | null>(null);
   const form = useForm<FormValues>({
     resolver: zodResolver(formSchema),
     defaultValues: { email: "", password: "" },
@@ -35,7 +43,35 @@ export function LoginPage() {
       await navigate("/");
     },
   });
+  const passkeyMutation = useMutation({
+    mutationFn: (email: string) => signInWithBrowserPasskey(email),
+    onSuccess: async (value) => {
+      const parsed = sessionSchema.parse(value);
+      queryClient.setQueryData(["session"], parsed);
+      await navigate("/");
+    },
+    onError: (error) => {
+      const message = error instanceof Error ? error.message : "";
+      setPasskeyError(
+        message === "passkey_unsupported"
+          ? t("auth.passkeyUnsupported")
+          : t("auth.passkeyFailed"),
+      );
+    },
+  });
   const connectors = session.data?.connectors ?? [];
+  const passkeySupported =
+    typeof window !== "undefined" && "PublicKeyCredential" in window;
+
+  function startPasskeyLogin() {
+    const email = form.getValues("email").trim();
+    setPasskeyError(null);
+    if (!z.email().safeParse(email).success) {
+      setPasskeyError(t("auth.passkeyEmailRequired"));
+      return;
+    }
+    passkeyMutation.mutate(email);
+  }
 
   return (
     <main className="grid min-h-screen bg-background lg:grid-cols-[44%_56%]">
@@ -95,6 +131,7 @@ export function LoginPage() {
               {mutation.isError ? (
                 <FieldError>{t("auth.loginFailed")}</FieldError>
               ) : null}
+              {passkeyError ? <FieldError>{passkeyError}</FieldError> : null}
             </FieldGroup>
             <Button
               className="w-full"
@@ -104,6 +141,18 @@ export function LoginPage() {
               {t("auth.signIn")}
             </Button>
           </form>
+
+          {passkeySupported ? (
+            <Button
+              className="mt-2 w-full"
+              disabled={passkeyMutation.isPending}
+              onClick={startPasskeyLogin}
+              type="button"
+              variant="outline"
+            >
+              {t("auth.passkeySignIn")}
+            </Button>
+          ) : null}
 
           <LoginAlternatives connectors={connectors} />
         </div>

@@ -62,6 +62,23 @@ function ensureAssignment(
   );
 }
 
+/** Every permission the server knows; the built-in instance role holds all. */
+const INSTANCE_PERMISSIONS = [
+  "instance_read",
+  "instance_manage",
+  "account_read",
+  "account_manage",
+  "membership_manage",
+  "role_manage",
+  "system_read",
+  "system_manage",
+  "telemetry_read",
+  "telemetry_write",
+  "credential_manage",
+  "integration_manage",
+  "audit_read",
+];
+
 function ensureInstanceAdministrator(database, userId, now) {
   let role = database
     .query(
@@ -75,6 +92,13 @@ function ensureInstanceAdministrator(database, userId, now) {
       [role.id, userId, now, now],
     );
   }
+  // Instance-wide requests read the stored permissions of the role, not the
+  // built-in template, so a role without them grants nothing.
+  for (const permission of INSTANCE_PERMISSIONS)
+    database.run(
+      "INSERT OR IGNORE INTO rbac_role_permissions (role_id, permission) VALUES (?, ?)",
+      [role.id, permission],
+    );
   ensureAssignment(database, {
     roleId: role.id,
     principalId: userId,
